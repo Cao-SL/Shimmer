@@ -1,0 +1,14 @@
+{
+  "_说明": "复制为同目录下的 sensitive-patterns.local.json 再填写；*.local.json 已被 .gitignore 忽略，不会进仓库。Test-Governance.ps1 只报告命中的文件、行号和规则名，不输出命中的内容。",
+  "words": [
+    "这里填不能进仓库的词，例如真实姓名",
+    "例如个人邮箱、私人账号名",
+    "例如 NAS 或局域网主机名"
+  ],
+  "patterns": [
+    {
+      "name": "示例：某个内网域名",
+      "regex": "(?i)\\bexample-nas\\.lan\\b"
+    }
+  ]
+}
