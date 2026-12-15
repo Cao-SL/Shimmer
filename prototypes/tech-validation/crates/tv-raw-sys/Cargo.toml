@@ -1,0 +1,9 @@
+[package]
+name = "tv-raw-sys"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file.workspace = true
+
+[build-dependencies]
+cc.workspace = true

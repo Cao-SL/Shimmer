@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "app/src-tauri"]
+default-members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+publish = false
+license-file = "../../LICENSE"
+
+[workspace.dependencies]
+tv-core = { path = "crates/tv-core" }
+tv-raw-sys = { path = "crates/tv-raw-sys" }
+tv-decode = { path = "crates/tv-decode" }
+anyhow = "1"
+bytemuck = { version = "1", features = ["derive"] }
+cc = { version = "1", features = ["parallel"] }
+libc = "0.2"
+png = "0.18"
+pollster = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wgpu = "31"
+windows-sys = "0.61"
+
+[profile.dev]
+opt-level = 1
+[profile.dev.package."*"]
+opt-level = 3
+[profile.release]
+debug = "line-tables-only"

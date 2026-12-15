@@ -1,0 +1,6 @@
+[package]
+name = "tv-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file.workspace = true
