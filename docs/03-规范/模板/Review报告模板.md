@@ -61,7 +61,8 @@
 
 ### 5.5 实机与人工
 
-- Windows 实机：
+- Windows 实机（开发机，无独显）：
+- Windows 实机（GPU 设备，Win11 + RTX 5070）：
 - macOS 实机：
 - 人工视觉确认：
 - AI 体验试用：
