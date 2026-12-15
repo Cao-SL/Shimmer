@@ -1,217 +1,155 @@
-“Commons Clause” License Condition v1.0
+Shimmer (浮光) Copyright 2026 Cao-SL (https://github.com/Cao-SL/Shimmer)
 
-The Software is provided to you by the Licensor under the License, as defined below, subject to the following condition.
-
-Without limiting other conditions in the License, the grant of rights under the License will not include, and the License does not grant to you, the right to Sell the Software.
-
-For purposes of the foregoing, “Sell” means practicing any or all of the rights granted to you under the License to provide to third parties, for a fee or other consideration (including without limitation fees for hosting or consulting/ support services related to the Software), a product or service whose value derives, entirely or substantially, from the functionality of the Software.  Any license notice or attribution required by the License must also include this Commons Clause License Condition notice.
-
-Software: Shimmer (浮光)
-
-License: Apache License, Version 2.0
-
-Licensor: Cao-SL
+This software is licensed under the PolyForm Strict License 1.0.0 below, together with the Shimmer Works Permission 1.0 that follows it.
 
 ------------------------------------------------------------------------
 
-                                 Apache License
-                           Version 2.0, January 2004
-                        http://www.apache.org/licenses/
+# PolyForm Strict License 1.0.0
 
-   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+<https://polyformproject.org/licenses/strict/1.0.0>
 
-   1. Definitions.
+## Acceptance
 
-      "License" shall mean the terms and conditions for use, reproduction,
-      and distribution as defined by Sections 1 through 9 of this document.
+In order to get any license under these terms, you must agree to them as both strict obligations and conditions to all your licenses.
 
-      "Licensor" shall mean the copyright owner or entity authorized by
-      the copyright owner that is granting the License.
+## Copyright License
 
-      "Legal Entity" shall mean the union of the acting entity and all
-      other entities that control, are controlled by, or are under common
-      control with that entity. For the purposes of this definition,
-      "control" means (i) the power, direct or indirect, to cause the
-      direction or management of such entity, whether by contract or
-      otherwise, or (ii) ownership of fifty percent (50%) or more of the
-      outstanding shares, or (iii) beneficial ownership of such entity.
+The licensor grants you a copyright license for the software to do everything you might do with the software that would otherwise infringe the licensor's copyright in it for any permitted purpose, other than distributing the software or making changes or new works based on the software.
 
-      "You" (or "Your") shall mean an individual or Legal Entity
-      exercising permissions granted by this License.
+## Patent License
 
-      "Source" form shall mean the preferred form for making modifications,
-      including but not limited to software source code, documentation
-      source, and configuration files.
+The licensor grants you a patent license for the software that covers patent claims the licensor can license, or becomes able to license, that you would infringe by using the software.
 
-      "Object" form shall mean any form resulting from mechanical
-      transformation or translation of a Source form, including but
-      not limited to compiled object code, generated documentation,
-      and conversions to other media types.
+## Noncommercial Purposes
 
-      "Work" shall mean the work of authorship, whether in Source or
-      Object form, made available under the License, as indicated by a
-      copyright notice that is included in or attached to the work
-      (an example is provided in the Appendix below).
+Any noncommercial purpose is a permitted purpose.
 
-      "Derivative Works" shall mean any work, whether in Source or Object
-      form, that is based on (or derived from) the Work and for which the
-      editorial revisions, annotations, elaborations, or other modifications
-      represent, as a whole, an original work of authorship. For the purposes
-      of this License, Derivative Works shall not include works that remain
-      separable from, or merely link (or bind by name) to the interfaces of,
-      the Work and Derivative Works thereof.
+## Personal Uses
 
-      "Contribution" shall mean any work of authorship, including
-      the original version of the Work and any modifications or additions
-      to that Work or Derivative Works thereof, that is intentionally
-      submitted to Licensor for inclusion in the Work by the copyright owner
-      or by an individual or Legal Entity authorized to submit on behalf of
-      the copyright owner. For the purposes of this definition, "submitted"
-      means any form of electronic, verbal, or written communication sent
-      to the Licensor or its representatives, including but not limited to
-      communication on electronic mailing lists, source code control systems,
-      and issue tracking systems that are managed by, or on behalf of, the
-      Licensor for the purpose of discussing and improving the Work, but
-      excluding communication that is conspicuously marked or otherwise
-      designated in writing by the copyright owner as "Not a Contribution."
+Personal use for research, experiment, and testing for the benefit of public knowledge, personal study, private entertainment, hobby projects, amateur pursuits, or religious observance, without any anticipated commercial application, is use for a permitted purpose.
 
-      "Contributor" shall mean Licensor and any individual or Legal Entity
-      on behalf of whom a Contribution has been received by Licensor and
-      subsequently incorporated within the Work.
+## Noncommercial Organizations
 
-   2. Grant of Copyright License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      copyright license to reproduce, prepare Derivative Works of,
-      publicly display, publicly perform, sublicense, and distribute the
-      Work and such Derivative Works in Source or Object form.
+Use by any charitable organization, educational institution, public research organization, public safety or health organization, environmental protection organization, or government institution is use for a permitted purpose regardless of the source of funding or obligations resulting from the funding.
 
-   3. Grant of Patent License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      (except as stated in this section) patent license to make, have made,
-      use, offer to sell, sell, import, and otherwise transfer the Work,
-      where such license applies only to those patent claims licensable
-      by such Contributor that are necessarily infringed by their
-      Contribution(s) alone or by combination of their Contribution(s)
-      with the Work to which such Contribution(s) was submitted. If You
-      institute patent litigation against any entity (including a
-      cross-claim or counterclaim in a lawsuit) alleging that the Work
-      or a Contribution incorporated within the Work constitutes direct
-      or contributory patent infringement, then any patent licenses
-      granted to You under this License for that Work shall terminate
-      as of the date such litigation is filed.
+## Fair Use
 
-   4. Redistribution. You may reproduce and distribute copies of the
-      Work or Derivative Works thereof in any medium, with or without
-      modifications, and in Source or Object form, provided that You
-      meet the following conditions:
+You may have "fair use" rights for the software under the law. These terms do not limit them.
 
-      (a) You must give any other recipients of the Work or
-          Derivative Works a copy of this License; and
+## No Other Rights
 
-      (b) You must cause any modified files to carry prominent notices
-          stating that You changed the files; and
+These terms do not allow you to sublicense or transfer any of your licenses to anyone else, or prevent the licensor from granting licenses to anyone else.  These terms do not imply any other licenses.
 
-      (c) You must retain, in the Source form of any Derivative Works
-          that You distribute, all copyright, patent, trademark, and
-          attribution notices from the Source form of the Work,
-          excluding those notices that do not pertain to any part of
-          the Derivative Works; and
+## Patent Defense
 
-      (d) If the Work includes a "NOTICE" text file as part of its
-          distribution, then any Derivative Works that You distribute must
-          include a readable copy of the attribution notices contained
-          within such NOTICE file, excluding those notices that do not
-          pertain to any part of the Derivative Works, in at least one
-          of the following places: within a NOTICE text file distributed
-          as part of the Derivative Works; within the Source form or
-          documentation, if provided along with the Derivative Works; or,
-          within a display generated by the Derivative Works, if and
-          wherever such third-party notices normally appear. The contents
-          of the NOTICE file are for informational purposes only and
-          do not modify the License. You may add Your own attribution
-          notices within Derivative Works that You distribute, alongside
-          or as an addendum to the NOTICE text from the Work, provided
-          that such additional attribution notices cannot be construed
-          as modifying the License.
+If you make any written claim that the software infringes or contributes to infringement of any patent, your patent license for the software granted under these terms ends immediately. If your company makes such a claim, your patent license ends immediately for work on behalf of your company.
 
-      You may add Your own copyright statement to Your modifications and
-      may provide additional or different license terms and conditions
-      for use, reproduction, or distribution of Your modifications, or
-      for any such Derivative Works as a whole, provided Your use,
-      reproduction, and distribution of the Work otherwise complies with
-      the conditions stated in this License.
+## Violations
 
-   5. Submission of Contributions. Unless You explicitly state otherwise,
-      any Contribution intentionally submitted for inclusion in the Work
-      by You to the Licensor shall be under the terms and conditions of
-      this License, without any additional terms or conditions.
-      Notwithstanding the above, nothing herein shall supersede or modify
-      the terms of any separate license agreement you may have executed
-      with Licensor regarding such Contributions.
+The first time you are notified in writing that you have violated any of these terms, or done anything with the software not covered by your licenses, your licenses can nonetheless continue if you come into full compliance with these terms, and take practical steps to correct past violations, within 32 days of receiving notice.  Otherwise, all your licenses end immediately.
 
-   6. Trademarks. This License does not grant permission to use the trade
-      names, trademarks, service marks, or product names of the Licensor,
-      except as required for reasonable and customary use in describing the
-      origin of the Work and reproducing the content of the NOTICE file.
+## No Liability
 
-   7. Disclaimer of Warranty. Unless required by applicable law or
-      agreed to in writing, Licensor provides the Work (and each
-      Contributor provides its Contributions) on an "AS IS" BASIS,
-      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-      implied, including, without limitation, any warranties or conditions
-      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
-      PARTICULAR PURPOSE. You are solely responsible for determining the
-      appropriateness of using or redistributing the Work and assume any
-      risks associated with Your exercise of permissions under this License.
+***As far as the law allows, the software comes as is, without any warranty or condition, and the licensor will not be liable to you for any damages arising out of these terms or the use or nature of the software, under any kind of legal claim.***
 
-   8. Limitation of Liability. In no event and under no legal theory,
-      whether in tort (including negligence), contract, or otherwise,
-      unless required by applicable law (such as deliberate and grossly
-      negligent acts) or agreed to in writing, shall any Contributor be
-      liable to You for damages, including any direct, indirect, special,
-      incidental, or consequential damages of any character arising as a
-      result of this License or out of the use or inability to use the
-      Work (including but not limited to damages for loss of goodwill,
-      work stoppage, computer failure or malfunction, or any and all
-      other commercial damages or losses), even if such Contributor
-      has been advised of the possibility of such damages.
+## Definitions
 
-   9. Accepting Warranty or Additional Liability. While redistributing
-      the Work or Derivative Works thereof, You may choose to offer,
-      and charge a fee for, acceptance of support, warranty, indemnity,
-      or other liability obligations and/or rights consistent with this
-      License. However, in accepting such obligations, You may act only
-      on Your own behalf and on Your sole responsibility, not on behalf
-      of any other Contributor, and only if You agree to indemnify,
-      defend, and hold each Contributor harmless for any liability
-      incurred by, or claims asserted against, such Contributor by reason
-      of your accepting any such warranty or additional liability.
+The **licensor** is the individual or entity offering these terms, and the **software** is the software the licensor makes available under these terms.
 
-   END OF TERMS AND CONDITIONS
+**You** refers to the individual or entity agreeing to these terms.
 
-   APPENDIX: How to apply the Apache License to your work.
+**Your company** is any legal entity, sole proprietorship, or other kind of organization that you work for, plus all organizations that have control over, are under the control of, or are under common control with that organization.  **Control** means ownership of substantially all the assets of an entity, or the power to direct its management and policies by vote, contract, or otherwise.  Control can be direct or indirect.
 
-      To apply the Apache License to your work, attach the following
-      boilerplate notice, with the fields enclosed by brackets "[]"
-      replaced with your own identifying information. (Don't include
-      the brackets!)  The text should be enclosed in the appropriate
-      comment syntax for the file format. We also recommend that a
-      file or class name and description of purpose be included on the
-      same "printed page" as the copyright notice for easier
-      identification within third-party archives.
+**Your licenses** are all the licenses granted to you for the software under these terms.
 
-   Copyright [yyyy] [name of copyright owner]
+**Use** means anything you do with the software requiring one of your licenses.
 
-   Licensed under the Apache License, Version 2.0 (the "License");
-   you may not use this file except in compliance with the License.
-   You may obtain a copy of the License at
+------------------------------------------------------------------------
 
-       http://www.apache.org/licenses/LICENSE-2.0
+# Shimmer Works Permission 1.0
 
-   Unless required by applicable law or agreed to in writing, software
-   distributed under the License is distributed on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-   See the License for the specific language governing permissions and
-   limitations under the License.
+This is a separate grant by the licensor of Shimmer.  It is not part of, and does not change, the PolyForm Strict License 1.0.0 (https://polyformproject.org/licenses/strict/1.0.0).  It gives you rights in addition to those in that license, and does not limit any right you have under it.
+
+## Using the Software to Make Outputs
+
+The licensor grants you a copyright license to use the software in the course of making outputs for any purpose, including commercial purposes, for example to edit photos for paying clients or to edit photos that you sell.  This includes trying out and learning the software, and importing, organizing, reviewing, editing and exporting images with it.  You may install and run copies of the software for this on any number of devices that you or your company use.  People working for you or your company may use the software under these terms on your or its behalf.
+
+## Changes for Your Own Use
+
+The licensor grants you a copyright license to make changes to the software for use by you and your company under these terms and the PolyForm Strict License 1.0.0.  This does not allow you to distribute changed versions.
+
+## Patents
+
+The licensor grants you a patent license covering patent claims the licensor can license, or becomes able to license, that you would infringe by doing what these terms allow.
+
+## Your Outputs
+
+Except for material from the software, which the next paragraph covers, the licensor claims no rights in your outputs.  You may use, sell, license and distribute your outputs for any purpose, without asking or paying the licensor.  The licensor will not assert any patent claims against your outputs or against anyone who receives them.
+
+If an output includes material that the licensor provides with the software, such as built-in presets, color profiles or textures, the licensor grants you a license to use, sell, license and distribute that material as part of that output, for any purpose, worldwide, free of charge and permanently.  This license does not cover using that material separately from an output.
+
+These terms do not give you any rights in third-party material that the licensor does not control, or in the photos and other content you bring to the software.  Those rights depend on their own owners and licenses.  Terms for third-party material included with the software are listed in THIRD-PARTY-NOTICES.md.
+
+## Not Covered
+
+These terms do not give you permission to do any of the following; whether you may do them depends only on the PolyForm Strict License 1.0.0:
+
+1. sell, license, rent or otherwise distribute copies of the software, changed or not, or of any part of it, except as part of outputs as Your Outputs allows;
+
+2. include the software, or any part of it, in any other software or device that you provide to others; or
+
+3. provide the software's functionality to others as a service, that is, let others use the software's features, directly or through a website, app, plug-in, programming interface or similar means, even if they receive only the results.
+
+Editing images for clients is not providing a service under item 3, as long as: only you, or people working for you or your company, operate the software; one of them works on each client job in the software; and clients, and systems acting for them, cannot send images or instructions to the software or make it run, except by giving them to one of those people.  Clients may tell you what edits they want, and you may use the software's batch and automation features in this work.
+
+## Other Terms
+
+The Acceptance, Fair Use, No Other Rights, Patent Defense, Violations, No Liability and Definitions sections of the PolyForm Strict License 1.0.0 also apply to these terms.  If any of your licenses under that license ends, your licenses under these terms end at the same time, but your rights in outputs you made before then, including in material from the software that those outputs include, continue.
+
+**Outputs** are images, and prints of them, that you make with the software from content you supply.  Outputs do not include the software, any part or changed version of it, or material from the software, on its own or in collections.
+
+If this English text and the Chinese translation below differ, this English text governs.
+
+## 中文参考译文（以英文为准）
+
+### 浮光成果许可 1.0
+
+这是浮光许可方单独授予的许可，不属于、也不修改 PolyForm Strict License 1.0.0（https://polyformproject.org/licenses/strict/1.0.0）。它在该许可证之外给你额外的权利，不限制你依据该许可证享有的任何权利。
+
+**用软件制作成果**
+
+许可方授予你著作权许可：为了制作成果（成果可用于任何目的，包括商业目的，例如为付费客户修图，或修好照片后出售），你可以使用本软件，包括试用和学习本软件，以及用它导入、整理、查看、编辑和导出图像。为此，你可以在你或你的公司（指你任职的组织及其关联组织）使用的任意数量的设备上安装和运行本软件的副本。为你或你的公司工作的人，可以代表你或公司依据本条款使用本软件。
+
+**为自用修改**
+
+许可方授予你著作权许可：你可以修改本软件，供你和你的公司依据本条款及 PolyForm Strict License 1.0.0 使用。这不允许你分发修改后的版本。
+
+**专利**
+
+许可方授予你专利许可，覆盖许可方能够许可或日后能够许可、而你做本条款允许的事情时会侵犯的专利权利要求。
+
+**你的成果**
+
+除下一段所述的软件素材外，许可方对你的成果不主张任何权利。你可以为任何目的使用、出售、许可和分发你的成果，无需征得许可方同意，也无需向许可方付费。许可方不会以任何专利权利要求针对你的成果，或针对取得这些成果的任何人。
+
+如果成果中包含许可方随软件提供的素材（例如内置预设、色彩配置文件或纹理），许可方授予你在全球范围内免费、永久地把这些素材作为该成果的一部分用于任何目的的许可，包括使用、出售、许可和分发。此许可不包括脱离成果单独使用这些素材。
+
+本条款不授予你任何不受许可方控制的第三方素材的权利，也不授予你对你带入软件的照片和其他内容的权利；这些权利取决于它们各自的权利人和许可证。随软件提供的第三方素材的条款列在 THIRD-PARTY-NOTICES.md 中。
+
+**不在本条款范围内**
+
+本条款不允许你做以下任何一件事；你能否做这些事，只取决于 PolyForm Strict License 1.0.0：
+
+1. 出售、许可、出租或以其他方式分发本软件（无论是否修改）或其任何部分的副本，但按"你的成果"一节作为成果的一部分分发的除外；
+2. 把本软件或其任何部分放进你提供给他人的其他软件或设备中；
+3. 把本软件的功能作为服务提供给他人，即让他人直接或通过网站、App、插件、编程接口等方式使用本软件的功能，即使他们只拿到结果。
+
+为客户修图不算第 3 项所说的提供服务，前提是：只有你或为你或你的公司工作的人操作本软件；每一单客户的工作都有其中一人在本软件中处理；客户以及代表客户的系统，除了把图像和要求交给上述人员之外，不能向本软件发送图像或指令，也不能让本软件运行。客户可以告诉你他们想要的修改，你在这类工作中也可以使用本软件的批处理和自动化功能。
+
+**其他条款**
+
+PolyForm Strict License 1.0.0 的 Acceptance（接受）、Fair Use（合理使用）、No Other Rights（无其他权利）、Patent Defense（专利防御）、Violations（违约）、No Liability（免责）和 Definitions（定义）各节同样适用于本条款。如果你依据该许可证获得的任何一项许可终止，你依据本条款获得的许可同时终止；但你在此之前制作的成果，以及这些成果中包含的软件素材，相关权利继续有效。
+
+"成果"指你用本软件、以你提供的内容制作的图像及其打印品。成果不包括本软件、其任何部分或修改版本，也不包括单独存在或汇集成集的软件素材。
+
+英文原文与本译文不一致时，以英文为准。

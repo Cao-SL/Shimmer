@@ -2,17 +2,17 @@
 
 AI 驱动的桌面修图软件，面向 Windows 和 macOS。用户可以拖滑块，也可以直接说出想要的效果；AI 先理解画面和意图，再把要求变成一步步可见、可调、可撤销的编辑操作。人像精修（指定部位祛斑、瘦脸、瘦身）和 NAS 共享目录中的照片是重点场景。
 
-> Shimmer is an AI-assisted desktop photo editor for Windows and macOS. Source-available, free to use, not for sale (Apache License 2.0 with the Commons Clause). Documentation is in Chinese.
+> Shimmer is an AI-assisted desktop photo editor for Windows and macOS. Source-available. Free to use; only the author may sell the software; the images you make with it are yours to sell (PolyForm Strict License 1.0.0 with the Shimmer Works Permission 1.0). Documentation is in Chinese.
 
 **当前状态：早期设计阶段，还没有可以使用的程序。** 进度见 [当前状态与交接](docs/00-当前状态与交接.md)。
 
 ## 许可证
 
-**源码公开、免费使用、禁止出售。** 许可证是 Apache License 2.0 附加 Commons Clause，全文见 [LICENSE](LICENSE)。按开放源代码促进会（OSI）的定义，它不属于开源许可证。
+**源码公开，免费使用；软件只有作者可以出售；用浮光修出的照片可以自由出售。** 许可证是 PolyForm Strict License 1.0.0 加浮光成果许可 1.0，全文见 [LICENSE](LICENSE)（成果许可附中文参考译文，以英文为准）。按开放源代码促进会（OSI）的定义，它不属于开源许可证。
 
-- **可以**：免费使用，包括个人使用、商业摄影、接单修图；查看和修改源码；保留许可证的前提下免费分发；把浮光作为组件放进有实质增值的更大产品。
-- **不可以**：出售浮光本身，或出售价值全部或主要来自浮光功能的产品或服务（包括改名或小改后出售、做成收费的在线服务、收费托管或收费技术支持）。
-- **用浮光修出的照片归你所有**，可以用于任何用途，包括商业用途；用浮光替别人修图并收费，不属于"出售本软件"。这是许可方的说明，详见 [ADR-0004](docs/04-决策记录/ADR-0004-发布方式与许可证.md)。
+- **可以**：查看源码；免费用于个人学习和爱好等非商业用途；用浮光修图并把成果用于任何用途，包括商业摄影、接单修图、出售照片；公司和工作室可以装在任意台电脑上，由员工使用；为自己使用而修改源码。
+- **不可以**：分发浮光的原版或修改版（免费的也不行）；把浮光或其任何部分放进提供给别人的软件或设备；把浮光的功能做成让别人使用的服务（网站、App、插件、编程接口等），例如"客户上传照片、软件自动出图"的网站。
+- **用浮光修出的照片归你所有**，可以用于任何用途，包括出售。照片里含有的内置预设、色彩配置等，可以随照片一起使用，但不能单独拿出来卖。这一点写在成果许可的 "Your Outputs" 一节，详见 [ADR-0005](docs/04-决策记录/ADR-0005-许可证改为非商用许可加成果许可.md)。
 
 Copyright 2026 Cao-SL
 
