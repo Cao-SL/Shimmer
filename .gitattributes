@@ -1,0 +1,23 @@
+# 跨 Windows / macOS 开发：仓库内统一 LF；Windows 脚本保持 CRLF
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.psm1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 图片与样张一律按二进制处理
+*.jpg binary
+*.jpeg binary
+*.png binary
+*.tif binary
+*.tiff binary
+*.heic binary
+*.webp binary
+*.dng binary
+*.cr2 binary
+*.cr3 binary
+*.nef binary
+*.arw binary
+*.raf binary
+*.orf binary
+*.rw2 binary

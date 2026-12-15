@@ -1,0 +1,43 @@
+# 临时与验证产物
+.tmp/
+eval/results/**/raw/
+
+# 构建输出（技术栈确定后按需补充）
+bin/
+obj/
+build/
+dist/
+out/
+target/
+node_modules/
+
+# 密钥、证书与本地配置（示例文件用 *.example 并保留）
+.env
+.env.*
+!*.example
+*.local.json
+.claude/settings.local.json
+*.pem
+*.key
+*.pfx
+*.p12
+*.cer
+*.mobileprovision
+*.keystore
+secrets/
+credentials*.json
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+desktop.ini
+.vs/
+.idea/
+*.user
+
+# 模型权重默认不直接入库（存放方式待 ADR 决定）
+*.onnx
+*.safetensors
+*.pt
+*.pth
+*.ckpt
