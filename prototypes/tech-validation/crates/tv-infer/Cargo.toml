@@ -1,0 +1,36 @@
+[package]
+name = "tv-infer"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license-file.workspace = true
+
+# 不放在 src/bin：仓库的 .gitignore 忽略所有叫 bin 的目录
+[[bin]]
+name = "tv-infer-check"
+path = "src/infer_check.rs"
+
+[[bin]]
+name = "tv-net-check"
+path = "src/net_check.rs"
+
+[dependencies]
+anyhow.workspace = true
+# 关掉默认功能：默认会在编译时联网下载别人编译好的动态库。这里只在运行时加载自己编译的。
+# api-17 是接口的最低版本，不是库的版本；测试网络只用得到这些接口。
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-17", "directml", "webgpu", "coreml"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[target."cfg(windows)".dependencies]
+# 只用来枚举显卡；版本跟随 wgpu 已经引入的版本
+windows = { version = "0.62", features = ["Win32_Graphics_Dxgi"] }
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_Networking_WinSock",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+] }

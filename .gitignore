@@ -4,6 +4,7 @@ eval/results/**/raw/
 
 # 构建输出（技术栈确定后按需补充）
 bin/
+!**/src/bin/
 obj/
 build/
 dist/

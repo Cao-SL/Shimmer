@@ -1,0 +1,158 @@
+# 编译不带遥测的 ONNX Runtime，并检查产物里确实没有遥测组件（验证项 D1）。
+# 首次编译估计 Windows 2～3.5 小时、macOS 1～2 小时（按上游耗时折算，未实测）；结果按 ort/params.sh 的哈希缓存。
+# 失败或超时会保存半成品，下次运行接着编。
+name: 编译 ONNX Runtime
+
+on:
+  push:
+    branches: [ARCH-20261216-03]
+    paths:
+      - prototypes/tech-validation/ort/**
+      - .github/workflows/ort-build.yml
+  workflow_dispatch: # 文件进入默认分支之后才会出现手动按钮
+
+permissions:
+  contents: read
+
+# 推送修正后，正在跑的旧任务自动取消（我们没有登录凭据，不能手动取消）
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: prototypes/tech-validation
+
+env:
+  CARGO_TERM_COLOR: never
+  PYTHONUTF8: "1"
+  SCRIPTS: ../../.github/workflows/scripts
+  OUT: ../../.tmp/ort
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 上游用 VS 2022 编译；windows-latest 已经换成 VS 2026
+          - name: windows-x64
+            os: windows-2022
+            library: onnxruntime.dll
+            providers: DmlExecutionProvider,WebGpuExecutionProvider
+          - name: macos-arm64
+            os: macos-15
+            library: libonnxruntime.dylib
+            providers: CoreMLExecutionProvider,WebGpuExecutionProvider
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - id: ort
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tmp/ort
+          key: ort-${{ runner.os }}-${{ hashFiles('prototypes/tech-validation/ort/params.sh') }}
+
+      - name: 准备
+        id: prepare
+        if: steps.ort.outputs.cache-hit != 'true'
+        run: |
+          pip install --disable-pip-version-check --require-hashes --only-binary :all: -r ort/requirements.txt
+          if [ "$RUNNER_OS" = Windows ]; then
+            # 选剩余空间大的盘，路径要短
+            free() { df -Pk "$1" 2>/dev/null | awk 'NR==2 {print $4}' || true; }
+            d=$(free /d); c=$(free /c)
+            if [ "${d:-0}" -gt "${c:-0}" ]; then work=D:/o; else work=C:/o; fi
+          else
+            work="$HOME/o"
+            xcode=/Applications/Xcode_26.3.app   # 上游用的版本
+            if [ -d "$xcode" ]; then echo "DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+            else echo "::warning title=Xcode::没有 26.3，改用默认版本"; fi
+          fi
+          mkdir -p "$work"
+          echo "work=$work" >> "$GITHUB_OUTPUT"
+          echo "::notice title=运行器::$RUNNER_OS $RUNNER_ARCH，镜像 ${ImageVersion:-?}，$(python -c 'import os; print(os.cpu_count())') 核，工作目录剩余 $(df -Pk "$work" | awk 'NR==2 {printf "%.0f GB", $4/1048576}')，$(cmake --version | head -1)"
+      - if: steps.ort.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.prepare.outputs.work }}
+          key: ort-partial-${{ runner.os }}-${{ hashFiles('prototypes/tech-validation/ort/params.sh') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ort-partial-${{ runner.os }}-${{ hashFiles('prototypes/tech-validation/ort/params.sh') }}-
+      - name: 取源码并生成工程
+        id: configure
+        if: steps.ort.outputs.cache-hit != 'true'
+        timeout-minutes: 60
+        run: bash "$SCRIPTS/run.sh" "取源码并生成工程" bash ort/build-ort.sh configure "${{ steps.prepare.outputs.work }}"
+      - name: 编译
+        id: build
+        if: steps.ort.outputs.cache-hit != 'true'
+        timeout-minutes: 300 # 留出时间保存半成品
+        run: bash "$SCRIPTS/run.sh" "编译" bash ort/build-ort.sh build "${{ steps.prepare.outputs.work }}"
+      - name: 收集产物
+        id: collect
+        if: steps.ort.outputs.cache-hit != 'true'
+        run: bash "$SCRIPTS/run.sh" "收集产物" bash ort/build-ort.sh collect "${{ steps.prepare.outputs.work }}" "$OUT"
+      - if: ${{ always() && steps.configure.outcome == 'success' && steps.collect.outcome != 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.prepare.outputs.work }}
+          key: ort-partial-${{ runner.os }}-${{ hashFiles('prototypes/tech-validation/ort/params.sh') }}-${{ github.run_id }}-${{ github.run_attempt }}
+      # 先存缓存再检查：检查不通过时不必重新编译
+      - if: steps.ort.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tmp/ort
+          key: ${{ steps.ort.outputs.cache-primary-key }}
+
+      - name: 产物信息
+        run: node "$SCRIPTS/annotate.mjs" notice "产物信息" "$OUT/BUILD-INFO.txt" 1
+      - name: 检查遥测组件（D1）
+        run: |
+          mkdir -p results
+          code=0
+          bash "$SCRIPTS/run.sh" "D1 检查" bash ort/check-official.sh "$OUT" results/telemetry.json || code=$?
+          if [ -f results/telemetry.json ]; then node "$SCRIPTS/annotate.mjs" notice "D1 结果" results/telemetry.json 3; fi
+          exit $code
+
+      - name: 构建检查程序
+        if: ${{ !cancelled() && hashFiles('.tmp/ort/BUILD-INFO.txt') != '' }}
+        run: bash "$SCRIPTS/run.sh" "构建检查程序" cargo build --locked --release -p tv-infer
+      - name: 推理检查
+        if: ${{ !cancelled() && hashFiles('.tmp/ort/BUILD-INFO.txt') != '' }}
+        env:
+          ORT_DYLIB_PATH: ${{ github.workspace }}/.tmp/ort/${{ matrix.library }}
+        run: bash "$SCRIPTS/check-bin.sh" tv-infer-check --require ${{ matrix.providers }}
+
+      # 检查程序和动态库放在一起，下载解压后直接运行
+      - name: 整理上传内容
+        if: ${{ !cancelled() && hashFiles('.tmp/ort/BUILD-INFO.txt') != '' }}
+        run: |
+          mkdir -p ../../.tmp/upload
+          cp -R "$OUT"/. results ../../.tmp/upload/
+          # 公开仓库的产物谁都能下载。DirectML.dll 是微软专有文件，不在这里再分发，运行时用系统自带的或另外取
+          rm -f ../../.tmp/upload/DirectML.dll ../../.tmp/upload/licenses/LICENSE*.txt
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/tv-infer-check.exe target/release/tv-net-check.exe ../../.tmp/upload/
+          else
+            cp target/release/tv-infer-check ../../.tmp/upload/
+          fi
+      - if: ${{ !cancelled() && hashFiles('.tmp/ort/BUILD-INFO.txt') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: onnxruntime-${{ matrix.name }}
+          path: .tmp/upload
+          include-hidden-files: true
+          retention-days: 14
+      - name: 补发被中断步骤的日志
+        if: always()
+        run: |
+          log="$RUNNER_TEMP/ci-step.log"
+          if [ -f "$log" ]; then node "$SCRIPTS/annotate.mjs" failure "被中断的步骤" "$log"; fi

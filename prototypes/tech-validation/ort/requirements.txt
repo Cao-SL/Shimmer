@@ -1,0 +1,4 @@
+# 上游用 CMake 3.31；macOS 运行器自带的是 4.x。这里固定版本和哈希（Windows x64、macOS 各一个）。
+cmake==3.31.10 \
+    --hash=sha256:f1ea1fe826355560e8976c3d5794d9357444209bc0e0d56676c71e6a571fd474 \
+    --hash=sha256:ad697643a00d9ba85179590a383c4f7401169b55ebf4b8b2938daf28c6bdeb6d
