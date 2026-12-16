@@ -1,0 +1,21 @@
+[package]
+name = "shimmer-core"
+description = "图像内核，与平台无关。本需求只有“生成测试图 + 曝光”一个阶段"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+
+# 平台无关：不得有 [target.*] 依赖，不得引用平台专用的包（tools/dev/check-platform-independence.ps1 检查）。
+# wgpu 自己处理各平台的图形接口，属于通用依赖。
+[dependencies]
+anyhow.workspace = true
+bytemuck.workspace = true
+log.workspace = true
+pollster.workspace = true
+serde.workspace = true
+wgpu.workspace = true
+
+[lints]
+workspace = true

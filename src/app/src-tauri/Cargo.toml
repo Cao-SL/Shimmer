@@ -1,0 +1,30 @@
+[package]
+# 包名就是可执行文件名（shimmer.exe），打包工具据此找到主程序
+name = "shimmer"
+description = "浮光 Shimmer 应用外壳"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+
+[features]
+# 网页文件编进可执行文件，不依赖开发服务器。编译前要先构建界面（src/app/ui/dist）
+default = ["tauri/custom-protocol"]
+# 测量拖动延迟用（tools/dev/measure-drag.ps1），发布的安装包不开
+bench = []
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shimmer-core.workspace = true
+shimmer-platform.workspace = true
+tauri.workspace = true
+
+[lints]
+workspace = true

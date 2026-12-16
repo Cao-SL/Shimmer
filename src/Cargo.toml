@@ -1,0 +1,58 @@
+# 浮光 Shimmer 产品工作区。目录和分层规则见 docs/02-设计/ARCH-架构总览.md。
+#
+# 应用版本只写在这里（workspace.package.version）：安装包、关于信息和日志都从这里取。
+# tauri.conf.json 不写 version，Tauri 会回落到应用包的版本，也就是这里的值。
+
+[workspace]
+resolver = "3"
+members = [
+    "crates/shimmer-contract",
+    "crates/shimmer-core",
+    "crates/shimmer-io",
+    "crates/shimmer-platform",
+    "app/src-tauri",
+    # 跨包的集成测试和开发工具不在 src 下，用 package.workspace 指回这里
+    "../tests",
+    "../tools/dev/net-check",
+]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+license-file = "../LICENSE"
+
+[workspace.dependencies]
+# 本仓库的包。shimmer-contract、shimmer-io 还没有被别的包引用（N05、N07 起），用到时在这里加上
+shimmer-core = { path = "crates/shimmer-core" }
+shimmer-platform = { path = "crates/shimmer-platform" }
+
+anyhow = "1"
+bytemuck = { version = "1", features = ["derive"] }
+log = { version = "0.4", features = ["std"] }
+pollster = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 只开 ADR-0007 选定的两个后端（Windows 用 Direct3D 12，macOS 用 Metal），不带 Vulkan 和 OpenGL
+wgpu = { version = "31", default-features = false, features = ["std", "dx12", "metal", "wgsl"] }
+tauri = { version = "2.13.1", default-features = false, features = ["wry", "compression"] }
+tauri-build = "2.8"
+# 下面三个只在 Windows 上用，版本必须与 tauri 2.13 内部使用的一致，才能互相传递 COM 对象
+webview2-com = "0.39"
+windows = "0.62"
+windows-sys = "0.61"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[profile.dev]
+opt-level = 1
+# 图像代码在不优化时慢几十倍，依赖一律按发布版优化
+[profile.dev.package."*"]
+opt-level = 3
+[profile.dev.package.shimmer-core]
+opt-level = 3
+
+[profile.release]
+debug = "line-tables-only"

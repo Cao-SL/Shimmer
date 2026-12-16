@@ -1,0 +1,2 @@
+# tauri-build 每次编译时生成的权限说明文件，属于构建输出
+/gen/schemas

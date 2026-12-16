@@ -1,0 +1,26 @@
+//! 平台适配层。Windows 和 macOS 的差异只放在这里和应用外壳（铁律 5）。
+//!
+//! - [`window`]：创建主窗口。Windows 上自建 WebView2 环境（关掉联网和崩溃上传）。
+//! - [`preview`]：把内核画面送到屏幕的接口和各平台实现。
+//! - [`paths`]：用户数据目录。
+//! - [`logging`]：有大小上限、不记照片内容和密钥的日志。
+pub mod logging;
+pub mod paths;
+pub mod preview;
+pub mod window;
+
+#[cfg(windows)]
+mod webview2;
+
+/// 系统名称和版本，写日志用。
+pub fn os_version() -> String {
+    #[cfg(windows)]
+    {
+        let v = windows_version::OsVersion::current();
+        format!("Windows {}.{}.{}", v.major, v.minor, v.build)
+    }
+    #[cfg(not(windows))]
+    {
+        format!("{} {}", std::env::consts::OS, std::env::consts::ARCH)
+    }
+}

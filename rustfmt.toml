@@ -1,0 +1,4 @@
+# Rust 代码格式（cargo fmt）。放在仓库根目录，src/、tests/、tools/dev/ 下的包都用这一份。
+edition = "2024"
+max_width = 120
+use_small_heuristics = "Max"
