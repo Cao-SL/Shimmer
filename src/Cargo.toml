@@ -24,7 +24,7 @@ publish = false
 license-file = "../LICENSE"
 
 [workspace.dependencies]
-# 本仓库的包。shimmer-contract、shimmer-io 还没有被别的包引用（N05、N07 起），用到时在这里加上
+# 本仓库的包。shimmer-io 还没有被别的包引用（N07 起），用到时在这里加上；shimmer-contract 见下面 CORE-20261216-01 一段
 shimmer-core = { path = "crates/shimmer-core" }
 shimmer-platform = { path = "crates/shimmer-platform" }
 

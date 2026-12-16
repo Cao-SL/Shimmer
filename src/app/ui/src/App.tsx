@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { runBench } from './bench.ts'
+import { ExposureEdit } from './ExposureEdit.tsx' // CORE-20261216-01：曝光滑块走登记表和通用操作接口
 import { translator } from './i18n.ts'
 import { pickLocale } from './locale.ts'
 import { type EngineStatus, type FrameRecord, Preview, type PreviewKind } from './preview.ts'
@@ -12,8 +13,6 @@ interface AppInfo {
   bench: { repeats: number; seconds: number } | null
 }
 
-const EXPOSURE = { min: -5, max: 5, step: 0.01 }
-
 const reportError = (e: unknown) => void invoke('log_error', { message: String(e) }).catch(() => {})
 
 export function App() {
@@ -24,7 +23,6 @@ export function App() {
   const [info, setInfo] = useState<AppInfo>()
   const [status, setStatus] = useState<EngineStatus>({ state: 'starting' })
   const [frame, setFrame] = useState<FrameRecord>()
-  const [exposure, setExposure] = useState(0)
   const [benchRunning, setBenchRunning] = useState(false)
 
   const locale = pickLocale(navigator.languages, info?.lang)
@@ -99,38 +97,15 @@ export function App() {
         <h2 className="inspector-title">{t('inspector.title')}</h2>
         <section className="group">
           <h3 className="group-title">{t('inspector.light')}</h3>
-          <div className="adjust">
-            <label htmlFor="exposure" className="adjust-label">
-              {t('adjust.exposure')}
-            </label>
-            <input
-              ref={slider}
-              id="exposure"
-              type="range"
-              min={EXPOSURE.min}
-              max={EXPOSURE.max}
-              step={EXPOSURE.step}
-              value={exposure}
-              disabled={status.state !== 'ready'}
-              onInput={(e) => {
-                const v = Number(e.currentTarget.value)
-                setExposure(v)
-                submit(v, false)
-              }}
-              onChange={() => {}}
-              onPointerUp={(e) => submit(Number(e.currentTarget.value), true)}
-              onKeyUp={(e) => submit(Number(e.currentTarget.value), true)}
-              onDoubleClick={() => {
-                setExposure(0)
-                submit(0, true)
-              }}
-              title={t('adjust.reset')}
-            />
-            <output htmlFor="exposure" className="adjust-value">
-              {exposure > 0 ? '+' : ''}
-              {exposure.toFixed(2)}
-            </output>
-          </div>
+          <ExposureEdit
+            sliderRef={slider}
+            disabled={status.state !== 'ready'}
+            locale={locale}
+            fallbackLabel={t('adjust.exposure')}
+            resetTitle={t('adjust.reset')}
+            preview={submit}
+            onError={reportError}
+          />
         </section>
       </aside>
       <footer className="statusbar" role="status">
