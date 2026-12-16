@@ -1,0 +1,17 @@
+{
+  "app.title": "Shimmer",
+  "toolbar.testImage": "Test image",
+  "inspector.title": "Adjust",
+  "inspector.light": "Light",
+  "adjust.exposure": "Exposure",
+  "adjust.reset": "Reset",
+  "status.starting": "Preparing the test image…",
+  "status.failed": "Something went wrong: {message}",
+  "status.renderer": "Renderer: {renderer}",
+  "status.preview": "Preview: {preview}",
+  "status.source": "Test image {width} × {height}",
+  "status.frame": "Last frame {width} × {height}, rendered in {renderMs} ms",
+  "preview.shared-buffer": "shared memory",
+  "preview.channel": "channel",
+  "bench.running": "Measuring drag latency…"
+}

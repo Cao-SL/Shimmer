@@ -130,7 +130,7 @@ impl GpuRenderer {
         let size = w as u64 * h as u64 * PIXEL_BYTES;
         let limits = self.device.limits();
         ensure!(
-            size <= limits.max_storage_buffer_binding_size as u64 && size <= limits.max_buffer_size,
+            size <= limits.max_storage_buffer_binding_size && size <= limits.max_buffer_size,
             "缩小图 {w}x{h} 超过显卡的缓冲上限"
         );
         let pixels = self.buffer(size, Usage::STORAGE | Usage::COPY_DST);
