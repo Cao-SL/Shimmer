@@ -38,7 +38,7 @@ pub const VIDEO_EXTENSIONS: &[&str] = &[
 
 /// 一项的种类。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "camelCase")]
 pub enum EntryKind {
     Folder,
     /// 照片；`raw` 为真表示 RAW 格式
@@ -76,6 +76,7 @@ pub fn classify_name(name: &str, is_dir: bool) -> Option<EntryKind> {
 
 /// 扫描到的一项。
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ScanEntry {
     /// 显示用的名字（不是合法 Unicode 的部分会被替换）
     pub name: String,

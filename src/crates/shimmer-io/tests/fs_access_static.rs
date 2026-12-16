@@ -13,6 +13,11 @@ const ALLOWED: &[(&str, &str)] = &[
     ("crates/shimmer-platform/src/logging.rs", "N04：日志写到程序自己的日志目录，早于文件访问层；待迁移"),
     ("crates/shimmer-platform/src/window.rs", "N04：建 WebView2 的数据目录（程序自己的目录）；待迁移"),
     ("app/src-tauri/src/main.rs", "N04：性能测试模式把结果写到命令行指定的文件；待迁移"),
+    (
+        "crates/shimmer-contract/src/generate.rs",
+        "N05：contract-gen 开发工具读写仓库里生成的 schema 和 TypeScript 文件，不在产品的运行路径上；\
+         契约包不依赖 shimmer-io（IO-20261216-02 合并契约时登记，已报给 N05）",
+    ),
 ];
 
 /// 视为"直接碰文件系统"的写法。

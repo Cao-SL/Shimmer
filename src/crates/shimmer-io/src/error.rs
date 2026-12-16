@@ -8,7 +8,7 @@ use std::{fmt, io, path::PathBuf};
 
 /// 文件访问错误的分类。界面按它决定显示什么状态、给不给"重试"。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "camelCase")]
 pub enum ErrorKind {
     /// 离线：网络断开、共享目录不可达、驱动器未就绪
     Offline,
@@ -54,7 +54,7 @@ impl ErrorKind {
 
 /// 出错的是哪种操作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "camelCase")]
 pub enum Op {
     Metadata,
     ListDir,
@@ -180,6 +180,7 @@ impl std::error::Error for IoError {}
 
 /// 给界面的可序列化形式。路径是用户自己选的，界面要显示出来。
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct IoErrorView {
     pub kind: ErrorKind,
     pub op: Op,

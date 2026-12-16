@@ -116,11 +116,11 @@ impl ThumbCache {
         Ok(Self { fs, root })
     }
 
-    /// 缓存的键：32 个十六进制字符。
+    /// 缓存的键：32 个十六进制字符。指纹要有快速哈希（[`crate::fingerprint::is_pending`] 为假），否则大小和修改时间相同的两张照片会撞键。
     pub fn key(fp: &Fingerprint, max_edge: u32, decoder_version: u32) -> String {
         let text = format!(
             "{CACHE_FORMAT_VERSION}|{}|{}|{:?}|{max_edge}|{decoder_version}",
-            fp.quick, fp.size, fp.modified_ms
+            fp.quick_hash, fp.size, fp.modified_at
         );
         format!("{:032x}", twox_hash::XxHash3_128::oneshot(text.as_bytes()))
     }
@@ -324,12 +324,13 @@ mod tests {
 
     #[test]
     fn 键随内容和版本变化() {
-        let fp = Fingerprint { size: 1, modified_ms: Some(1), quick: "a".into(), full: None, capture: None };
+        let mut fp = crate::fingerprint::pending(1, "1".into());
+        fp.quick_hash = "a".into();
         let k = ThumbCache::key(&fp, 256, 1);
         assert_eq!(k.len(), 32);
         assert_ne!(k, ThumbCache::key(&fp, 512, 1));
         assert_ne!(k, ThumbCache::key(&fp, 256, 2));
-        let fp2 = Fingerprint { quick: "b".into(), ..fp.clone() };
+        let fp2 = Fingerprint { quick_hash: "b".into(), ..fp.clone() };
         assert_ne!(k, ThumbCache::key(&fp2, 256, 1));
     }
 }

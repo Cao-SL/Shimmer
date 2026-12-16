@@ -1,57 +1,30 @@
 //! 照片指纹：照片的身份靠它而不是路径（`IO-20261216-01` 5.3）。
 //!
-//! - 快速指纹：文件大小 + 修改时间 + 头尾各一段（各 [`QUICK_SPAN`] 字节）的 XXH3-128。只读两小段，网络上也快。
-//! - 完整哈希：整个文件的 XXH3-128，在后台算，可取消。
-//! - 拍摄信息（拍摄时间、机型、尺寸）由解码器（N06）读出后补进来，本模块只负责比较。
+//! 指纹的数据形状是契约里的 [`Fingerprint`]（`shimmer_contract::project`），本模块定各项的算法：
+//! - 快速哈希 `quickHash`：文件大小（8 字节小端）+ 头尾各 [`QUICK_SPAN`] 字节，做 XXH3-128，32 个十六进制字符。
+//!   文件不超过两段长时取整个文件。只读两小段，网络上也快。
+//! - 修改时间 `modifiedAt`：RFC 3339（UTC，毫秒）；拿不到时为空字符串。
+//! - 完整哈希 `fullHash`：整个文件的 XXH3-128，在后台算，可取消。
+//! - 拍摄时间、机型、尺寸由解码器（N06）读出后补进来，本模块只负责比较。
 //!
 //! 比较的规则见 [`compare`]。照片状态（在线、离线、被替换）见 [`Fs::check_photo`]。
 use crate::{
     error::{ErrorKind, IoError, Op},
     fs::{CHUNK, Fs, Opts, read_span},
     location::{Readable, SourcePath},
+    time::rfc3339,
 };
-use serde::{Deserialize, Serialize};
-use std::{io, time::UNIX_EPOCH};
+use serde::Serialize;
+pub use shimmer_contract::project::Fingerprint;
+use std::io;
 use twox_hash::XxHash3_128;
 
 /// 快速指纹读取的头、尾各多少字节。
 pub const QUICK_SPAN: u64 = 64 * 1024;
 
-/// 拍摄信息。由解码器提供，拿不到的字段为 None。
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CaptureInfo {
-    /// 拍摄时间，按照片里记录的原样（通常没有时区）
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub taken_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub camera: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub width: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub height: Option<u32>,
-}
-
-/// 照片指纹。
-///
-/// 注意：项目描述里照片条目的字段由契约（N05）定，这里的结构在接入契约时可能改名，比较规则不变。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Fingerprint {
-    pub size: u64,
-    /// 修改时间，Unix 毫秒；拿不到时为 None
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub modified_ms: Option<i64>,
-    /// 快速哈希，32 个十六进制字符
-    pub quick: String,
-    /// 完整哈希，32 个十六进制字符；还没算时为 None
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub full: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub capture: Option<CaptureInfo>,
-}
-
 /// 两个指纹比较的结论。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "camelCase")]
 pub enum Identity {
     /// 是同一张：完整哈希相同，或大小、修改时间、快速哈希都相同
     Same,
@@ -61,45 +34,69 @@ pub enum Identity {
     Different,
 }
 
+/// 只有大小和修改时间、还没算快速哈希的指纹（扫描时先记下，后台再补哈希）。
+pub fn pending(size: u64, modified_at: String) -> Fingerprint {
+    Fingerprint {
+        size,
+        modified_at,
+        quick_hash: String::new(),
+        full_hash: None,
+        capture_time: None,
+        camera: None,
+        width: None,
+        height: None,
+        extra: Default::default(),
+    }
+}
+
+/// 快速哈希还没算（空字符串）。
+pub fn is_pending(fp: &Fingerprint) -> bool {
+    fp.quick_hash.is_empty()
+}
+
 /// 比较两个指纹。
 ///
-/// 1. 大小不同，或快速哈希不同 → 不同；
-/// 2. 两边都有完整哈希 → 以它为准；
-/// 3. 两边都有拍摄信息，且同一字段有值却不相等 → 不同；
-/// 4. 修改时间相同（或有一边没有）→ 相同；否则 → 很可能相同。
+/// 1. 大小不同 → 不同；
+/// 2. 两边都有快速哈希且不同 → 不同；
+/// 3. 两边都有完整哈希 → 以它为准；
+/// 4. 两边的拍摄时间、机型、宽、高中，同一项都有值却不相等 → 不同；
+/// 5. 修改时间相同（或有一边没有）→ 相同；否则 → 很可能相同。
+///
+/// 有一边的快速哈希还没算时只能按大小和修改时间判断：都一样算相同，修改时间不同算"很可能"。
 pub fn compare(a: &Fingerprint, b: &Fingerprint) -> Identity {
-    if a.size != b.size || a.quick != b.quick {
+    if a.size != b.size {
         return Identity::Different;
     }
-    if let (Some(x), Some(y)) = (&a.full, &b.full) {
+    if !is_pending(a) && !is_pending(b) && a.quick_hash != b.quick_hash {
+        return Identity::Different;
+    }
+    if let (Some(x), Some(y)) = (&a.full_hash, &b.full_hash) {
         return if x == y { Identity::Same } else { Identity::Different };
     }
-    if let (Some(x), Some(y)) = (&a.capture, &b.capture) {
-        let conflict = conflict(&x.taken_at, &y.taken_at)
-            || conflict(&x.camera, &y.camera)
-            || conflict(&x.width, &y.width)
-            || conflict(&x.height, &y.height);
-        if conflict {
-            return Identity::Different;
-        }
+    let conflict = conflict(&a.capture_time, &b.capture_time)
+        || conflict(&a.camera, &b.camera)
+        || conflict(&a.width, &b.width)
+        || conflict(&a.height, &b.height);
+    if conflict {
+        return Identity::Different;
     }
-    match (a.modified_ms, b.modified_ms) {
-        (Some(x), Some(y)) if x != y => Identity::Likely,
-        _ => Identity::Same,
+    if a.modified_at.is_empty() || b.modified_at.is_empty() || a.modified_at == b.modified_at {
+        Identity::Same
+    } else {
+        Identity::Likely
     }
 }
 
 fn conflict<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool {
     matches!((a, b), (Some(x), Some(y)) if x != y)
 }
-
 fn hex128(v: u128) -> String {
     format!("{v:032x}")
 }
 
 /// 照片现在的状态。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case", tag = "state")]
+#[serde(rename_all = "camelCase", tag = "state")]
 pub enum PhotoState {
     /// 在原处，内容没变（`identity` 为 Same 或 Likely）
     Online { identity: Identity },
@@ -146,9 +143,9 @@ impl Fs {
                     "读到的长度与文件大小不符（文件可能正在被改写）",
                 ));
             }
-            let modified_ms =
-                meta.modified.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
-            Ok(Fingerprint { size, modified_ms, quick: hex128(XxHash3_128::oneshot(&buf)), full: None, capture: None })
+            let mut fp = pending(size, meta.modified.map(rfc3339).unwrap_or_default());
+            fp.quick_hash = hex128(XxHash3_128::oneshot(&buf));
+            Ok(fp)
         })
     }
 
@@ -206,10 +203,10 @@ impl Fs {
             let mut identity = compare(&stored, &current);
             let mut current = current;
             if identity == Identity::Likely
-                && stored.full.is_some()
+                && stored.full_hash.is_some()
                 && let Ok(full) = fs.full_hash(&src, inner_opts).wait()
             {
-                current.full = Some(full);
+                current.full_hash = Some(full);
                 identity = compare(&stored, &current);
             }
             let state =
@@ -225,30 +222,37 @@ use crate::task::IoTask;
 mod tests {
     use super::*;
 
-    fn fp(size: u64, m: Option<i64>, q: &str) -> Fingerprint {
-        Fingerprint { size, modified_ms: m, quick: q.into(), full: None, capture: None }
+    fn fp(size: u64, m: &str, q: &str) -> Fingerprint {
+        let mut f = pending(size, m.into());
+        f.quick_hash = q.into();
+        f
     }
 
     #[test]
     fn 比较规则() {
-        assert_eq!(compare(&fp(10, Some(1), "a"), &fp(10, Some(1), "a")), Identity::Same);
-        assert_eq!(compare(&fp(10, Some(1), "a"), &fp(10, Some(2), "a")), Identity::Likely);
-        assert_eq!(compare(&fp(10, None, "a"), &fp(10, Some(2), "a")), Identity::Same);
-        assert_eq!(compare(&fp(10, Some(1), "a"), &fp(11, Some(1), "a")), Identity::Different);
-        assert_eq!(compare(&fp(10, Some(1), "a"), &fp(10, Some(1), "b")), Identity::Different);
-        let mut a = fp(10, Some(1), "a");
-        let mut b = fp(10, Some(2), "a");
-        a.full = Some("x".into());
-        b.full = Some("x".into());
+        assert_eq!(compare(&fp(10, "1", "a"), &fp(10, "1", "a")), Identity::Same);
+        assert_eq!(compare(&fp(10, "1", "a"), &fp(10, "2", "a")), Identity::Likely);
+        assert_eq!(compare(&fp(10, "", "a"), &fp(10, "2", "a")), Identity::Same);
+        assert_eq!(compare(&fp(10, "1", "a"), &fp(11, "1", "a")), Identity::Different);
+        assert_eq!(compare(&fp(10, "1", "a"), &fp(10, "1", "b")), Identity::Different);
+        // 快速哈希还没算：按大小和修改时间
+        assert_eq!(compare(&fp(10, "1", ""), &fp(10, "1", "b")), Identity::Same);
+        assert_eq!(compare(&fp(10, "1", ""), &fp(10, "2", "b")), Identity::Likely);
+        assert_eq!(compare(&fp(10, "1", ""), &fp(9, "1", "b")), Identity::Different);
+        let mut a = fp(10, "1", "a");
+        let mut b = fp(10, "2", "a");
+        a.full_hash = Some("x".into());
+        b.full_hash = Some("x".into());
         assert_eq!(compare(&a, &b), Identity::Same);
-        b.full = Some("y".into());
+        b.full_hash = Some("y".into());
         assert_eq!(compare(&a, &b), Identity::Different);
-        let mut a = fp(10, Some(1), "a");
-        let mut b = fp(10, Some(1), "a");
-        a.capture = Some(CaptureInfo { camera: Some("A".into()), ..Default::default() });
-        b.capture = Some(CaptureInfo { camera: Some("B".into()), ..Default::default() });
+        let mut a = fp(10, "1", "a");
+        let mut b = fp(10, "1", "a");
+        a.camera = Some("A".into());
+        b.camera = Some("B".into());
         assert_eq!(compare(&a, &b), Identity::Different);
-        b.capture = Some(CaptureInfo { camera: None, width: Some(3), ..Default::default() });
+        b.camera = None;
+        b.width = Some(3);
         assert_eq!(compare(&a, &b), Identity::Same);
     }
 }

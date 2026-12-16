@@ -22,9 +22,10 @@ mod pool;
 pub mod scan;
 mod task;
 pub mod thumbcache;
+pub mod time;
 
 pub use error::{ErrorKind, IoError, IoErrorView, Op, OsErrorClassifier, classify_io_kind};
-pub use fingerprint::{CaptureInfo, Fingerprint, Identity, PhotoCheck, PhotoState};
+pub use fingerprint::{Fingerprint, Identity, PhotoCheck, PhotoState};
 pub use fs::{DirItem, FileKind, FileMeta, Fs, FsConfig, Opts, TEMP_SUFFIX};
 pub use ids::random_id;
 pub use location::{ExportDir, ExportPath, Readable, RootKind, SourcePath, WritablePath, WritableRoot};

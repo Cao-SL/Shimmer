@@ -17,6 +17,8 @@ fault-injection = []
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# 项目包的文件格式（project.json、edit.json、exports.json）和编辑引擎都来自契约模块，这里只管读写磁盘
+shimmer-contract.workspace = true
 twox-hash.workspace = true
 
 [dev-dependencies]

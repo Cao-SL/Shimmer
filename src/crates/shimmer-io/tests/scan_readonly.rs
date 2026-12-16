@@ -125,7 +125,8 @@ fn 扫描分类_忽略附属文件_不读视频和其他文件的内容() {
     let work = TempDir::new("classify-cache");
     let cache = ThumbCache::new(fs.clone(), WritableRoot::cache(work.path())).unwrap();
     let video = SourcePath::new(dir.path().join("C0001.MP4"));
-    let fp = shimmer_io::Fingerprint { size: 1, modified_ms: None, quick: "0".into(), full: None, capture: None };
+    let mut fp = shimmer_io::fingerprint::pending(1, String::new());
+    fp.quick_hash = "0".into();
     let dec: Arc<dyn ThumbnailDecoder> = Arc::new(FakeDecoder(AtomicUsize::new(0)));
     assert!(cache.get_or_make(&video, &fp, 256, dec, Opts::default()).wait().is_err());
     assert!(fb.accesses().iter().all(|a| !(a.op == BackendOp::OpenRead && a.path.ends_with("C0001.MP4"))));
