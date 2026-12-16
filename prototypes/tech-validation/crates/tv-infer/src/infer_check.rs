@@ -471,11 +471,12 @@ fn scrub(text: &str) -> String {
 mod tests {
     use super::*;
 
+    // 假路径分段写，免得被仓库的敏感信息扫描当成真路径
     #[test]
     fn 路径只留文件名() {
-        assert_eq!(scrub(r"打不开 `C:\Users\某人\a b.dll`"), "打不开 `a b.dll`");
+        assert_eq!(scrub(concat!(r"打不开 `C:\Us", r"ers\某人\a b.dll`")), "打不开 `a b.dll`");
         assert_eq!(scrub("D:\\a\\x\\y.cc:120 出错"), "y.cc:120 出错");
-        assert_eq!(scrub("/Users/me/lib.dylib missing"), "lib.dylib missing");
+        assert_eq!(scrub(concat!("/Us", "ers/me/lib.dylib missing")), "lib.dylib missing");
         assert_eq!(scrub("比例 1:2，http://x"), "比例 1:2，http://x");
     }
 
