@@ -1,0 +1,87 @@
+// 项目、照片条目、扫描事件的数据形状。
+//
+// 【临时】按 IO-20261216-02 需求计划（项目包与文件访问）手写，第二段换成 N05 生成的项目描述类型和
+// N07 提供的项目命令、事件的类型。星级和旗标是照片条目的字段（UI-02 2.4），N05 的项目描述里没有时走 N05 的变更单。
+import type { ShimmerError } from './errors.ts'
+
+export type ProjectKind = 'folder' | 'loose'
+
+export interface ProjectSummary {
+  readonly id: string
+  /** 文件夹名；"散图"项目由界面按语言显示 */
+  readonly name: string
+  readonly kind: ProjectKind
+  /** 只用来显示的位置说明（例如文件夹的最后两级），不是完整路径 */
+  readonly locationLabel: string
+  /** 本机还是共享目录（共享目录的专门处理在 N10） */
+  readonly storage: 'local' | 'shared'
+  readonly online: boolean
+  readonly photoCount: number
+  /** ISO 8601 */
+  readonly lastOpened: string
+  /** 用来画封面缩略图的照片 */
+  readonly coverPhotoId: string | null
+}
+
+export type PhotoKind = 'photo' | 'video' | 'other'
+export type PhotoFlag = 'none' | 'pick' | 'reject'
+/**
+ * ok：正常；offline：文件不见了或所在位置连不上（编辑记录还在）；
+ * unreadable：文件在但打不开（损坏、格式不支持的变体）；replaced：同一路径的文件内容被换了，等用户决定
+ */
+export type PhotoStatus = 'ok' | 'offline' | 'unreadable' | 'replaced'
+
+export interface Variant {
+  readonly id: string
+  /** 空字符串时界面显示"修法 N" */
+  readonly name: string
+}
+
+export interface PhotoEntry {
+  readonly id: string
+  readonly fileName: string
+  readonly kind: PhotoKind
+  /** 大写扩展名，例如 RAW 的 CR3、NEF，或 JPEG */
+  readonly format: string
+  /** ISO 8601；没有拍摄时间时为 null */
+  readonly captureTime: string | null
+  readonly width: number | null
+  readonly height: number | null
+  readonly sizeBytes: number
+  /** 0～5 */
+  readonly rating: number
+  readonly flag: PhotoFlag
+  readonly status: PhotoStatus
+  readonly variants: readonly Variant[]
+  /** 改过（任何一种修法不是空的）时为 true，网格上加个小标记 */
+  readonly edited: boolean
+}
+
+export interface OpenedProject {
+  readonly project: ProjectSummary
+  /** 另一个实例正在写这个项目，或项目文件版本比程序新（IO-02 V7、V8） */
+  readonly readOnly: null | 'locked' | 'newer-version'
+}
+
+/** 扫描照片时分批送来的事件（IO-02 V10：先给第一批，可暂停和取消） */
+export type ScanEvent =
+  | { readonly kind: 'batch'; readonly photos: readonly PhotoEntry[] }
+  | { readonly kind: 'done'; readonly total: number }
+  | { readonly kind: 'failed'; readonly error: ShimmerError }
+
+/** 浏览时照片状态变了（被删除、恢复、换了内容） */
+export interface PhotoStatusEvent {
+  readonly projectId: string
+  readonly photoId: string
+  readonly status: PhotoStatus
+}
+
+/** 渲染器状态：没有显卡时用 CPU（R-007），界面给一条不打扰的提示 */
+export interface EngineInfo {
+  readonly renderer: 'gpu' | 'cpu'
+  readonly reason: null | 'no-gpu' | 'gpu-lost'
+}
+
+export interface CacheInfo {
+  readonly bytes: number
+}

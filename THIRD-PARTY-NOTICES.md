@@ -44,6 +44,7 @@
 | `windows-sys` | 联网检查程序（Windows，只在开发和自动构建里用） | 读系统的连接表 | 不联网（只读本机连接表） |
 | `react`、`react-dom` | 界面 | 界面框架 | 不联网 |
 | `@tauri-apps/api` | 界面 | 调用外壳的命令、接收预览通道 | 不联网 |
+| `lucide-react` | 界面 | 图标（以 React 组件形式内联绘制，不加载图标字体或外部文件）；`UI-20261216-02` 引入。ISC 许可；其中部分图标源自 Feather（MIT），两份版权声明随包保留在其 LICENSE 中 | 不联网 |
 | `vite`、`@vitejs/plugin-react` | 界面（开发和构建） | 打包界面 | 构建时不联网；`pnpm dev` 只在本机 5173 端口提供开发服务 |
 | `typescript`、`@types/react`、`@types/react-dom` | 界面（开发） | 类型检查 | 不联网 |
 | `@tauri-apps/cli` | 打包（只在自动构建里用） | 打安装包、生成图标 | 打 NSIS 安装包时会从 GitHub 下载 NSIS 等打包工具，只发生在 GitHub 的运行器上；生成图标不联网 |
@@ -341,16 +342,19 @@
 | zlib-rs | 0.6.10 | Zlib | Windows、macOS |
 | zmij | 1.0.23 | MIT | Windows、macOS |
 
-### 界面依赖：随产品发布（4 个）
+### 界面依赖：随产品发布（7 个）
 
 | 包 | 版本 | 许可证 |
 |---|---|---|
 | @tauri-apps/api | 2.13.0 | Apache-2.0 OR MIT |
+| @types/react | 19.3.4 | MIT |
+| csstype | 3.2.4 | MIT |
+| lucide-react | 1.92.0 | ISC |
 | react-dom | 19.3.1 | MIT |
 | react | 19.3.1 | MIT |
 | scheduler | 0.28.0 | MIT |
 
-### 界面依赖：只在开发和构建时使用（29 个）
+### 界面依赖：只在开发和构建时使用（27 个）
 
 | 包 | 版本 | 许可证 |
 |---|---|---|
@@ -362,11 +366,9 @@
 | @tauri-apps/cli-win32-x64-msvc | 2.13.1 | Apache-2.0 OR MIT |
 | @tauri-apps/cli | 2.13.1 | Apache-2.0 OR MIT |
 | @types/react-dom | 19.3.0 | MIT |
-| @types/react | 19.3.4 | MIT |
 | @typescript/typescript-darwin-arm64 | 7.0.2 | Apache-2.0 |
 | @typescript/typescript-win32-x64 | 7.0.2 | Apache-2.0 |
 | @vitejs/plugin-react | 6.3.1 | MIT |
-| csstype | 3.2.4 | MIT |
 | detect-libc | 2.1.2 | Apache-2.0 |
 | fdir | 6.5.0 | MIT |
 | fsevents | 2.3.3 | MIT |

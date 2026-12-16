@@ -38,16 +38,22 @@ function css(tokens) {
   const decl = (entries) => entries.map(([n, v]) => `  --${n}: ${v};`).join('\n')
   const themed = tokens.filter(([, l, d]) => l !== d)
   const o = source.overrides ?? {}
+  // 默认跟随系统；根元素 data-theme="light" / "dark" 时固定外观（设置页的"外观"）
+  const dark = decl(themed.map(([n, , d]) => [n, d]))
   return `/* ${HEADER} */
 :root {
   color-scheme: light;
 ${decl(tokens.map(([n, l]) => [n, l]))}
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme="light"]) {
     color-scheme: dark;
-${decl(themed.map(([n, , d]) => [n, d])).replace(/^/gm, '  ')}
+${dark.replace(/^/gm, '  ')}
   }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+${dark}
 }
 :root[data-density="compact"] {
 ${decl(Object.entries(o['density-compact'] ?? {}))}
