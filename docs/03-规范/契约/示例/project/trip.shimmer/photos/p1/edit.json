@@ -1,0 +1,185 @@
+{
+  "format": "shimmer.photoEdits",
+  "formatVersion": "1.0",
+  "photoId": "p1",
+  "activeVariant": "v2",
+  "variants": [
+    {
+      "id": "v1",
+      "name": "修法 1",
+      "document": {
+        "format": "shimmer.edit",
+        "formatVersion": "1.0",
+        "canvas": {
+          "x": 0.0,
+          "y": 0.0,
+          "width": 1.0,
+          "height": 1.0
+        },
+        "develop": {
+          "decode": {
+            "highlights": "clip"
+          },
+          "color": {
+            "profile": "auto",
+            "whiteBalance": {
+              "mode": "asShot"
+            }
+          },
+          "lens": {
+            "enabled": false,
+            "distortion": true,
+            "vignetting": true,
+            "chromaticAberration": true
+          }
+        },
+        "layers": [
+          {
+            "id": "base",
+            "name": "基础调整",
+            "enabled": true,
+            "opacity": 1.0,
+            "blendMode": "normal",
+            "source": {
+              "by": "user"
+            },
+            "content": {
+              "kind": "adjustment",
+              "operations": []
+            }
+          }
+        ],
+        "geometry": {
+          "quarterTurns": 0
+        },
+        "nextId": 1
+      }
+    },
+    {
+      "id": "v2",
+      "name": "暖色",
+      "document": {
+        "format": "shimmer.edit",
+        "formatVersion": "1.0",
+        "canvas": {
+          "x": 0.0,
+          "y": 0.0,
+          "width": 1.0,
+          "height": 1.0
+        },
+        "develop": {
+          "decode": {
+            "highlights": "clip"
+          },
+          "color": {
+            "profile": "auto",
+            "whiteBalance": {
+              "mode": "asShot"
+            }
+          },
+          "lens": {
+            "enabled": false,
+            "distortion": true,
+            "vignetting": true,
+            "chromaticAberration": true
+          }
+        },
+        "layers": [
+          {
+            "id": "base",
+            "name": "基础调整",
+            "enabled": true,
+            "opacity": 1.0,
+            "blendMode": "normal",
+            "source": {
+              "by": "user"
+            },
+            "content": {
+              "kind": "adjustment",
+              "operations": [
+                {
+                  "id": "op1",
+                  "type": "adjust.whiteBalance",
+                  "opVersion": 1,
+                  "enabled": true,
+                  "params": {
+                    "temperature": 18.0,
+                    "tint": 0.0
+                  },
+                  "source": {
+                    "by": "user"
+                  }
+                },
+                {
+                  "id": "op2",
+                  "type": "adjust.tone",
+                  "opVersion": 1,
+                  "enabled": true,
+                  "params": {
+                    "blacks": 0.0,
+                    "contrast": 0.0,
+                    "exposure": 0.2,
+                    "highlights": -20.0,
+                    "shadows": 10.0,
+                    "whites": 0.0
+                  },
+                  "source": {
+                    "by": "user"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "L3",
+            "name": "天空",
+            "enabled": true,
+            "opacity": 1.0,
+            "blendMode": "normal",
+            "mask": {
+              "parts": [
+                {
+                  "mode": "add",
+                  "feather": 0.02,
+                  "shape": {
+                    "kind": "bitmap",
+                    "asset": {
+                      "hash": "sha256:2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae",
+                      "mediaType": "image/png",
+                      "width": 1024,
+                      "height": 683
+                    }
+                  }
+                }
+              ]
+            },
+            "source": {
+              "by": "user"
+            },
+            "content": {
+              "kind": "adjustment",
+              "operations": [
+                {
+                  "id": "op4",
+                  "type": "adjust.tone",
+                  "opVersion": 1,
+                  "enabled": true,
+                  "params": {
+                    "exposure": -0.4
+                  },
+                  "source": {
+                    "by": "user"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "geometry": {
+          "quarterTurns": 0
+        },
+        "nextId": 5
+      }
+    }
+  ]
+}

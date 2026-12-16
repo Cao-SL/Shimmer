@@ -1,0 +1,281 @@
+{
+  "format": "shimmer.edit",
+  "formatVersion": "1.0",
+  "canvas": {
+    "x": 0.0,
+    "y": 0.0,
+    "width": 1.0,
+    "height": 1.0
+  },
+  "develop": {
+    "decode": {
+      "highlights": "blend"
+    },
+    "color": {
+      "profile": "auto",
+      "whiteBalance": {
+        "mode": "custom",
+        "temperature": 5200.0,
+        "tint": 6.0
+      }
+    },
+    "lens": {
+      "enabled": true,
+      "distortion": true,
+      "vignetting": true,
+      "chromaticAberration": true
+    }
+  },
+  "layers": [
+    {
+      "id": "base",
+      "name": "基础调整",
+      "enabled": true,
+      "opacity": 1.0,
+      "blendMode": "normal",
+      "source": {
+        "by": "user"
+      },
+      "content": {
+        "kind": "adjustment",
+        "operations": [
+          {
+            "id": "op1",
+            "type": "adjust.tone",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "blacks": -5.0,
+              "contrast": 12.0,
+              "exposure": 0.35,
+              "highlights": -40.0,
+              "shadows": 25.0,
+              "whites": 0.0
+            },
+            "source": {
+              "by": "user"
+            }
+          },
+          {
+            "id": "op2",
+            "type": "adjust.color",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "saturation": 0.0,
+              "vibrance": 15.0
+            },
+            "source": {
+              "by": "user"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "L3",
+      "name": "皮肤",
+      "enabled": true,
+      "opacity": 0.8,
+      "blendMode": "normal",
+      "mask": {
+        "parts": [
+          {
+            "mode": "add",
+            "feather": 0.05,
+            "shape": {
+              "kind": "radialGradient",
+              "center": [
+                0.48,
+                0.36
+              ],
+              "radiusX": 0.12,
+              "radiusY": 0.16,
+              "angle": -8.0
+            }
+          },
+          {
+            "mode": "subtract",
+            "feather": 0.0,
+            "shape": {
+              "kind": "brush",
+              "strokes": [
+                {
+                  "points": [
+                    [
+                      0.45,
+                      0.33
+                    ],
+                    [
+                      0.47,
+                      0.335
+                    ]
+                  ],
+                  "radius": 0.01,
+                  "hardness": 1.0,
+                  "flow": 1.0
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "source": {
+        "by": "user"
+      },
+      "content": {
+        "kind": "adjustment",
+        "operations": [
+          {
+            "id": "op4",
+            "type": "adjust.skinSmooth",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "amount": 35.0,
+              "texture": 60.0
+            },
+            "source": {
+              "by": "user"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "L5",
+      "name": "修瑕和脸型",
+      "enabled": true,
+      "opacity": 1.0,
+      "blendMode": "normal",
+      "source": {
+        "by": "ai",
+        "ref": "intent-12"
+      },
+      "content": {
+        "kind": "retouch",
+        "operations": [
+          {
+            "id": "op6",
+            "type": "retouch.heal",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "mode": "heal"
+            },
+            "source": {
+              "by": "ai",
+              "ref": "intent-12"
+            },
+            "userModified": true,
+            "target": {
+              "snapshot": {
+                "analysis": "analysis-v1",
+                "points": [
+                  {
+                    "id": "S1",
+                    "center": [
+                      0.229,
+                      0.398
+                    ],
+                    "radius": 0.004
+                  },
+                  {
+                    "id": "S5",
+                    "center": [
+                      0.231,
+                      0.402
+                    ],
+                    "radius": 0.004,
+                    "enabled": false
+                  }
+                ]
+              },
+              "semantic": {
+                "entity": "F1",
+                "part": "cheekLeft"
+              }
+            }
+          },
+          {
+            "id": "op7",
+            "type": "warp.face",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "cheekLeft": -15.0,
+              "cheekRight": 0.0,
+              "chin": 0.0,
+              "jawLeft": -25.0,
+              "jawRight": 0.0,
+              "overall": 0.0
+            },
+            "source": {
+              "by": "ai",
+              "ref": "intent-12"
+            },
+            "target": {
+              "snapshot": {
+                "controlPoints": {
+                  "chin": [
+                    0.5,
+                    0.52
+                  ],
+                  "jawLeft": [
+                    0.42,
+                    0.47
+                  ],
+                  "jawRight": [
+                    0.58,
+                    0.47
+                  ]
+                }
+              },
+              "semantic": {
+                "entity": "F1"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "L8",
+      "name": "换背景",
+      "enabled": true,
+      "opacity": 1.0,
+      "blendMode": "normal",
+      "source": {
+        "by": "user"
+      },
+      "content": {
+        "kind": "pixel",
+        "asset": {
+          "hash": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+          "mediaType": "image/png",
+          "width": 2048,
+          "height": 1365
+        },
+        "center": [
+          0.5,
+          0.5
+        ],
+        "scale": 1.05,
+        "rotation": 0.0
+      }
+    }
+  ],
+  "geometry": {
+    "crop": {
+      "center": [
+        0.5,
+        0.45
+      ],
+      "width": 0.8,
+      "height": 0.8,
+      "angle": 1.5
+    },
+    "quarterTurns": 0
+  },
+  "nextId": 9
+}
