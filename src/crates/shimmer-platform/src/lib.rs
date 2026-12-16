@@ -4,6 +4,8 @@
 //! - [`preview`]：把内核画面送到屏幕的接口和各平台实现。
 //! - [`paths`]：用户数据目录。
 //! - [`logging`]：有大小上限、不记照片内容和密钥的日志。
+//! - [`fs_errors`]：文件访问错误的系统错误码表，应用启动时装进 `shimmer_io::FsConfig`。
+pub mod fs_errors;
 pub mod logging;
 pub mod paths;
 pub mod preview;

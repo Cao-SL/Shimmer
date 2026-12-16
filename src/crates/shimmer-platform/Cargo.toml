@@ -12,6 +12,8 @@ anyhow.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# IO-20261216-02：系统错误码表（fs_errors）要用访问层的错误分类
+shimmer-io.workspace = true
 tauri.workspace = true
 
 [target.'cfg(windows)'.dependencies]
