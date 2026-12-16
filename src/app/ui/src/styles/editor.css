@@ -13,8 +13,11 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
+/* 编辑页挨着照片，不用半透明材质，免得桌面壁纸的颜色影响看照片（计划 3.3） */
 .editor > .toolbar {
   grid-column: 1 / -1;
+  background: var(--color-surface-panel);
+  backdrop-filter: none;
 }
 
 .editor-title {
