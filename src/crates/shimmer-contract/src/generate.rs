@@ -23,8 +23,8 @@ use std::sync::Arc;
 pub const CONTRACT_DIR: &str = "docs/03-规范/契约";
 /// 示例目录（相对仓库根）。
 pub const EXAMPLES_DIR: &str = "docs/03-规范/契约/示例";
-/// 生成的 TypeScript 类型（相对仓库根）。
-pub const TS_PATH: &str = "src/crates/shimmer-contract/generated/shimmer-contract.ts";
+/// 生成的 TypeScript 类型（相对仓库根）。放在界面工程里，界面直接 import（Vite 开发服务器不读界面目录以外的文件）。
+pub const TS_PATH: &str = "src/app/ui/src/contract/shimmer-contract.ts";
 /// 通用操作接口示例：手写的命令序列。
 pub const SESSION_COMMANDS: &str = "operation-interface/basic-session.commands.json";
 

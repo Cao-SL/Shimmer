@@ -96,7 +96,7 @@ layout::asset_path(photo_id, &asset)        // "photos/<编号>/assets/<十六�
 
 ### 3.5 界面（N08 用）
 
-TypeScript 类型由 schema 生成：`src/crates/shimmer-contract/generated/shimmer-contract.ts`（第二阶段搬到界面工程里）。不要手改；类型变了运行 `cargo run -p shimmer-contract --bin contract-gen -- --write`。
+TypeScript 类型由 schema 生成：`src/app/ui/src/contract/shimmer-contract.ts`（放在界面工程里，界面直接 import）。不要手改；类型变了运行 `cargo run -p shimmer-contract --bin contract-gen -- --write`。
 
 注意：生成的类型只描述本版本认识的内容。运行时文档里可能出现不认识的图层种类（`content.kind`）、蒙版形状、混合模式、操作类型（来自更新的版本），界面拿到 `getDocument` 结果后应以 `unknown` 列表为准，把这些项显示为"本程序不认识"，不要假定 `kind` 一定在联合类型里。
 

@@ -36,6 +36,7 @@
 | `pollster` | 内核 | 等待 GPU 的异步结果 | 不联网 |
 | `bytemuck` | 内核 | 把参数按字节传给 GPU | 不联网 |
 | `serde`、`serde_json` | 各包 | 参数、命令和结果的序列化 | 不联网 |
+| `schemars` | 契约模块（`shimmer-contract`，`CORE-20261216-01` 引入） | 由 Rust 类型生成契约的 JSON Schema（再由此生成 TypeScript 类型） | 不联网 |
 | `anyhow` | 各包 | 错误信息 | 不联网 |
 | `log` | 各包 | 日志接口（日志写到本机文件，不上传） | 不联网 |
 | `webview2-com` | 平台层（Windows） | 创建 WebView2 环境、共享内存预览通道 | 不联网 |
@@ -52,7 +53,7 @@
 
 <!-- deps-inventory:begin 由 tools/dev/deps-inventory.mjs 生成，不要手改 -->
 
-### Rust 依赖（284 个，含编译工具和测试用的包）
+### Rust 依赖（289 个，含编译工具和测试用的包）
 
 | 包 | 版本 | 许可证 | 平台 |
 |---|---|---|---|
@@ -220,6 +221,8 @@
 | range-alloc | 0.1.5 | MIT OR Apache-2.0 | Windows |
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib | Windows、macOS |
 | raw-window-metal | 1.1.0 | MIT OR Apache-2.0 | macOS |
+| ref-cast | 1.0.27 | MIT OR Apache-2.0 | Windows、macOS |
+| ref-cast-impl | 1.0.27 | MIT OR Apache-2.0 | Windows、macOS |
 | regex | 1.13.2 | MIT OR Apache-2.0 | Windows、macOS |
 | regex-automata | 0.4.19 | MIT OR Apache-2.0 | Windows、macOS |
 | regex-syntax | 0.8.12 | MIT OR Apache-2.0 | Windows、macOS |
@@ -229,7 +232,9 @@
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 | Windows、macOS |
 | same-file | 1.0.6 | Unlicense/MIT | Windows、macOS |
 | schemars | 0.8.22 | MIT | Windows、macOS |
+| schemars | 1.2.3 | MIT | Windows、macOS |
 | schemars_derive | 0.8.22 | MIT | Windows、macOS |
+| schemars_derive | 1.2.3 | MIT | Windows、macOS |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 | Windows、macOS |
 | selectors | 0.41.0 | MPL-2.0 | Windows、macOS |
 | semver | 1.0.28 | MIT OR Apache-2.0 | Windows、macOS |
@@ -238,6 +243,7 @@
 | serde_core | 1.0.230 | MIT OR Apache-2.0 | Windows、macOS |
 | serde_derive | 1.0.230 | MIT OR Apache-2.0 | Windows、macOS |
 | serde_derive_internals | 0.29.1 | MIT OR Apache-2.0 | Windows、macOS |
+| serde_derive_internals | 0.30.0 | MIT OR Apache-2.0 | Windows、macOS |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 | Windows、macOS |
 | serde_repr | 0.1.21 | MIT OR Apache-2.0 | Windows、macOS |
 | serde_spanned | 1.1.3 | MIT OR Apache-2.0 | Windows、macOS |
