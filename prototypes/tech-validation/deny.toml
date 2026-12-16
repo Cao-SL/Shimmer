@@ -1,0 +1,27 @@
+# 依赖检查（cargo-deny）。规则见 ADR-0005 第 5 条和 ADR-0007 第 8 条。
+# 不在允许清单里的许可证一律失败：GPL、AGPL、许可证不明，以及 LGPL（Rust 库都是静态链接）。
+# 只管 Rust 依赖；LibRaw、ONNX Runtime、前端包要另外核查。
+
+[graph]
+targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
+
+[licenses]
+allow = ["Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MIT", "MPL-2.0", "Unicode-3.0", "Zlib"]
+include-dev = true
+unused-allowed-license = "allow"
+
+# 本仓库自己的包（publish = false）用浮光自己的许可证，不查
+[licenses.private]
+ignore = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[bans]
+multiple-versions = "allow"
+
+# 这个功能会在编译时下载别人编译好的 ONNX Runtime
+[[bans.features]]
+crate = "ort"
+deny = ["download-binaries"]

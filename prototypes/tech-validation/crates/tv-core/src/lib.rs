@@ -1,7 +1,14 @@
 //! 技术验证用的最小图像核心。接口固定，供 tv-cli 和 app 调用；实现可以改。
+mod auto;
+mod compare;
 mod cpu;
+mod gpu;
+mod params;
 
+pub use auto::AutoRenderer;
+pub use compare::{Diff, check_params, compare, extreme_image};
 pub use cpu::CpuRenderer;
+pub use gpu::{AdapterChoice, AdapterInfo, Fault, FaultInjector, GpuRenderer};
 use serde::{Deserialize, Serialize};
 
 /// 线性光 sRGB 基色的 RGBA f32 图，`data.len() == width * height * 4`。
@@ -47,7 +54,10 @@ pub fn fit_size(width: u32, height: u32, long_edge: u32) -> (u32, u32) {
         return (width, height);
     }
     let f = long_edge as f64 / long as f64;
-    (((width as f64 * f).round() as u32).max(1), ((height as f64 * f).round() as u32).max(1))
+    (
+        ((width as f64 * f).round() as u32).max(1),
+        ((height as f64 * f).round() as u32).max(1),
+    )
 }
 
 /// 合成测试图：渐变加细节加噪点，含少量超过 1.0 的高光。同样参数每次结果相同。
@@ -75,5 +85,9 @@ pub fn synthetic_image(width: u32, height: u32, seed: u64) -> LinearImage {
             ]);
         }
     }
-    LinearImage { width, height, data }
+    LinearImage {
+        width,
+        height,
+        data,
+    }
 }

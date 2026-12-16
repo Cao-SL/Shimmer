@@ -5,9 +5,24 @@ edition.workspace = true
 publish.workspace = true
 license-file.workspace = true
 
+# 不放 src/bin：仓库的 .gitignore 忽略所有 bin 目录
+[[bin]]
+name = "tv-gpu-check"
+path = "src/tv-gpu-check.rs"
+
 [dependencies]
 anyhow.workspace = true
 bytemuck.workspace = true
 pollster.workspace = true
 serde.workspace = true
-wgpu.workspace = true
+serde_json.workspace = true
+# 只开 ADR-0007 选定的两个后端，不带 Vulkan 和 OpenGL。版本与工作区一致
+wgpu = { version = "31", default-features = false, features = ["std", "dx12", "metal", "wgsl"] }
+
+[target.'cfg(windows)'.dependencies]
+# 软件渲染的上传和模拟设备移除要直接调用 D3D12；版本必须与 wgpu 用的一致
+windows = { version = "0.62", default-features = false, features = ["Win32_Graphics_Direct3D12"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# 测试里给子进程设内存上限，制造真实的内存不足
+windows = { version = "0.62", default-features = false, features = ["Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security", "Win32_System_ProcessStatus"] }

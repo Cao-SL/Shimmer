@@ -1,0 +1,199 @@
+# 技术验证的常规检查：编译、测试、许可证、各检查程序。首次没有缓存时较慢。
+# 任务日志要登录才能看，所以关键输出都另发成注解，可以匿名读取：
+#   node .github/workflows/scripts/read-annotations.mjs [运行编号]
+name: 技术验证
+
+on:
+  push:
+    branches: [ARCH-20261216-03]
+    paths:
+      - prototypes/tech-validation/**
+      - .github/workflows/tech-validation.yml
+      - .github/workflows/scripts/**
+  workflow_dispatch: # 文件进入默认分支之后才会出现手动按钮
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: prototypes/tech-validation
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  PYTHONUTF8: "1"
+  SCRIPTS: ../../.github/workflows/scripts
+
+jobs:
+  inputs:
+    name: 取 LibRaw 和样张
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      key: ${{ steps.cache.outputs.cache-primary-key }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # 两个系统共用一份缓存，样张约 350 MB，只在清单变化时重新下载
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tmp/libraw
+            .tmp/samples
+          key: inputs-${{ hashFiles('prototypes/tech-validation/scripts/*.sh', 'prototypes/tech-validation/samples/manifest.json') }}
+          enableCrossOsArchive: true
+          lookup-only: true
+      - name: 下载
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          bash "$SCRIPTS/run.sh" "取 LibRaw" bash scripts/fetch-libraw.sh ../../.tmp/libraw
+          bash "$SCRIPTS/run.sh" "取样张" bash scripts/fetch-samples.sh ../../.tmp/samples
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tmp/libraw
+            .tmp/samples
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+          enableCrossOsArchive: true
+
+  licenses:
+    name: 依赖许可证
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 取 cargo-deny
+        env:
+          VERSION: 0.22.3
+          SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+        run: |
+          name="cargo-deny-$VERSION-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 3 "https://github.com/EmbarkStudios/cargo-deny/releases/download/$VERSION/$name.tar.gz" -o "$RUNNER_TEMP/deny.tgz"
+          echo "$SHA256  $RUNNER_TEMP/deny.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/deny.tgz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: 检查
+        run: bash "$SCRIPTS/run.sh" "依赖许可证" cargo deny --locked check licenses bans sources
+
+  check:
+    name: 检查（${{ matrix.os }}）
+    needs: inputs
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      LIBRAW_DIR: ${{ github.workspace }}/.tmp/libraw
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tmp/libraw
+            .tmp/samples
+          key: ${{ needs.inputs.outputs.key }}
+          enableCrossOsArchive: true
+          fail-on-cache-miss: true
+      - id: cargo
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            prototypes/tech-validation/target
+          key: cargo-${{ matrix.os }}-${{ hashFiles('prototypes/tech-validation/Cargo.lock') }}
+          restore-keys: cargo-${{ matrix.os }}-
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          package-manager-cache: false
+
+      # 下面各步互不阻塞：一次推送尽量看到全部问题
+      - name: 工具链
+        run: |
+          rustup component add clippy
+          rustc -vV
+          df -h . || true
+      - name: 前端
+        run: |
+          npm install -g "$(node -p "require('./app/package.json').packageManager")"
+          bash "$SCRIPTS/run.sh" "安装前端依赖" pnpm --dir app install --frozen-lockfile
+          bash "$SCRIPTS/run.sh" "构建前端" pnpm --dir app build
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: bash "$SCRIPTS/run.sh" "Clippy（警告不算失败）" cargo clippy --locked --workspace --all-targets
+      - name: 测试
+        if: ${{ !cancelled() }}
+        run: bash "$SCRIPTS/run.sh" "测试" cargo test --locked --workspace --no-fail-fast
+      - name: 发布版构建（不含界面程序）
+        if: ${{ !cancelled() }}
+        run: bash "$SCRIPTS/run.sh" "发布版构建" cargo build --locked --release
+      - name: 界面程序构建
+        id: app
+        if: ${{ !cancelled() }}
+        run: bash "$SCRIPTS/run.sh" "界面程序构建" cargo build --locked --release -p tv-app
+      # 全部编译成功才存：同一个键只能存一次，存了半成品以后就一直是半成品
+      - if: ${{ !cancelled() && steps.app.outcome == 'success' && steps.cargo.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            prototypes/tech-validation/target
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
+
+      - name: 解码检查
+        if: ${{ !cancelled() }}
+        run: bash "$SCRIPTS/check-bin.sh" tv-decode-check --samples ../../.tmp/samples --manifest samples/manifest.json
+      - name: 渲染检查
+        if: ${{ !cancelled() }}
+        run: bash "$SCRIPTS/check-bin.sh" tv-gpu-check
+
+      # ONNX Runtime 由另一个工作流编译，这里只取缓存；还没有编好时跳过
+      - id: ort
+        if: ${{ !cancelled() }}
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tmp/ort
+          key: ort-${{ runner.os }}-${{ hashFiles('prototypes/tech-validation/ort/params.sh') }}
+      - name: 推理检查
+        if: ${{ !cancelled() }}
+        env:
+          ORT_DYLIB_PATH: ${{ github.workspace }}/.tmp/ort/${{ runner.os == 'Windows' && 'onnxruntime.dll' || 'libonnxruntime.dylib' }}
+        run: |
+          if [ -f "$ORT_DYLIB_PATH" ]; then
+            bash "$SCRIPTS/check-bin.sh" tv-infer-check
+          else
+            echo "::notice title=推理检查::还没有编译好的 ONNX Runtime，跳过"
+          fi
+
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: results-${{ matrix.os }}
+          path: prototypes/tech-validation/results
+          if-no-files-found: ignore
+          retention-days: 30
+      - name: 补发被中断步骤的日志
+        if: always()
+        run: |
+          log="$RUNNER_TEMP/ci-step.log"
+          if [ -f "$log" ]; then node "$SCRIPTS/annotate.mjs" failure "被中断的步骤" "$log"; fi
