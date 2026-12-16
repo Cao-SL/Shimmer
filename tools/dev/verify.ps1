@@ -69,6 +69,8 @@ function Invoke-Logged {
     try {
         & $Exe @Arguments 2>&1 | ForEach-Object {
             $line = "$_"
+            # Windows PowerShell 5.1 把外部程序标准错误里的空行包成这个异常名
+            if ($line -eq 'System.Management.Automation.RemoteException') { $line = '' }
             $writer.WriteLine($line)
             if ($ShowOutput) { Write-Host $line }
         }

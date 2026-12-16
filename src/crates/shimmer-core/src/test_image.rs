@@ -25,7 +25,7 @@ pub fn test_image(width: u32, height: u32, seed: u64) -> Result<LinearImage> {
             let v = y as f32 / height as f32;
             // 每行一个独立的随机数序列，分几个线程算结果都一样
             let mut state = seed ^ (y as u64).wrapping_mul(0xD1B5_4A32_D192_ED03);
-            for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            for (x, px) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let u = x as f32 / width as f32;
                 let ring = (((u - 0.5).hypot(v - 0.5) * 120.0).sin() * 0.5 + 0.5) * 0.25;
                 let n = (next(&mut state) - 0.5) * 0.02;

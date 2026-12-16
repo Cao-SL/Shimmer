@@ -58,9 +58,9 @@ fn resize(src: &LinearImage, w: u32, h: u32) -> Result<LinearImage> {
         .collect();
     let shrink_row = |y: usize, out: &mut [f32]| {
         let row = &src.data[y * sw * 4..(y + 1) * sw * 4];
-        for (out, (first, weights)) in out.chunks_exact_mut(4).zip(&columns) {
+        for (out, (first, weights)) in out.as_chunks_mut::<4>().0.iter_mut().zip(&columns) {
             let mut sum = [0.0f32; 3];
-            for (px, k) in row[first * 4..].chunks_exact(4).zip(weights) {
+            for (px, k) in row[first * 4..].as_chunks::<4>().0.iter().zip(weights) {
                 for (s, v) in sum.iter_mut().zip(px) {
                     *s += sanitize(*v) * k;
                 }
@@ -84,7 +84,7 @@ fn resize(src: &LinearImage, w: u32, h: u32) -> Result<LinearImage> {
                     *o += v * k;
                 }
             }
-            for px in out.chunks_exact_mut(4) {
+            for px in out.as_chunks_mut::<4>().0 {
                 px[3] = 1.0;
             }
         }
@@ -112,8 +112,9 @@ mod tests {
     fn 缩小保持平均亮度() {
         let src = test_image(601, 403, 3).unwrap();
         let small = resize(&src, 100, 67).unwrap();
-        let mean =
-            |i: &LinearImage| i.data.chunks_exact(4).map(|p| p[1] as f64).sum::<f64>() / (i.data.len() / 4) as f64;
+        let mean = |i: &LinearImage| {
+            i.data.as_chunks::<4>().0.iter().map(|p| p[1] as f64).sum::<f64>() / (i.data.len() / 4) as f64
+        };
         assert!((mean(&src) - mean(&small)).abs() < 1e-4);
     }
 
@@ -122,7 +123,7 @@ mod tests {
     fn 缩小不是抽点() {
         let data = (0..64 * 64).flat_map(|i| [((i % 64 + i / 64) % 2) as f32; 4]).collect();
         let small = resize(&LinearImage { width: 64, height: 64, data }, 32, 32).unwrap();
-        assert!(small.data.chunks_exact(4).all(|p| p[..3] == [0.5; 3] && p[3] == 1.0));
+        assert!(small.data.as_chunks::<4>().0.iter().all(|p| p[..3] == [0.5; 3] && p[3] == 1.0));
     }
 
     #[test]
