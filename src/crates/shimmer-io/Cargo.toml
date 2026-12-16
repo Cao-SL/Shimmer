@@ -17,7 +17,7 @@ fault-injection = []
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-xxhash-rust.workspace = true
+twox-hash.workspace = true
 
 [dev-dependencies]
 # 集成测试（tests/）要用故障注入的底层：对自己开启 fault-injection 特性

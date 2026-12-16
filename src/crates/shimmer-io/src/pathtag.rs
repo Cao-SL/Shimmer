@@ -20,7 +20,7 @@ impl PathTag {
                 ext_len += 1;
             }
         }
-        let hash = xxhash_rust::xxh3::xxh3_64(path.as_os_str().as_encoded_bytes()) as u32;
+        let hash = twox_hash::XxHash3_64::oneshot(path.as_os_str().as_encoded_bytes()) as u32;
         Self { ext, ext_len, hash }
     }
 }

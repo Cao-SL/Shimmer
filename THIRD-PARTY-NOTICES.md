@@ -38,6 +38,7 @@
 | `serde`、`serde_json` | 各包 | 参数、命令和结果的序列化 | 不联网 |
 | `anyhow` | 各包 | 错误信息 | 不联网 |
 | `log` | 各包 | 日志接口（日志写到本机文件，不上传） | 不联网 |
+| `twox-hash` | 文件访问层 | 照片指纹和缩略图缓存的键（XXH3）；只开 `std`、`xxhash3_64`、`xxhash3_128`，不带默认的随机数依赖 | 不联网 |
 | `webview2-com` | 平台层（Windows） | 创建 WebView2 环境、共享内存预览通道 | 不联网 |
 | `windows` | 平台层（Windows） | Windows 系统接口 | 不联网 |
 | `windows-version` | 平台层（Windows） | 读系统版本写进日志 | 不联网 |
@@ -52,7 +53,7 @@
 
 <!-- deps-inventory:begin 由 tools/dev/deps-inventory.mjs 生成，不要手改 -->
 
-### Rust 依赖（284 个，含编译工具和测试用的包）
+### Rust 依赖（285 个，含编译工具和测试用的包）
 
 | 包 | 版本 | 许可证 | 平台 |
 |---|---|---|---|
@@ -283,6 +284,7 @@
 | toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | Windows、macOS |
 | toml_parser | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | Windows、macOS |
 | toml_writer | 1.2.0+spec-1.1.0 | MIT OR Apache-2.0 | Windows、macOS |
+| twox-hash | 2.1.5 | MIT | Windows、macOS |
 | typeid | 1.0.3 | MIT OR Apache-2.0 | Windows、macOS |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | Windows、macOS |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | Windows、macOS |

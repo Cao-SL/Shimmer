@@ -122,7 +122,7 @@ impl ThumbCache {
             "{CACHE_FORMAT_VERSION}|{}|{}|{:?}|{max_edge}|{decoder_version}",
             fp.quick, fp.size, fp.modified_ms
         );
-        format!("{:032x}", xxhash_rust::xxh3::xxh3_128(text.as_bytes()))
+        format!("{:032x}", twox_hash::XxHash3_128::oneshot(text.as_bytes()))
     }
 
     fn dir(&self) -> PathBuf {

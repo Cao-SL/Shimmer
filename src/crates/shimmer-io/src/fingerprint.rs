@@ -12,7 +12,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{io, time::UNIX_EPOCH};
-use xxhash_rust::xxh3::{Xxh3, xxh3_128};
+use twox_hash::XxHash3_128;
 
 /// 快速指纹读取的头、尾各多少字节。
 pub const QUICK_SPAN: u64 = 64 * 1024;
@@ -148,7 +148,7 @@ impl Fs {
             }
             let modified_ms =
                 meta.modified.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as i64);
-            Ok(Fingerprint { size, modified_ms, quick: hex128(xxh3_128(&buf)), full: None, capture: None })
+            Ok(Fingerprint { size, modified_ms, quick: hex128(XxHash3_128::oneshot(&buf)), full: None, capture: None })
         })
     }
 
@@ -158,7 +158,7 @@ impl Fs {
         self.run(Op::Fingerprint, Some(path.clone()), o, move |i, ctx| {
             let err = |e: &io::Error| i.err(Op::Fingerprint, &path, e);
             let mut h = i.backend.open_read(&path).map_err(|e| err(&e))?;
-            let mut hasher = Xxh3::new();
+            let mut hasher = XxHash3_128::new();
             let mut buf = vec![0u8; CHUNK];
             let mut pos = 0u64;
             loop {
@@ -169,10 +169,10 @@ impl Fs {
                 if n == 0 {
                     break;
                 }
-                hasher.update(&buf[..n]);
+                hasher.write(&buf[..n]);
                 pos += n as u64;
             }
-            Ok(hex128(hasher.digest128()))
+            Ok(hex128(hasher.finish_128()))
         })
     }
 
