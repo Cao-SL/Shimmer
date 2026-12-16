@@ -38,12 +38,14 @@ export interface Shortcut {
   readonly label: MessageKey
   /** 在哪些页面生效 */
   readonly scope: readonly ('grid' | 'editor' | 'global')[]
+  /** 只在 Windows 上生效（和 CORE-20261216-01 需求计划 2.2 第 2 条一致：macOS 的重做只用 ⇧⌘Z） */
+  readonly windowsOnly?: boolean
 }
 
 export const SHORTCUTS: readonly Shortcut[] = [
   { id: 'undo', key: 'z', mod: true, label: 'shortcut.undo', scope: ['editor'] },
   { id: 'redo', key: 'z', mod: true, shift: true, label: 'shortcut.redo', scope: ['editor'] },
-  { id: 'redoAlt', key: 'y', mod: true, label: 'shortcut.redo', scope: ['editor'] },
+  { id: 'redoAlt', key: 'y', mod: true, label: 'shortcut.redo', scope: ['editor'], windowsOnly: true },
   { id: 'compareHold', key: '\\', label: 'shortcut.compareHold', scope: ['editor'] },
   { id: 'compareSplit', key: 'y', label: 'shortcut.compareSplit', scope: ['editor'] },
   { id: 'prevPhoto', key: 'ArrowLeft', label: 'shortcut.prevPhoto', scope: ['editor'] },
@@ -96,6 +98,7 @@ export function matchShortcut(e: KeyLike, scope: 'grid' | 'editor' | 'other', ma
   if (other) return null
   for (const s of SHORTCUTS) {
     if (!s.scope.includes('global') && !s.scope.includes(scope as 'grid')) continue
+    if (s.windowsOnly && mac) continue
     if (!!s.mod !== mod) continue
     // 不带修饰键的字母、数字在输入框里不算快捷键
     if (!s.mod && typing) continue

@@ -1,7 +1,11 @@
 // 假数据阶段的"照片"：逐像素算出来的风景图（天空渐变、太阳、两层山、地面，部分带一个人形），
-// 以及对它做的近似调整（白平衡、影调、色彩、暗角）。只用来让滑块拖起来有反应，
-// 和真实内核的算法无关；这里的数字是合成图的像素值，不是界面颜色。第二段换成真实内核后不再使用。
-import type { EditDocument, LayerLimit, Mask, Region } from '../../contract/edit.ts'
+// 以及对它做的近似调整（白平衡、影调、色彩）。只用来让滑块拖起来有反应，
+// 和真实内核的算法无关；混合模式一律按"正常"近似。这里的数字是合成图的像素值，不是界面颜色。
+// 2b 换成真实内核后只留给测试和 #/dev/states。
+import type { EditDocument, Histogram, Mask, Operation, Rect } from '../../contract/shimmer-contract.ts'
+import type { LayerLimit } from '../api.ts'
+
+type Region = Rect
 
 export interface SceneSpec {
   readonly seed: number
@@ -102,8 +106,8 @@ export function renderBase(spec: SceneSpec, region: Region, w: number, h: number
   const s = makeScene(spec)
   const { p } = s
   const out = new Float32Array(w * h * 3)
-  const du = region.w / w
-  const dv = region.h / h
+  const du = region.width / w
+  const dv = region.height / h
   const aa = Math.max(du, dv * (1 / s.aspect)) * 1.5
   // 细纹理：一点点底噪让直方图连续（真照片都有噪点），放大到 100% 时更明显
   const px = 1 / spec.width
@@ -196,8 +200,6 @@ export interface AdjustPass {
   readonly blacks: number
   readonly vibrance: number
   readonly saturation: number
-  readonly vignette: number
-  readonly midpoint: number
   readonly opacity: number
   readonly mask: Mask | null
 }
@@ -213,57 +215,68 @@ const NEUTRAL: AdjustPass = {
   blacks: 0,
   vibrance: 0,
   saturation: 0,
-  vignette: 0,
-  midpoint: 50,
   opacity: 1,
   mask: null,
 }
 
-/** 从文档里取出要做的调整：按图层从下到上，跳过关掉的图层和操作、不认识的操作 */
+/** 假数据"有算法"的操作（版本 1） */
+const KNOWN_OPS = ['adjust.whiteBalance', 'adjust.tone', 'adjust.color']
+
+/**
+ * 从文档里取出要做的调整：按图层从下到上，处理到 limit 为止；
+ * 跳过关掉的图层和操作、不认识的操作和比版本 1 新的操作（契约：不认识的内容渲染时跳过）
+ */
 export function planFromDocument(doc: EditDocument, limit: LayerLimit): AdjustPass[] {
   if (limit === 'none') return []
   const passes: AdjustPass[] = []
-  doc.layers.forEach((layer, index) => {
-    if (typeof limit === 'number' && index > limit) return
-    if (!layer.enabled || layer.kind !== 'adjustment') return
-    const pass: Record<string, unknown> = { ...NEUTRAL, opacity: layer.opacity, mask: layer.mask ?? null }
-    for (const op of layer.ops) {
-      if (!op.enabled) continue
-      const known = ['adjust.white-balance', 'adjust.tone', 'adjust.color', 'adjust.vignette'].includes(op.type)
-      if (!known) continue
-      for (const [k, v] of Object.entries(op.params)) {
-        const key = k === 'amount' ? 'vignette' : k
-        if (typeof v === 'number' && key in NEUTRAL) pass[key] = v
+  for (const layer of doc.layers) {
+    const c = layer.content as { kind: string; operations?: Operation[] }
+    if (layer.enabled !== false && c.kind === 'adjustment') {
+      const pass: Record<string, unknown> = { ...NEUTRAL, opacity: layer.opacity ?? 1, mask: layer.mask ?? null }
+      for (const op of c.operations ?? []) {
+        if (op.enabled === false || !KNOWN_OPS.includes(op.type) || (op.opVersion ?? 1) > 1) continue
+        for (const [k, v] of Object.entries(op.params ?? {})) if (typeof v === 'number' && k in NEUTRAL && k !== 'opacity') pass[k] = v
       }
+      passes.push(pass as unknown as AdjustPass)
     }
-    passes.push(pass as unknown as AdjustPass)
-  })
+    if (typeof limit === 'object' && layer.id === limit.layerId) break
+  }
   return passes
 }
 
-/** 蒙版在 (u, v) 处的权重，0～1。假数据只认线性渐变和径向渐变 */
-function maskWeight(mask: Mask | null, u: number, v: number, aspect: number): number {
+/**
+ * 蒙版在 (u, v) 处的权重，0～1。假数据只认线性渐变（起点完全作用、终点不作用）和径向渐变
+ * （半径按原图长边归一化，羽化当作边缘过渡的宽度），其他形状当作不作用
+ */
+function maskWeight(mask: Mask | null | undefined, u: number, v: number, aspect: number): number {
   if (!mask) return 1
+  const long = Math.max(aspect, 1)
+  const toLong = (du: number, dv: number) => [(du * aspect) / long, dv / long] as const
   let w = 0
   for (const part of mask.parts) {
-    const d = part.data as Record<string, number>
+    const shape = part.shape
     let k = 0
-    if (part.kind === 'radial') {
-      const dx = ((u - (d.cx ?? 0.5)) * aspect) / ((d.rx ?? 0.3) * aspect)
-      const dy = (v - (d.cy ?? 0.5)) / (d.ry ?? 0.3)
-      k = 1 - smooth(1 - part.feather, 1, Math.sqrt(dx * dx + dy * dy))
-    } else if (part.kind === 'linear') {
-      const y0 = d.y0 ?? 0
-      const y1 = d.y1 ?? 0.5
-      k = 1 - smooth(Math.min(y0, y1), Math.max(y0, y1), v)
+    if (shape.kind === 'radialGradient') {
+      const [dx, dy] = toLong(u - shape.center[0], v - shape.center[1])
+      const a = ((shape.angle ?? 0) * Math.PI) / 180
+      const rx = (dx * Math.cos(a) + dy * Math.sin(a)) / shape.radiusX
+      const ry = (-dx * Math.sin(a) + dy * Math.cos(a)) / shape.radiusY
+      const f = Math.min(0.99, (part.feather ?? 0) * 4)
+      k = 1 - smooth(1 - f, 1, Math.sqrt(rx * rx + ry * ry))
+    } else if (shape.kind === 'linearGradient') {
+      const gx = shape.end[0] - shape.start[0]
+      const gy = shape.end[1] - shape.start[1]
+      const len2 = gx * gx + gy * gy
+      const t = len2 > 0 ? ((u - shape.start[0]) * gx + (v - shape.start[1]) * gy) / len2 : 0
+      k = 1 - smooth(0, 1, t)
     }
     if (part.invert) k = 1 - k
-    w = part.mode === 'add' ? Math.max(w, k) : Math.min(w, 1 - k)
+    w = part.mode === 'subtract' ? Math.min(w, 1 - k) : Math.max(w, k)
   }
   return w
 }
 
-function adjustPixel(c: number[], a: AdjustPass, u: number, v: number, aspect: number) {
+function adjustPixel(c: number[], a: AdjustPass) {
   let [r, g, b] = c as [number, number, number]
   // 白平衡
   r *= 1 + (a.temperature / 100) * 0.22
@@ -298,16 +311,6 @@ function adjustPixel(c: number[], a: AdjustPass, u: number, v: number, aspect: n
   r = gray + (r - gray) * s
   g = gray + (g - gray) * s
   b = gray + (b - gray) * s
-  // 暗角
-  if (a.vignette !== 0) {
-    const dx = (u - 0.5) * Math.min(aspect, 2)
-    const dy = v - 0.5
-    const d = Math.sqrt(dx * dx + dy * dy) / 0.75
-    const m = smooth(a.midpoint / 100, 1.15, d) * (a.vignette / 100)
-    r *= 1 + m
-    g *= 1 + m
-    b *= 1 + m
-  }
   c[0] = r
   c[1] = g
   c[2] = b
@@ -319,9 +322,9 @@ export function applyPasses(base: Float32Array, w: number, h: number, region: Re
   const prev = [0, 0, 0]
   let j = 0
   for (let y = 0; y < h; y++) {
-    const v = region.y + ((y + 0.5) * region.h) / h
+    const v = region.y + ((y + 0.5) * region.height) / h
     for (let x = 0; x < w; x++) {
-      const u = region.x + ((x + 0.5) * region.w) / w
+      const u = region.x + ((x + 0.5) * region.width) / w
       const i = (y * w + x) * 3
       c[0] = base[i]!
       c[1] = base[i + 1]!
@@ -332,7 +335,7 @@ export function applyPasses(base: Float32Array, w: number, h: number, region: Re
         prev[0] = c[0]
         prev[1] = c[1]
         prev[2] = c[2]
-        adjustPixel(c, p, u, v, aspect)
+        adjustPixel(c, p)
         if (weight < 1) for (let k = 0; k < 3; k++) c[k] = prev[k]! + (c[k]! - prev[k]!) * weight
       }
       out[j++] = c[0] * 255
@@ -343,20 +346,21 @@ export function applyPasses(base: Float32Array, w: number, h: number, region: Re
   }
 }
 
-/** 由 RGBA 算 256 格的直方图 */
-export function histogram(pixels: Uint8ClampedArray) {
-  const r = new Array<number>(256).fill(0)
-  const g = new Array<number>(256).fill(0)
-  const b = new Array<number>(256).fill(0)
-  const luma = new Array<number>(256).fill(0)
+/** 由 RGBA 算直方图（契约 measure 的形状），默认 256 格 */
+export function histogram(pixels: Uint8ClampedArray, bins = 256): Histogram {
+  const red = new Array<number>(bins).fill(0)
+  const green = new Array<number>(bins).fill(0)
+  const blue = new Array<number>(bins).fill(0)
+  const luminance = new Array<number>(bins).fill(0)
+  const k = bins / 256
   for (let i = 0; i < pixels.length; i += 4) {
     const R = pixels[i]!
     const G = pixels[i + 1]!
     const B = pixels[i + 2]!
-    r[R]!++
-    g[G]!++
-    b[B]!++
-    luma[Math.round(0.2126 * R + 0.7152 * G + 0.0722 * B)]!++
+    red[Math.floor(R * k)]!++
+    green[Math.floor(G * k)]!++
+    blue[Math.floor(B * k)]!++
+    luminance[Math.min(bins - 1, Math.floor((0.2126 * R + 0.7152 * G + 0.0722 * B) * k))]!++
   }
-  return { r, g, b, luma }
+  return { bins, red, green, blue, luminance }
 }

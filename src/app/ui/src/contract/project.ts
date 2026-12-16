@@ -1,8 +1,12 @@
-// 项目、照片条目、扫描事件的数据形状。
+// 界面上的项目、照片、扫描事件的数据形状。
 //
-// 【临时】按 IO-20261216-02 需求计划（项目包与文件访问）手写，第二段换成 N05 生成的项目描述类型和
-// N07 提供的项目命令、事件的类型。星级和旗标是照片条目的字段（UI-02 2.4），N05 的项目描述里没有时走 N05 的变更单。
+// 【临时】按 IO-20261216-02 需求计划（项目包与文件访问）手写，2b 换成 N07 提供的项目命令和事件的类型。
+// 注意和契约里的 PhotoEntry（project.json 里的一条，带原图的绝对路径和指纹）不是一回事：这里的 PhotoItem
+// 是给界面看的一张照片，不带路径；星级和旗标的取值与契约相同。
 import type { ShimmerError } from './errors.ts'
+import type { PhotoFlag } from './shimmer-contract.ts'
+
+export type { PhotoFlag }
 
 export type ProjectKind = 'folder' | 'loose'
 
@@ -24,7 +28,6 @@ export interface ProjectSummary {
 }
 
 export type PhotoKind = 'photo' | 'video' | 'other'
-export type PhotoFlag = 'none' | 'pick' | 'reject'
 /**
  * ok：正常；offline：文件不见了或所在位置连不上（编辑记录还在）；
  * unreadable：文件在但打不开（损坏、格式不支持的变体）；replaced：同一路径的文件内容被换了，等用户决定
@@ -37,7 +40,7 @@ export interface Variant {
   readonly name: string
 }
 
-export interface PhotoEntry {
+export interface PhotoItem {
   readonly id: string
   readonly fileName: string
   readonly kind: PhotoKind
@@ -65,7 +68,7 @@ export interface OpenedProject {
 
 /** 扫描照片时分批送来的事件（IO-02 V10：先给第一批，可暂停和取消） */
 export type ScanEvent =
-  | { readonly kind: 'batch'; readonly photos: readonly PhotoEntry[] }
+  | { readonly kind: 'batch'; readonly photos: readonly PhotoItem[] }
   | { readonly kind: 'done'; readonly total: number }
   | { readonly kind: 'failed'; readonly error: ShimmerError }
 

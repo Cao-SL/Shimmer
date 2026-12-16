@@ -1,11 +1,12 @@
-// 假数据阶段的 Backend 实现：项目和照片来自 data.ts，编辑文档由 engine.ts 管，画面由 scene.ts 逐像素算。
-// 每个调用都可以注入一次错误（状态展示页和自动测试用），覆盖 V10"内核或文件层返回任何一种错误，界面都不消失"。
-import type { Command, DocRef, PreviewFrame, Region, ResultOf } from '../../contract/edit.ts'
-import { BackendError, type ErrorCode } from '../../contract/errors.ts'
-import type { CacheInfo, EngineInfo, OpenedProject, PhotoEntry, PhotoFlag, PhotoStatus, PhotoStatusEvent, ProjectSummary, ScanEvent } from '../../contract/project.ts'
-import type { Backend, ScanHandle } from '../api.ts'
+// 假数据阶段的 Backend 实现：项目和照片来自 data.ts，编辑文档由 engine.ts 按契约管，画面由 scene.ts 逐像素算。
+// 每个调用都可以注入一次错误（状态展示页和自动测试用），覆盖 V10"内核或文件层返回任何一种错误，界面都不消失"：
+// 内核的调用注入契约错误码时，回复 ok 为 false；注入文件层的错误码时，当作送不到、抛异常。
+import { BackendError, type ErrorCode, isIoError } from '../../contract/errors.ts'
+import type { CacheInfo, EngineInfo, OpenedProject, PhotoItem, PhotoFlag, PhotoStatus, PhotoStatusEvent, ProjectSummary, ScanEvent } from '../../contract/project.ts'
+import type { CommandError, EditDocument, Rect, Reply } from '../../contract/shimmer-contract.ts'
+import type { Backend, CoreCommand, DocRef, LayerLimit, PreviewFrame, PreviewRequest, ScanHandle } from '../api.ts'
 import { FAKE_PROJECTS, type FakePhoto, type FakeProject, LOOSE_PROJECT_ID, looseSummary, presetDocument } from './data.ts'
-import { DocEngine, emptyDocument } from './engine.ts'
+import { API_VERSION, documentEdited, emptyDocument, FakeDocEngine, type FakeViewer } from './engine.ts'
 import { FAKE_REGISTRY } from './registry.ts'
 import { applyPasses, histogram, planFromDocument, renderBase, type SceneSpec } from './scene.ts'
 
@@ -44,7 +45,32 @@ export interface FakeOptions {
 }
 
 const STORAGE_KEY = 'shimmer.fake.settings'
-const FULL: Region = { x: 0, y: 0, w: 1, h: 1 }
+const FULL: Rect = { x: 0, y: 0, width: 1, height: 1 }
+const docKey = (ref: DocRef) => `${ref.photoId}/${ref.variantId}`
+
+/** 每条命令归到哪个注入点 */
+function faultTarget(cmd: CoreCommand['cmd']): FaultTarget {
+  switch (cmd) {
+    case 'listOperations':
+    case 'getDocument':
+      return 'core.document'
+    case 'getHistory':
+      return 'core.history'
+    case 'measure':
+      return 'core.measure'
+    case 'renderPreview':
+      return 'core.preview'
+    default:
+      return 'core.modify'
+  }
+}
+
+/** RGBA 字节转 Base64（renderPreview 的回复格式） */
+function toBase64(bytes: Uint8ClampedArray): string {
+  let s = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(s)
+}
 
 interface ProjectState {
   def: FakeProject | null
@@ -56,8 +82,9 @@ interface ProjectState {
 
 export class FakeBackend implements Backend {
   readonly kind = 'fake' as const
-  readonly engine = new DocEngine(FAKE_REGISTRY)
-  private readonly faults = new Map<FaultTarget, ErrorCode[]>()
+  /** 每份编辑文档一个引擎（真程序里是外壳为当前照片持有的 Engine） */
+  private readonly docs = new Map<string, FakeDocEngine>()
+  private readonly faults = new Map<FaultTarget, string[]>()
   private readonly projects = new Map<string, ProjectState>()
   private readonly photoIndex = new Map<string, { projectId: string }>()
   private readonly statusListeners = new Set<(e: PhotoStatusEvent) => void>()
@@ -84,8 +111,8 @@ export class FakeBackend implements Backend {
   // ---------- 测试和状态展示页用 ----------
 
   /** 下 times 次调用 target 时返回 code 错误 */
-  injectFault(target: FaultTarget, code: ErrorCode, times = 1) {
-    this.faults.set(target, [...(this.faults.get(target) ?? []), ...Array<ErrorCode>(times).fill(code)])
+  injectFault(target: FaultTarget, code: ErrorCode | (string & {}), times = 1) {
+    this.faults.set(target, [...(this.faults.get(target) ?? []), ...Array<string>(times).fill(code)])
   }
 
   clearFaults() {
@@ -116,38 +143,26 @@ export class FakeBackend implements Backend {
   // ---------- core：通用操作接口 ----------
 
   readonly core = {
-    execute: async <C extends Command>(command: C): Promise<ResultOf<C>> => {
-      const c = command as Command
-      switch (c.cmd) {
-        case 'registry.list':
-          return FAKE_REGISTRY as ResultOf<C>
-        case 'document.get':
-          await this.gate('core.document', 20)
-          this.ensureDoc(c.doc)
-          return this.engine.get(c.doc) as ResultOf<C>
-        case 'history.get':
-          await this.gate('core.history', 0)
-          this.ensureDoc(c.doc)
-          return this.engine.historyState(c.doc) as ResultOf<C>
-        case 'undo':
-        case 'redo':
-          await this.gate('core.modify', 0)
-          this.ensureDoc(c.doc)
-          return (c.cmd === 'undo' ? this.engine.undo(c.doc) : this.engine.redo(c.doc)) as ResultOf<C>
-        case 'view.preview': {
-          await this.gate('core.preview', 0)
-          return this.preview(c.doc, c.region, c.width, c.height, c.layers) as ResultOf<C>
-        }
-        case 'view.measure': {
-          await this.gate('core.measure', 0)
-          const frame = this.preview(c.doc, c.region, 192, 128, c.layers)
-          return histogram(frame.pixels) as unknown as ResultOf<C>
-        }
-        default:
-          await this.gate('core.modify', 0)
-          this.ensureDoc(c.doc)
-          return this.engine.modify(c) as ResultOf<C>
-      }
+    execute: async (command: CoreCommand, doc: DocRef | null): Promise<Reply> => {
+      const injected = await this.gateCore(faultTarget(command.cmd), command.cmd === 'getDocument' ? 20 : 0)
+      if (injected) return { apiVersion: API_VERSION, ok: false, error: injected }
+      if (command.cmd === 'listOperations') return { apiVersion: API_VERSION, ok: true, result: { kind: 'operations', registry: FAKE_REGISTRY } }
+      if (!doc) throw new BackendError({ code: 'other' })
+      // 外壳把命令当 JSON 文本收下；这里也走一遍序列化，保证界面发的命令能变成 JSON
+      return this.ensureDoc(doc).handle(JSON.parse(JSON.stringify(command)) as CoreCommand)
+    },
+  }
+
+  // ---------- view：实时预览 ----------
+
+  readonly view = {
+    preview: async (ref: DocRef, req: PreviewRequest): Promise<PreviewFrame> => {
+      await this.gate('core.preview', 0)
+      const p = this.findPhoto(ref.photoId)
+      if (p.kind !== 'photo') throw new BackendError({ code: 'other' })
+      if (p.status === 'offline') throw new BackendError({ code: 'not-found' })
+      if (p.status === 'unreadable') throw new BackendError({ code: 'corrupt' })
+      return this.render(p, this.ensureDoc(ref).document, req.region, req.width, req.height, req.layers, true)
     },
   }
 
@@ -200,7 +215,7 @@ export class FakeBackend implements Backend {
     scan: (projectId: string, onEvent: (e: ScanEvent) => void): ScanHandle => this.scan(projectId, onEvent),
     setRating: async (projectId: string, photoId: string, rating: number) => {
       await this.gate('project.mark', 30)
-      if (!Number.isInteger(rating) || rating < 0 || rating > 5) throw new BackendError({ code: 'invalid-command', field: 'rating' })
+      if (!Number.isInteger(rating) || rating < 0 || rating > 5) throw new BackendError({ code: 'other', field: 'rating' })
       return this.updatePhoto(projectId, photoId, { rating })
     },
     setFlag: async (projectId: string, photoId: string, flag: PhotoFlag) => {
@@ -211,13 +226,13 @@ export class FakeBackend implements Backend {
       await this.gate('project.variant', 60)
       const p = this.photo(projectId, photoId)
       const id = `v${p.variants.length + 1}`
-      this.engine.load({ photoId, variantId: id }, emptyDocument())
+      this.docs.set(docKey({ photoId, variantId: id }), this.newEngine(p, emptyDocument()))
       return this.updatePhoto(projectId, photoId, { variants: [...p.variants, { id, name: '' }] })
     },
     thumbnail: async (projectId: string, photoId: string, variantId: string | null, edge: number): Promise<PreviewFrame> => {
       await this.gate('project.thumbnail', 10)
       const p = this.photo(projectId, photoId)
-      if (p.kind !== 'photo') throw new BackendError({ code: 'invalid-command' })
+      if (p.kind !== 'photo') throw new BackendError({ code: 'other' })
       if (p.status === 'unreadable') throw new BackendError({ code: 'corrupt' })
       const ratio = (p.width ?? 3) / (p.height ?? 2)
       const w = Math.max(1, Math.round(ratio >= 1 ? edge : edge * ratio))
@@ -228,9 +243,8 @@ export class FakeBackend implements Backend {
         return { width: w, height: h, pixels, renderMs: 0 }
       }
       const ref = { photoId, variantId: variantId ?? p.variants[0]?.id ?? 'v1' }
-      this.ensureDoc(ref)
       // 离线的照片用缓存里的缩略图（这里直接画），所以照样有图
-      return this.render(p, ref, FULL, w, h, 'all', false)
+      return this.render(p, this.ensureDoc(ref).document, FULL, w, h, 'all', false)
     },
     onPhotoStatus: (listener: (e: PhotoStatusEvent) => void) => {
       this.statusListeners.add(listener)
@@ -279,6 +293,18 @@ export class FakeBackend implements Backend {
   }
 
   // ---------- 内部 ----------
+
+  /** 内核调用的注入：契约错误码变成回复里的错误，文件层的错误码当作送不到、抛异常 */
+  private async gateCore(target: FaultTarget, ms: number): Promise<CommandError | null> {
+    try {
+      await this.gate(target, ms)
+      return null
+    } catch (e) {
+      const code = (e as BackendError).error.code
+      if (isIoError(code)) throw e
+      return { code: code as CommandError['code'], message: `注入的错误 ${code}` }
+    }
+  }
 
   private async gate(target: FaultTarget, ms: number) {
     if (ms && this.latency) await new Promise((r) => setTimeout(r, ms * this.latency * (0.6 + Math.random() * 0.8)))
@@ -348,10 +374,10 @@ export class FakeBackend implements Backend {
   }
 
   private withEdited(p: FakePhoto): FakePhoto {
-    const edited = p.variants.some((v) => {
-      const ref = { photoId: p.id, variantId: v.id }
-      if (!this.engine.has(ref) && presetDocument(p.id)) return true
-      return this.engine.has(ref) && this.engine.isEdited(ref)
+    const edited = p.variants.some((v, i) => {
+      const engine = this.docs.get(docKey({ photoId: p.id, variantId: v.id }))
+      if (engine) return documentEdited(engine.document)
+      return i === 0 && presetDocument(p.id) !== null
     })
     return edited === p.edited ? p : { ...p, edited }
   }
@@ -367,11 +393,11 @@ export class FakeBackend implements Backend {
 
   private findPhoto(photoId: string): FakePhoto {
     const where = this.photoIndex.get(photoId)
-    if (!where) throw new BackendError({ code: 'unknown-document' })
+    if (!where) throw new BackendError({ code: 'not-found' })
     return this.photo(where.projectId, photoId)
   }
 
-  private updatePhoto(projectId: string, photoId: string, patch: Partial<PhotoEntry>): PhotoEntry {
+  private updatePhoto(projectId: string, photoId: string, patch: Partial<PhotoItem>): PhotoItem {
     const state = this.projects.get(projectId)!
     if (state.def?.open === 'locked') throw new BackendError({ code: 'busy' })
     const list = this.loadPhotos(state)
@@ -381,28 +407,40 @@ export class FakeBackend implements Backend {
     return this.withEdited(list[i]!)
   }
 
-  private ensureDoc(ref: DocRef) {
-    if (this.engine.has(ref)) return
+  /** 取一份编辑文档的引擎；第一次用时按照片的预设内容建一个 */
+  private ensureDoc(ref: DocRef): FakeDocEngine {
+    const key = docKey(ref)
+    const existing = this.docs.get(key)
+    if (existing) return existing
     const p = this.findPhoto(ref.photoId)
-    if (!p.variants.some((v) => v.id === ref.variantId)) throw new BackendError({ code: 'unknown-document' })
-    this.engine.load(ref, (ref.variantId === p.variants[0]?.id && presetDocument(ref.photoId)) || emptyDocument())
+    if (!p.variants.some((v) => v.id === ref.variantId)) throw new BackendError({ code: 'not-found' })
+    const engine = this.newEngine(p, (ref.variantId === p.variants[0]?.id && presetDocument(ref.photoId)) || emptyDocument())
+    this.docs.set(key, engine)
+    return engine
   }
 
-  private preview(ref: DocRef, region: Region, width: number, height: number, layers: 'all' | 'none' | number): PreviewFrame {
-    const p = this.findPhoto(ref.photoId)
-    if (p.kind !== 'photo') throw new BackendError({ code: 'invalid-command' })
-    if (p.status === 'offline') throw new BackendError({ code: 'not-found' })
-    if (p.status === 'unreadable') throw new BackendError({ code: 'corrupt' })
-    this.ensureDoc(ref)
-    return this.render(p, ref, region, width, height, layers, true)
+  /** 引擎的"看"类命令（renderPreview、measure）用这张照片的合成图 */
+  private newEngine(p: FakePhoto, doc: EditDocument): FakeDocEngine {
+    const viewer: FakeViewer = {
+      preview: (d, region, width, height, upTo) => {
+        const f = this.render(p, d, region, width, height, upTo === null ? 'all' : { layerId: upTo }, false)
+        return { width: f.width, height: f.height, pixelFormat: 'rgba8Srgb', data: toBase64(f.pixels) }
+      },
+      measure: (d, region, metrics, upTo) => {
+        const f = this.render(p, d, region, 192, 128, upTo === null ? 'all' : { layerId: upTo }, true)
+        const m = metrics.find((x) => x.metric === 'histogram')
+        return m && m.metric === 'histogram' ? { histogram: histogram(f.pixels, m.bins ?? 256) } : {}
+      },
+    }
+    return new FakeDocEngine(FAKE_REGISTRY, doc, viewer)
   }
 
-  private render(p: FakePhoto, ref: DocRef, region: Region, w: number, h: number, layers: 'all' | 'none' | number, cache: boolean): PreviewFrame {
+  private render(p: FakePhoto, doc: EditDocument, region: Rect, w: number, h: number, layers: LayerLimit, cache: boolean): PreviewFrame {
     const t0 = performance.now()
     const w1 = Math.max(1, Math.min(4096, Math.round(w)))
     const h1 = Math.max(1, Math.min(4096, Math.round(h)))
     const spec: SceneSpec = { seed: p.seed, width: p.width ?? 6000, height: p.height ?? 4000 }
-    const key = `${p.seed}|${region.x},${region.y},${region.w},${region.h}|${w1}x${h1}`
+    const key = `${p.seed}|${region.x},${region.y},${region.width},${region.height}|${w1}x${h1}`
     let base = cache ? this.baseCache.get(key) : undefined
     if (!base) {
       base = renderBase(spec, region, w1, h1)
@@ -412,7 +450,6 @@ export class FakeBackend implements Backend {
         while (this.baseCache.size > 6) this.baseCache.delete(this.baseCache.keys().next().value!)
       }
     }
-    const doc = this.engine.get(ref).document
     const pixels = new Uint8ClampedArray(w1 * h1 * 4)
     applyPasses(base, w1, h1, region, spec.width / spec.height, planFromDocument(doc, layers), pixels)
     return { width: w1, height: h1, pixels, renderMs: performance.now() - t0 }

@@ -1,38 +1,62 @@
-// 内核（通用操作接口）和文件访问层返回的结构化错误。
+// 后端返回的结构化错误。
 //
-// 【临时】内核的错误码按 CORE-20261216-01 2.4 第 13 条（错误码、出错的字段、可翻译的提示）手写；
-// 文件层的分类照 IO-20261216-02 2.4 的分类表。第二段换成 N05、N07 生成的类型。
-// 界面按 code 取文字（locales 里的 error.<code>），不显示内部信息。
+// - 通用操作接口的错误码来自契约（shimmer-contract.ts 的 ErrorCode，由 N05 生成）。
+// - 文件访问层的分类【临时】照 IO-20261216-02 2.4 的分类表手写，N07 交付后换成它的类型。
+// 界面按 code 取文字（locales 里的 error.<code>）；不认识的错误码按"失败"处理，显示通用说明和错误码，
+// 不显示后端给的 message（那是给开发者看的中文默认说明）。
+import type { ErrorCode as CoreErrorCode } from './shimmer-contract.ts'
 
-/** 文件访问层的错误分类（IO-02 2.4） */
+export type { CoreErrorCode }
+
+/** 契约里的全部错误码。写成 Record 是为了让生成的类型增减错误码时这里编译不过、提醒补文字 */
+const CORE_CODES: Record<CoreErrorCode, true> = {
+  invalidJson: true,
+  truncatedJson: true,
+  tooDeep: true,
+  invalidCommand: true,
+  wrongFormat: true,
+  unsupportedVersion: true,
+  readOnly: true,
+  invalidDocument: true,
+  unknownLayer: true,
+  duplicateId: true,
+  invalidId: true,
+  baseLayerLocked: true,
+  layerKindMismatch: true,
+  unknownOperationType: true,
+  operationNotAllowed: true,
+  operationNotFound: true,
+  duplicateOperation: true,
+  unknownParam: true,
+  paramTypeMismatch: true,
+  paramOutOfRange: true,
+  notFinite: true,
+  invalidValue: true,
+  pixelAssetRequired: true,
+  invalidAsset: true,
+  invalidIndex: true,
+  notEditCommand: true,
+  nothingToUndo: true,
+  nothingToRedo: true,
+  notImplemented: true,
+  viewerFailed: true,
+}
+export const CORE_ERROR_CODES = Object.keys(CORE_CODES) as CoreErrorCode[]
+
+/** 文件访问层的错误分类（IO-02 2.4）【临时】 */
 export const IO_ERROR_CODES = ['offline', 'timeout', 'permission', 'not-found', 'busy', 'cancelled', 'disk-full', 'corrupt', 'other'] as const
 export type IoErrorCode = (typeof IO_ERROR_CODES)[number]
 
-/** 通用操作接口的错误 */
-export const CORE_ERROR_CODES = [
-  'invalid-command',
-  'unknown-document',
-  'unknown-layer',
-  'unknown-op',
-  'op-not-allowed-in-layer',
-  'param-out-of-range',
-  'param-type',
-  'base-layer-locked',
-  'read-only',
-  'nothing-to-undo',
-  'nothing-to-redo',
-  'render-failed',
-  'gpu-lost',
-] as const
-export type CoreErrorCode = (typeof CORE_ERROR_CODES)[number]
-
-export type ErrorCode = IoErrorCode | CoreErrorCode
+export type ErrorCode = CoreErrorCode | IoErrorCode
+export const ALL_ERROR_CODES: readonly ErrorCode[] = [...CORE_ERROR_CODES, ...IO_ERROR_CODES]
 
 export interface ShimmerError {
-  readonly code: ErrorCode
-  /** 出错的字段，例如 params.exposure */
-  readonly field?: string
-  readonly params?: Readonly<Record<string, string | number>>
+  /** 认识的错误码，或者来自更新版本的、这个版本不认识的错误码 */
+  readonly code: ErrorCode | (string & {})
+  /** 出错的字段，例如 params.exposure、commands[1].layerId */
+  readonly field?: string | null
+  /** 翻译用的参数，例如 {min, max, value} */
+  readonly args?: Readonly<Record<string, unknown>>
 }
 
 /** 调用失败时抛出的异常，界面只看 error 字段 */
@@ -51,4 +75,12 @@ export function toShimmerError(e: unknown): ShimmerError {
   return { code: 'other' }
 }
 
-export const isIoError = (code: ErrorCode): code is IoErrorCode => (IO_ERROR_CODES as readonly string[]).includes(code)
+export const isKnownError = (code: string): code is ErrorCode => (ALL_ERROR_CODES as readonly string[]).includes(code)
+export const isIoError = (code: string): code is IoErrorCode => (IO_ERROR_CODES as readonly string[]).includes(code)
+
+/** 翻译参数里只留数字和文字 */
+export function messageArgs(args: ShimmerError['args']): Record<string, string | number> {
+  const out: Record<string, string | number> = {}
+  for (const [k, v] of Object.entries(args ?? {})) if (typeof v === 'number' || typeof v === 'string') out[k] = v
+  return out
+}

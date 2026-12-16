@@ -309,19 +309,24 @@ async function taskShots(page, report, withText) {
             audits.push({ page: p.id, lang, theme, width: size.w, ...a })
           }
         }
-  // 编辑页的记录页签、窄窗口
+  // 编辑页的记录页签（w2 多图层；w4 来自新版本只读；w5 有不认识的操作）、窄窗口
   await page.viewport(1280, 800)
-  for (const lang of ['zh-CN', 'en']) {
-    await page.fresh('#/edit/p-weekend/w2', { lang, theme: 'light' })
-    await page.eval(`document.getElementById('insp-tab-record').click(), true`)
-    await page.settle()
-    await page.shot(path.join(dir, `editor-record-${lang}-light-1280.png`))
-    if (withText) {
-      const a = await page.eval(TEXT_AUDIT)
-      if (lang === 'zh-CN') a.cjk = []
-      audits.push({ page: 'editor-record', lang, theme: 'light', width: 1280, ...a })
+  for (const lang of ['zh-CN', 'en'])
+    for (const [photo, name] of [
+      ['w2', 'editor-record'],
+      ['w4', 'editor-readonly'],
+      ['w5', 'editor-unknown'],
+    ]) {
+      await page.fresh(`#/edit/p-weekend/${photo}`, { lang, theme: 'light' })
+      await page.eval(`document.getElementById('insp-tab-record').click(), true`)
+      await page.settle()
+      await page.shot(path.join(dir, `${name}-${lang}-light-1280.png`))
+      if (withText) {
+        const a = await page.eval(TEXT_AUDIT)
+        if (lang === 'zh-CN') a.cjk = []
+        audits.push({ page: name, lang, theme: 'light', width: 1280, ...a })
+      }
     }
-  }
   await page.viewport(900, 700)
   for (const p of PAGES.slice(0, 3)) {
     await page.fresh(p.hash, { lang: 'en', theme: 'light' })
@@ -399,13 +404,13 @@ async function taskKeyboard(page, report) {
       await sleep(300)
       const h = await state('ed.doc.history')
       if (!h.canUndo) throw new Error('调整后不能撤销，说明没有改到')
-      return `${f.label}；撤销深度 ${h.undoDepth}`
+      return `${f.label}；可以撤销`
     })
     await step('Ctrl+Z 撤销（连续按键合成一步）', async () => {
       await page.key('z', { ctrl: true })
       await sleep(300)
       const h = await state('ed.doc.history')
-      if (h.canUndo) throw new Error(`撤销后还能撤销，深度 ${h.undoDepth}`)
+      if (h.canUndo) throw new Error("撤销后还能撤销")
       return h
     })
     await step('Ctrl+Shift+Z 重做', async () => {

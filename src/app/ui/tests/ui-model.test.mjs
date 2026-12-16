@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { FakeBackend, FAULT_TARGETS } from '../src/backend/fake/index.ts'
-import { CORE_ERROR_CODES, IO_ERROR_CODES } from '../src/contract/errors.ts'
+import { ALL_ERROR_CODES } from '../src/contract/errors.ts'
 import { AppModel } from '../src/model/app.ts'
 import { EditorModel } from '../src/model/editor.ts'
 import { filterSort, gridLayout, moveIndex, visibleRows } from '../src/model/grid.ts'
@@ -13,7 +13,8 @@ import { ThumbLoader } from '../src/model/thumbs.ts'
 import { SHORTCUTS, matchShortcut, shortcutText } from '../src/shortcuts.ts'
 import { FAKE_REGISTRY } from '../src/backend/fake/registry.ts'
 
-const ALL_CODES = [...IO_ERROR_CODES, ...CORE_ERROR_CODES]
+// 契约的错误码、文件层的错误分类，再加一个这个版本不认识的错误码（来自更新的内核，按"失败"处理）
+const ALL_CODES = [...ALL_ERROR_CODES, 'someFutureError']
 const tick = () => new Promise((r) => setTimeout(r, 0))
 async function waitFor(pred, what = '条件') {
   for (let i = 0; i < 400; i++) {
@@ -128,8 +129,12 @@ test('参数：显示带正负号，输入框接受各种减号和逗号', () =>
 })
 
 test('调整面板只放有算法、能用在调整图层、全是数值参数的操作，按登记顺序', () => {
-  const specs = panelSpecs(FAKE_REGISTRY)
-  assert.ok(specs.length > 0)
+  const specs = panelSpecs(FAKE_REGISTRY.operations)
+  assert.deepEqual(
+    specs.map((s) => s.type),
+    ['adjust.whiteBalance', 'adjust.tone', 'adjust.color'],
+    '曲线要专用控件、细节没有算法、修复不能放进调整图层',
+  )
   for (const s of specs) assert.ok(s.implemented && s.layerKinds.includes('adjustment'))
   assert.deepEqual(specs.map((s) => s.order), [...specs.map((s) => s.order)].sort((a, b) => a - b))
 })
@@ -143,6 +148,10 @@ test('快捷键：撤销重做分得清，Mac 用 ⌘', () => {
   assert.equal(matchShortcut(key('Z', { ctrlKey: true, shiftKey: true }), 'editor', false, false), 'redo')
   assert.equal(matchShortcut(key('z', { metaKey: true }), 'editor', true, false), 'undo')
   assert.equal(matchShortcut(key('z', { ctrlKey: true }), 'editor', true, false), null)
+  // Ctrl+Y 重做只在 Windows 上有；macOS 只用 ⇧⌘Z（CORE-20261216-01 2.2 第 2 条）
+  assert.equal(matchShortcut(key('y', { ctrlKey: true }), 'editor', false, false), 'redoAlt')
+  assert.equal(matchShortcut(key('y', { metaKey: true }), 'editor', true, false), null)
+  assert.equal(matchShortcut(key('Z', { metaKey: true, shiftKey: true }), 'editor', true, false), 'redo')
   assert.equal(shortcutText(SHORTCUTS.find((s) => s.id === 'redo'), false), 'Ctrl+Shift+Z')
   assert.equal(shortcutText(SHORTCUTS.find((s) => s.id === 'redo'), true), '⌘⇧Z')
 })
@@ -240,11 +249,15 @@ test('编辑页：一次拖动合成一步撤销，撤销重做后状态和后�
   const ed = new EditorModel(app)
   await ed.open('p-weekend', 'w3', 'v1')
   assert.equal(ed.state.status, 'ready')
-  const depth0 = ed.state.doc.history.undoDepth
+  const ref = { photoId: 'w3', variantId: 'v1' }
+  const steps = async () => (await app.backend.core.execute({ cmd: 'getHistory' }, ref)).result.history.entries.length
+  const depth0 = await steps()
+  assert.equal(ed.state.doc.history.canUndo, false)
   for (const v of [0.1, 0.2, 0.3, 0.4]) ed.setParams('base', 'adjust.tone', { exposure: v }, 'drag-1')
   await ed.idle()
-  assert.equal(ed.state.doc.history.undoDepth, depth0 + 1)
-  const tone = () => ed.state.doc.document.layers[0].ops.find((o) => o.type === 'adjust.tone')
+  assert.equal(await steps(), depth0 + 1)
+  assert.equal(ed.state.doc.history.canUndo, true)
+  const tone = () => ed.state.doc.document.layers[0].content.operations.find((o) => o.type === 'adjust.tone')
   assert.equal(tone().params.exposure, 0.4)
   ed.undo()
   await ed.idle()
@@ -261,7 +274,7 @@ test('编辑页：只读文档不发修改，给提示', async () => {
   await openWeekend(app)
   const ed = new EditorModel(app)
   await ed.open('p-weekend', 'w4', 'v1')
-  assert.ok(ed.state.doc.readOnly)
+  assert.equal(ed.state.doc.access.mode, 'readOnly')
   const rev = ed.state.doc.revision
   ed.setParams('base', 'adjust.tone', { exposure: 1 })
   await ed.idle()
@@ -284,6 +297,16 @@ const FLOWS = {
       await waitFor(() => ed.state.status === 'ready', '重新打开文档')
     },
   },
+  'core.history': {
+    async run({ ed }) {
+      await ed.open('p-weekend', 'w1', 'v1')
+    },
+    seen: ({ ed }, code) => ed.state.status === 'failed' && ed.state.error.code === code,
+    async recover({ ed }) {
+      ed.retry()
+      await waitFor(() => ed.state.status === 'ready', '重新打开文档')
+    },
+  },
   'core.modify': {
     async before({ ed }) {
       await ed.open('p-weekend', 'w1', 'v1')
@@ -296,7 +319,7 @@ const FLOWS = {
     async recover({ ed }) {
       ed.setParams('base', 'adjust.tone', { exposure: 1 })
       await ed.idle()
-      assert.equal(ed.state.doc.document.layers[0].ops.find((o) => o.type === 'adjust.tone').params.exposure, 1)
+      assert.equal(ed.state.doc.document.layers[0].content.operations.find((o) => o.type === 'adjust.tone').params.exposure, 1)
     },
   },
   'core.preview': {
@@ -304,11 +327,11 @@ const FLOWS = {
       await ed.open('p-weekend', 'w1', 'v1')
     },
     async run(ctx) {
-      ctx.err = await ed(ctx).preview({ x: 0, y: 0, w: 1, h: 1 }, 30, 20, 'all').catch((e) => e)
+      ctx.err = await ed(ctx).preview({ x: 0, y: 0, width: 1, height: 1 }, 30, 20, 'all').catch((e) => e)
     },
     seen: (ctx, code) => ctx.err?.error?.code === code,
     async recover(ctx) {
-      const f = await ed(ctx).preview({ x: 0, y: 0, w: 1, h: 1 }, 30, 20, 'all')
+      const f = await ed(ctx).preview({ x: 0, y: 0, width: 1, height: 1 }, 30, 20, 'all')
       assert.equal(f.width, 30)
     },
   },
@@ -317,12 +340,12 @@ const FLOWS = {
       await ed.open('p-weekend', 'w1', 'v1')
     },
     async run(ctx) {
-      ctx.err = await ed(ctx).histogram('all').catch((e) => e)
+      ctx.err = await ed(ctx).histogram().catch((e) => e)
     },
     seen: (ctx, code) => ctx.err?.error?.code === code,
     async recover(ctx) {
-      const h = await ed(ctx).histogram('all')
-      assert.equal(h.luma.length, 256)
+      const h = await ed(ctx).histogram()
+      assert.equal(h.luminance.length, 256)
     },
   },
   'project.pick': {
@@ -442,8 +465,7 @@ const ed = (ctx) => ctx.ed
 
 test('V10：每一种错误注入每一个接口，都有提示，清掉后能接着用', async () => {
   const unused = FAULT_TARGETS.filter((t) => !FLOWS[t])
-  // history.get 现在界面不用（撤销重做的状态随每次修改的结果一起回来）
-  assert.deepEqual(unused, ['core.history'])
+  assert.deepEqual(unused, [])
   let cases = 0
   for (const target of Object.keys(FLOWS)) {
     const flow = FLOWS[target]
@@ -467,5 +489,5 @@ test('V10：每一种错误注入每一个接口，都有提示，清掉后能�
       cases++
     }
   }
-  assert.equal(cases, (FAULT_TARGETS.length - 1) * ALL_CODES.length)
+  assert.equal(cases, FAULT_TARGETS.length * ALL_CODES.length)
 })

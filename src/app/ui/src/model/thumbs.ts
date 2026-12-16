@@ -1,6 +1,6 @@
 // 缩略图加载：限制同时请求的数量，后请求的先做（快速滚动时先出现眼前的），
 // 已经滚出去的请求可以取消；结果按最近使用保留一定数量，内存不随浏览的照片数增长（V8）。
-import type { PreviewFrame } from '../contract/edit.ts'
+import type { PreviewFrame } from '../backend/api.ts'
 import type { ProjectApi } from '../backend/api.ts'
 
 export interface ThumbRequest {

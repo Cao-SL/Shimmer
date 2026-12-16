@@ -2,11 +2,13 @@
 // 调整：由登记表生成，分组可折叠，每组可复位；有不止一个调整图层时可以选要调整的图层。
 // 记录：固定的"原图"一项，然后是各图层的编辑步骤（开关、删除、复位）；多于一个图层时按图层分组，
 // 图层的名称、不透明度、混合方式可以改（UI-02 2.1）。
+// 文档里这个版本不认识的内容（来自更新的浮光）以 getDocument 结果里的 unknown 列表为准，
+// 标成"本程序不认识"，只能删除，不能开关和调整（CORE-契约与通用接口 3.5）。
 import { useEffect, useRef, useState } from 'react'
-import { BLEND_MODES, type BlendMode, type Layer, type OpSpec, type Operation } from '../../contract/edit.ts'
+import type { BlendMode, Layer, Operation, OperationSpec, RegistryExport, UnknownContent } from '../../contract/shimmer-contract.ts'
 import type { MessageKey } from '../../i18n.ts'
-import { newGesture } from '../../model/editor.ts'
-import { changedParams, formatParam, isNumberParam, panelSpecs, paramValue } from '../../model/params.ts'
+import { type DocView, newGesture } from '../../model/editor.ts'
+import { BASE_LAYER_ID, changedParams, formatParam, isNumberParam, layerKind, layerOps, localized, opParam, panelSpecs, sliderSpec } from '../../model/params.ts'
 import { Banner, Group, IconButton, Select, Tabs, cx } from '../../ui/controls.tsx'
 import { useApp, useEditor, useServices } from '../../ui/context.tsx'
 import { tokenColor } from '../../ui/hooks.ts'
@@ -15,10 +17,19 @@ import { SliderRow } from '../../ui/SliderRow.tsx'
 
 export type InspectorTab = 'adjust' | 'record'
 
+/** 这份文档现在能不能改：文档本身只读（来自更新的版本、内容有问题），或者项目被另一个窗口占用 */
+function useReadOnly(): boolean {
+  const docReadOnly = useEditor((s) => s.doc?.access.mode === 'readOnly')
+  const projectReadOnly = useApp((s) => !!s.project?.readOnly)
+  return docReadOnly || projectReadOnly
+}
+
 export function Inspector({ tab, onTab, onGesture }: { tab: InspectorTab; onTab: (t: InspectorTab) => void; onGesture: (active: boolean) => void }) {
   const { t } = useServices()
   const doc = useEditor((s) => s.doc)
   const status = useEditor((s) => s.status)
+  const projectLocked = useApp((s) => s.project?.readOnly === 'locked')
+  const access = doc?.access
   return (
     <aside className="inspector" aria-label={t('inspector.label')}>
       <div className="inspector-tabs">
@@ -33,12 +44,18 @@ export function Inspector({ tab, onTab, onGesture }: { tab: InspectorTab; onTab:
           ]}
         />
       </div>
-      {doc?.readOnly && (
+      {access?.mode === 'readOnly' ? (
         <Banner tone="warning" icon={<Icon.lock />}>
-          {doc.readOnly.reason === 'newer-version' ? t('editor.readOnlyNewer', { version: doc.readOnly.version }) : t('editor.readOnlyLocked')}
+          {access.reason === 'newerVersion' ? t('editor.readOnlyNewer', { version: doc!.document.formatVersion }) : t('editor.readOnlyInvalid')}
         </Banner>
+      ) : (
+        projectLocked && (
+          <Banner tone="warning" icon={<Icon.lock />}>
+            {t('editor.readOnlyLocked')}
+          </Banner>
+        )
       )}
-      {doc && doc.unknownOps.length > 0 && <Banner tone="info">{t('editor.unknownOps', { n: doc.unknownOps.length })}</Banner>}
+      {doc && doc.unknown.length > 0 && <Banner tone="info">{t('editor.unknownContent', { n: doc.unknown.length })}</Banner>}
       <div className="pane" role="tabpanel" id={`insp-panel-${tab}`} aria-labelledby={`insp-tab-${tab}`} tabIndex={-1}>
         {status !== 'ready' || !doc ? null : tab === 'adjust' ? <AdjustPane onGesture={onGesture} /> : <RecordPane />}
       </div>
@@ -53,13 +70,14 @@ function AdjustPane({ onGesture }: { onGesture: (active: boolean) => void }) {
   const doc = useEditor((s) => s.doc)!
   const registry = useEditor((s) => s.registry)
   const collapsed = useApp((s) => s.settings.collapsedGroups)
+  const readOnly = useReadOnly()
   const english = locale === 'en'
-  const layers = doc.document.layers.filter((l) => l.kind === 'adjustment')
-  const [layerId, setLayerId] = useState(layers[0]?.id ?? 'base')
+  const layers = doc.document.layers.filter((l) => layerKind(l) === 'adjustment')
+  const [layerId, setLayerId] = useState(layers[0]?.id ?? BASE_LAYER_ID)
   const layer = layers.find((l) => l.id === layerId) ?? layers[0]
-  const specs = panelSpecs(registry)
-  const readOnly = !!doc.readOnly
-  if (!layer || layer.kind !== 'adjustment') return null
+  const specs = panelSpecs(registry?.operations ?? [])
+  if (!layer) return null
+  const ops = layerOps(layer)
   const toggle = (type: string) =>
     app.updateSettings({ collapsedGroups: collapsed.includes(type) ? collapsed.filter((c) => c !== type) : [...collapsed, type] })
 
@@ -73,22 +91,31 @@ function AdjustPane({ onGesture }: { onGesture: (active: boolean) => void }) {
             hideLabel={false}
             value={layer.id}
             onChange={setLayerId}
-            options={layers.map((l, i) => ({ value: l.id, label: layerName(t, l, i) }))}
+            options={layers.map((l) => ({ value: l.id, label: layerName(t, l, doc.document.layers.indexOf(l)) }))}
           />
         </div>
       )}
       {specs.map((spec) => {
-        const op = layer.ops.find((o) => o.type === spec.type)
+        const op = ops.find((o) => o.type === spec.type)
+        // 同类型但版本比这个程序新的操作不认识，不能调
+        const unknown = !!op && isUnknownOp(doc, layer.id, op)
         const modified = !!op && changedParams(op, spec).length > 0
+        const name = localized(spec.name, locale)
         return (
           <Group
             key={spec.type}
-            title={spec.name[locale]}
+            title={name}
             open={!collapsed.includes(spec.type)}
             onToggle={() => toggle(spec.type)}
             modified={modified}
             actions={
-              <button type="button" className="chip" disabled={!modified || readOnly} onClick={() => editor.resetOp(layer.id, spec.type)} aria-label={t('adjust.resetGroup', { name: spec.name[locale] })}>
+              <button
+                type="button"
+                className="chip"
+                disabled={!modified || readOnly || unknown}
+                onClick={() => op && editor.resetOp(layer.id, op)}
+                aria-label={t('adjust.resetGroup', { name })}
+              >
                 {t('adjust.reset')}
               </button>
             }
@@ -96,11 +123,11 @@ function AdjustPane({ onGesture }: { onGesture: (active: boolean) => void }) {
             {spec.params.filter(isNumberParam).map((p) => (
               <SliderRow
                 key={p.name}
-                label={p.label[locale]}
-                spec={p}
+                label={localized(p.label, locale)}
+                spec={sliderSpec(p)!}
                 wide={english}
-                disabled={readOnly || (!!op && !op.enabled)}
-                value={paramValue(layer.ops, spec, p)}
+                disabled={readOnly || unknown || (!!op && op.enabled === false)}
+                value={opParam(op, p)}
                 onGesture={onGesture}
                 onChange={(v, gesture) => editor.setParams(layer.id, spec.type, { [p.name]: v }, gesture)}
               />
@@ -112,9 +139,7 @@ function AdjustPane({ onGesture }: { onGesture: (active: boolean) => void }) {
   )
 }
 
-const HIST_BINS = 256
-
-/** 直方图：亮度加红绿蓝三个通道，每次画面清晰后更新 */
+/** 直方图：亮度加红绿蓝三个通道，每次文档变化、画面清晰后更新 */
 function Histogram() {
   const { editor, t } = useServices()
   const revision = useEditor((s) => s.doc?.revision ?? 0)
@@ -123,7 +148,7 @@ function Histogram() {
   useEffect(() => {
     let live = true
     const timer = setTimeout(() => {
-      editor.histogram('all').then(
+      editor.histogram().then(
         (h) => {
           const c = ref.current
           if (!live || !c) return
@@ -133,23 +158,25 @@ function Histogram() {
           const g = c.getContext('2d')
           if (!g) return
           g.clearRect(0, 0, w, hh)
-          const max = Math.max(1, ...h.luma.slice(1, HIST_BINS - 1), ...h.r.slice(1, HIST_BINS - 1), ...h.g.slice(1, HIST_BINS - 1), ...h.b.slice(1, HIST_BINS - 1))
+          const n = h.bins
+          const inner = (a: readonly number[]) => a.slice(1, n - 1)
+          const max = Math.max(1, ...inner(h.luminance), ...inner(h.red), ...inner(h.green), ...inner(h.blue))
           const draw = (bins: readonly number[], color: string, alpha: number) => {
             g.globalAlpha = alpha
             g.fillStyle = color
             g.beginPath()
             g.moveTo(0, hh)
-            bins.forEach((v, i) => g.lineTo((i / (HIST_BINS - 1)) * w, hh - Math.min(1, v / max) * hh))
+            bins.forEach((v, i) => g.lineTo((i / Math.max(1, n - 1)) * w, hh - Math.min(1, v / max) * hh))
             g.lineTo(w, hh)
             g.closePath()
             g.fill()
           }
           g.globalCompositeOperation = 'source-over'
-          draw(h.luma, tokenColor('--color-text-tertiary'), 0.5)
+          draw(h.luminance, tokenColor('--color-text-tertiary'), 0.5)
           g.globalCompositeOperation = 'screen'
-          draw(h.r, tokenColor('--channel-r'), 0.55)
-          draw(h.g, tokenColor('--channel-g'), 0.55)
-          draw(h.b, tokenColor('--channel-b'), 0.55)
+          draw(h.red, tokenColor('--channel-r'), 0.55)
+          draw(h.green, tokenColor('--channel-g'), 0.55)
+          draw(h.blue, tokenColor('--channel-b'), 0.55)
           g.globalAlpha = 1
           g.globalCompositeOperation = 'source-over'
         },
@@ -171,23 +198,34 @@ function Histogram() {
 
 // ---------- 记录 ----------
 
-const SOURCE_KEYS: Record<Operation['source']['kind'], MessageKey> = {
+const SOURCE_KEYS: Record<string, MessageKey> = {
   user: 'record.source.user',
   preset: 'record.source.preset',
   sync: 'record.source.sync',
   ai: 'record.source.ai',
 }
 
+const unknownOf = (doc: DocView, layerId: string, op: Operation): UnknownContent | undefined =>
+  doc.unknown.find((u) => u.layerId === layerId && u.opId === op.id && (u.what === 'operationType' || u.what === 'operationVersion'))
+const isUnknownOp = (doc: DocView, layerId: string, op: Operation) => !!unknownOf(doc, layerId, op)
+const unknownLayerPart = (doc: DocView, layerId: string, what: UnknownContent['what']) => doc.unknown.find((u) => u.layerId === layerId && u.what === what)
+
 export const layerName = (t: ReturnType<typeof useServices>['t'], l: Layer, index: number) =>
-  l.name || (l.kind === 'adjustment' && l.base ? t('record.baseLayer') : t('record.layerN', { n: index + 1 }))
+  l.name || (l.id === BASE_LAYER_ID ? t('record.baseLayer') : t('record.layerN', { n: index + 1 }))
+
+/** 登记表里混合模式的选项和显示名 */
+function blendOptions(registry: RegistryExport | null) {
+  const p = registry?.layerProperties.find((x) => x.name === 'blendMode')
+  return p && p.value.type === 'choice' ? p.value.options : []
+}
 
 function RecordPane() {
   const { editor, t } = useServices()
   const doc = useEditor((s) => s.doc)!
+  const readOnly = useReadOnly()
   const layers = doc.document.layers
   const multi = layers.length > 1
-  const readOnly = !!doc.readOnly
-  const empty = layers.every((l) => l.kind === 'pixel' || l.ops.length === 0) && !multi
+  const empty = !multi && layers.every((l) => layerOps(l).length === 0)
   return (
     <div className="record">
       <ul className="list" aria-label={t('record.label')}>
@@ -201,11 +239,7 @@ function RecordPane() {
       </ul>
       {empty && <p className="hint record-empty">{t('record.empty')}</p>}
       {layers.map((l, i) =>
-        multi ? (
-          <LayerBlock key={l.id} layer={l} index={i} readOnly={readOnly} />
-        ) : (
-          <Steps key={l.id} layer={l} readOnly={readOnly} />
-        ),
+        multi ? <LayerBlock key={l.id} layer={l} index={i} readOnly={readOnly} /> : <Steps key={l.id} layer={l} readOnly={readOnly} />,
       )}
       {!empty && !readOnly && (
         <div className="record-actions">
@@ -220,14 +254,21 @@ function RecordPane() {
 }
 
 function LayerBlock({ layer, index, readOnly }: { layer: Layer; index: number; readOnly: boolean }) {
-  const { editor, t } = useServices()
-  const base = layer.kind === 'adjustment' && !!layer.base
+  const { editor, t, locale } = useServices()
+  const doc = useEditor((s) => s.doc)!
+  const registry = useEditor((s) => s.registry)
+  const base = layer.id === BASE_LAYER_ID
   const name = layerName(t, layer, index)
+  const enabled = layer.enabled !== false
+  const opacity = layer.opacity ?? 1
+  const blend = layer.blendMode ?? 'normal'
   const [editing, setEditing] = useState<string | null>(null)
   const gesture = useRef<string | null>(null)
-  const blendKey = (b: BlendMode) => `blend.${b}` as const
+  const unknownBlend = unknownLayerPart(doc, layer.id, 'blendMode')
+  const options = blendOptions(registry).map((o) => ({ value: o.value as BlendMode, label: localized(o.label, locale) }))
+  if (unknownBlend) options.unshift({ value: blend, label: t('record.unknownValue', { name: unknownBlend.name }) })
   return (
-    <section className={cx('layer', !layer.enabled && 'is-off')} aria-label={name} data-user-attr="">
+    <section className={cx('layer', !enabled && 'is-off')} aria-label={name} data-user-attr="">
       <div className="layer-head">
         <Icon.layers />
         {editing !== null ? (
@@ -239,7 +280,7 @@ function LayerBlock({ layer, index, readOnly }: { layer: Layer; index: number; r
             maxLength={200}
             onChange={(e) => setEditing(e.currentTarget.value)}
             onBlur={() => {
-              if (editing.trim() !== layer.name) editor.setLayer(layer.id, { name: editing.trim() })
+              if (editing.trim() !== (layer.name ?? '')) editor.setLayer(layer.id, { name: editing.trim() })
               setEditing(null)
             }}
             onKeyDown={(e) => {
@@ -251,19 +292,19 @@ function LayerBlock({ layer, index, readOnly }: { layer: Layer; index: number; r
             }}
           />
         ) : (
-          <button type="button" className="layer-name" disabled={readOnly || base} title={base ? undefined : t('record.rename')} onClick={() => setEditing(layer.name)}>
+          <button type="button" className="layer-name" disabled={readOnly || base} title={base ? undefined : t('record.rename')} onClick={() => setEditing(layer.name ?? '')}>
             <span className="ellipsis" data-user={layer.name ? '' : undefined}>
               {name}
             </span>
           </button>
         )}
         <IconButton
-          label={layer.enabled ? t('record.hideLayer') : t('record.showLayer')}
+          label={enabled ? t('record.hideLayer') : t('record.showLayer')}
           className="sm"
           disabled={readOnly}
-          onClick={() => editor.setLayer(layer.id, { enabled: !layer.enabled })}
+          onClick={() => editor.setLayer(layer.id, { enabled: !enabled })}
         >
-          {layer.enabled ? <Icon.eye /> : <Icon.eyeOff />}
+          {enabled ? <Icon.eye /> : <Icon.eyeOff />}
         </IconButton>
       </div>
       {!base && (
@@ -276,24 +317,24 @@ function LayerBlock({ layer, index, readOnly }: { layer: Layer; index: number; r
               min={0}
               max={100}
               step={1}
-              value={Math.round(layer.opacity * 100)}
+              value={Math.round(opacity * 100)}
               disabled={readOnly}
-              style={{ '--fill-from': '0%', '--fill-to': `${layer.opacity * 100}%` } as React.CSSProperties}
+              style={{ '--fill-from': '0%', '--fill-to': `${opacity * 100}%` } as React.CSSProperties}
               onPointerDown={() => (gesture.current = newGesture())}
               onPointerUp={() => (gesture.current = null)}
               onKeyDown={() => (gesture.current ??= newGesture())}
               onKeyUp={() => (gesture.current = null)}
               onChange={(e) => editor.setLayer(layer.id, { opacity: Number(e.currentTarget.value) / 100 }, gesture.current)}
             />
-            <output className="num layer-opacity">{Math.round(layer.opacity * 100)}%</output>
+            <output className="num layer-opacity">{Math.round(opacity * 100)}%</output>
           </label>
           <Select<BlendMode>
             label={t('record.blend')}
             hideLabel={false}
-            value={layer.blend}
+            value={blend}
             disabled={readOnly}
-            onChange={(blend) => editor.setLayer(layer.id, { blend })}
-            options={BLEND_MODES.map((b) => ({ value: b, label: t(blendKey(b)) }))}
+            onChange={(blendMode) => editor.setLayer(layer.id, { blendMode })}
+            options={options}
           />
         </div>
       )}
@@ -304,50 +345,67 @@ function LayerBlock({ layer, index, readOnly }: { layer: Layer; index: number; r
 
 function Steps({ layer, readOnly }: { layer: Layer; readOnly: boolean }) {
   const { t } = useServices()
+  const doc = useEditor((s) => s.doc)!
   const registry = useEditor((s) => s.registry)
-  if (layer.kind === 'pixel') return null
-  if (!layer.ops.length) return <p className="hint record-empty">{t('record.layerEmpty')}</p>
+  const kind = layerKind(layer)
+  const unknownKind = unknownLayerPart(doc, layer.id, 'layerKind')
+  if (unknownKind) return <p className="hint record-empty">{t('record.unknownLayer', { kind: unknownKind.name })}</p>
+  if (kind !== 'adjustment' && kind !== 'retouch') return null
+  const ops = layerOps(layer)
+  if (!ops.length) return <p className="hint record-empty">{t('record.layerEmpty')}</p>
   return (
     <ul className="list">
-      {layer.ops.map((op) => (
-        <Step key={op.type} layerId={layer.id} op={op} spec={registry.find((s) => s.type === op.type)} readOnly={readOnly} />
+      {ops.map((op) => (
+        <Step
+          key={op.id}
+          layerId={layer.id}
+          op={op}
+          spec={registry?.operations.find((s) => s.type === op.type)}
+          unknown={unknownOf(doc, layer.id, op)}
+          readOnly={readOnly}
+        />
       ))}
     </ul>
   )
 }
 
-function Step({ layerId, op, spec, readOnly }: { layerId: string; op: Operation; spec: OpSpec | undefined; readOnly: boolean }) {
+function Step({ layerId, op, spec, unknown, readOnly }: { layerId: string; op: Operation; spec: OperationSpec | undefined; unknown: UnknownContent | undefined; readOnly: boolean }) {
   const { editor, t, locale } = useServices()
-  const title = spec ? spec.name[locale] : t('record.unknownOp')
-  const changed = changedParams(op, spec)
-  const summary = spec
+  const known = spec && !unknown ? spec : undefined
+  const title = known ? localized(known.name, locale) : t('record.unknownOp')
+  const changed = changedParams(op, known)
+  const enabled = op.enabled !== false
+  const by = op.source?.by ?? 'user'
+  const summary = known
     ? changed.length
-      ? changed.map((c) => `${c.spec.label[locale]} ${formatParam(c.value, c.spec)}`).join(' · ')
+      ? changed.map((c) => `${localized(c.param.label, locale)} ${formatParam(c.value, c.slider)}`).join(' · ')
       : t('record.noChange')
     : t('record.unknownOpHint', { type: op.type })
   return (
-    <li className={cx('item', !op.enabled && 'is-off')}>
+    <li className={cx('item', !enabled && 'is-off')}>
       <span className="item-text">
         <b>
           {title}
-          <span className={cx('tag', op.source.kind === 'ai' && 'tag-accent')}>{t(SOURCE_KEYS[op.source.kind])}</span>
+          <span className={cx('tag', by === 'ai' && 'tag-accent')}>{t(SOURCE_KEYS[by] ?? 'record.source.user')}</span>
         </b>
         <small title={summary}>{summary}</small>
       </span>
-      <IconButton
-        label={op.enabled ? t('record.disable', { name: title }) : t('record.enable', { name: title })}
-        className="sm"
-        disabled={readOnly}
-        onClick={() => editor.setOpEnabled(layerId, op.type, !op.enabled)}
-      >
-        {op.enabled ? <Icon.eye /> : <Icon.eyeOff />}
-      </IconButton>
-      {spec && (
-        <IconButton label={t('record.resetStep', { name: title })} className="sm" disabled={readOnly || !changed.length} onClick={() => editor.resetOp(layerId, op.type)}>
+      {known && (
+        <IconButton
+          label={enabled ? t('record.disable', { name: title }) : t('record.enable', { name: title })}
+          className="sm"
+          disabled={readOnly}
+          onClick={() => editor.setOpEnabled(layerId, op, !enabled)}
+        >
+          {enabled ? <Icon.eye /> : <Icon.eyeOff />}
+        </IconButton>
+      )}
+      {known && (
+        <IconButton label={t('record.resetStep', { name: title })} className="sm" disabled={readOnly || !changed.length} onClick={() => editor.resetOp(layerId, op)}>
           <Icon.reset />
         </IconButton>
       )}
-      <IconButton label={t('record.delete', { name: title })} className="sm" disabled={readOnly} onClick={() => editor.removeOp(layerId, op.type)}>
+      <IconButton label={t('record.delete', { name: title })} className="sm" disabled={readOnly} onClick={() => editor.removeOp(layerId, op)}>
         <Icon.trash />
       </IconButton>
     </li>

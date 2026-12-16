@@ -1,8 +1,8 @@
 // 状态展示页（V1）：所有基础组件的各种状态、每一种错误码的提示、假后端的错误注入。
 // 截图和自动检查（中英文、浅深色、对比度、键盘）都会打开这一页。
 import { useState } from 'react'
-import { CORE_ERROR_CODES, type ErrorCode, IO_ERROR_CODES } from '../contract/errors.ts'
-import type { NumberParamSpec } from '../contract/edit.ts'
+import { ALL_ERROR_CODES } from '../contract/errors.ts'
+import type { SliderSpec } from '../model/params.ts'
 import { FAULT_TARGETS, type FakeBackend, type FaultTarget } from '../backend/fake/index.ts'
 import type { PhotoFlag } from '../contract/project.ts'
 import {
@@ -26,22 +26,19 @@ import { CompareIcon, Icon } from '../ui/icons.tsx'
 import { errorText } from '../ui/notices.tsx'
 import { SliderRow } from '../ui/SliderRow.tsx'
 
-const SAMPLE: NumberParamSpec = {
-  name: 'sample',
-  label: { 'zh-CN': '示例', en: 'Sample' },
-  type: 'number',
-  unit: 'none',
+const SAMPLE: SliderSpec = {
   hard: [-100, 100],
   soft: [-50, 50],
   default: 0,
   step: 1,
 }
 
-const ALL_CODES: readonly ErrorCode[] = [...IO_ERROR_CODES, ...CORE_ERROR_CODES]
+/** 契约的错误码加文件层的错误分类，再加一个这个版本不认识的（来自更新的内核） */
+const ALL_CODES: readonly string[] = [...ALL_ERROR_CODES, 'someFutureError']
 
 /** 带参数的错误码给一组示例参数，看文字是否完整 */
-const SAMPLE_PARAMS: Partial<Record<ErrorCode, Record<string, string | number>>> = {
-  'param-out-of-range': { min: -100, max: 100 },
+const SAMPLE_PARAMS: Partial<Record<string, Record<string, string | number>>> = {
+  paramOutOfRange: { min: -100, max: 100, value: 120 },
 }
 
 export function DevStates() {
@@ -56,7 +53,7 @@ export function DevStates() {
   const [open, setOpen] = useState(true)
   const [slider, setSlider] = useState(20)
   const [target, setTarget] = useState<FaultTarget>('core.preview')
-  const [code, setCode] = useState<ErrorCode>('offline')
+  const [code, setCode] = useState<string>('offline')
 
   return (
     <section className="view" aria-labelledby="states-title">
@@ -194,7 +191,7 @@ export function DevStates() {
                 <li key={c} className="toast toast-error is-static" data-code={c}>
                   <Icon.error />
                   <code className="states-code">{c}</code>
-                  <span className="toast-text">{errorText(t, { code: c, params: SAMPLE_PARAMS[c] })}</span>
+                  <span className="toast-text">{errorText(t, { code: c, ...(SAMPLE_PARAMS[c] ? { args: SAMPLE_PARAMS[c] } : {}) })}</span>
                 </li>
               ))}
             </ul>

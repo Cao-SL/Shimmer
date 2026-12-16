@@ -1,6 +1,6 @@
 // 提示条：窗口底部居中，最多叠 4 条；错误类的不自动消失太快，带"重试"之类的动作。
 import { useEffect } from 'react'
-import type { ShimmerError } from '../contract/errors.ts'
+import { isKnownError, messageArgs, type ShimmerError } from '../contract/errors.ts'
 import type { Translate } from '../i18n.ts'
 import type { Notice } from '../model/app.ts'
 import { cx } from './controls.tsx'
@@ -9,9 +9,10 @@ import { Icon } from './icons.tsx'
 
 const AUTO_DISMISS_MS = { success: 4000, info: 6000, warning: 9000, error: 12000 } as const
 
-/** 错误的说明文字：按错误码取，出错的字段只在开发版里附上 */
+/** 错误的说明文字：按错误码取；这个版本不认识的错误码（来自更新的内核）按"失败"处理，显示错误码 */
 export function errorText(t: Translate, error: ShimmerError): string {
-  return t(`error.${error.code}`, error.params)
+  if (!isKnownError(error.code)) return t('error.unknownCode', { code: error.code })
+  return t(`error.${error.code}`, messageArgs(error.args))
 }
 
 export function noticeText(t: Translate, n: Pick<Notice, 'key' | 'vars' | 'error'>): string {

@@ -18,7 +18,7 @@ export function EditorScreen({ projectId, photoId }: { projectId: string; photoI
   const inspectorOpen = useApp((s) => s.settings.inspectorOpen)
   const engine = useApp((s) => s.engine)
   const history = useEditor((s) => s.doc?.history)
-  const docReadOnly = useEditor((s) => !!s.doc?.readOnly)
+  const docReadOnly = useEditor((s) => s.doc?.access.mode === 'readOnly')
   const photo = project?.photos.find((p) => p.id === photoId)
   const strip = useMemo(() => (project ? filterSort(project.photos, prefs).filter((p) => p.kind === 'photo') : []), [project?.photos, prefs])
   const [variants, setVariants] = useState<Record<string, string>>({})

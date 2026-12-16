@@ -2,9 +2,10 @@
 // 每次只向后端要看得见的那一块、按屏幕像素的大小（CORE-01 2.4 第 15 条的"预览"命令），
 // 拖滑块时要一半分辨率的，松手后再要清晰的。请求一次只发一个，新的覆盖还没发的。
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { PreviewFrame, Region } from '../../contract/edit.ts'
+import type { PreviewFrame } from '../../backend/api.ts'
+import type { Rect } from '../../contract/shimmer-contract.ts'
 import { type ShimmerError, toShimmerError } from '../../contract/errors.ts'
-import type { PhotoEntry } from '../../contract/project.ts'
+import type { PhotoItem } from '../../contract/project.ts'
 import { Button, EmptyState, Spinner } from '../../ui/controls.tsx'
 import { useEditor, useServices } from '../../ui/context.tsx'
 import { tokenPx, useElementSize } from '../../ui/hooks.ts'
@@ -40,7 +41,7 @@ export function Canvas({
   onSplit,
   lowRes,
 }: {
-  photo: PhotoEntry
+  photo: PhotoItem
   zoom: Zoom
   onZoom: (z: Zoom) => void
   compare: CompareMode
@@ -112,7 +113,7 @@ export function Canvas({
     }
   }, [editor, dpr])
 
-  const key = `${geom.region.x},${geom.region.y},${geom.region.w},${geom.region.h},${geom.cssW},${geom.cssH}`
+  const key = `${geom.region.x},${geom.region.y},${geom.region.width},${geom.region.height},${geom.cssW},${geom.cssH}`
   useEffect(() => {
     if (status === 'ready') void render()
   }, [status, render, key, compare, lowRes, revision])
@@ -121,7 +122,7 @@ export function Canvas({
 
   // ---------- 平移和滚轮缩放 ----------
   const drag = useRef<{ x: number; y: number; cx: number; cy: number } | null>(null)
-  const canPan = geom.region.w < 1 || geom.region.h < 1
+  const canPan = geom.region.width < 1 || geom.region.height < 1
   const onWheel = (e: React.WheelEvent) => {
     if (!scale) return
     const i = nearestStep(scale)
@@ -174,7 +175,7 @@ export function Canvas({
         if (!d) return
         const dx = ((e.clientX - d.x) * dpr) / (scale * srcW)
         const dy = ((e.clientY - d.y) * dpr) / (scale * srcH)
-        setCenter(clampCenter({ cx: d.cx - dx, cy: d.cy - dy }, geom.region.w, geom.region.h))
+        setCenter(clampCenter({ cx: d.cx - dx, cy: d.cy - dy }, geom.region.width, geom.region.height))
       }}
       onPointerUp={() => (drag.current = null)}
       onDoubleClick={() => onZoom(zoom === 'fit' ? 1 : 'fit')}
@@ -258,7 +259,7 @@ function paint(canvas: HTMLCanvasElement | null, frame: PreviewFrame | null) {
 
 export interface Geometry {
   /** 看得见的原图区域 */
-  region: Region
+  region: Rect
   /** 画面在画布里的位置和大小（CSS 像素） */
   cssW: number
   cssH: number
@@ -268,13 +269,13 @@ export interface Geometry {
 
 /** 由显示比例和视野中心算出要请求的区域和画面的位置 */
 export function computeGeometry(v: View, srcW: number, srcH: number, hostW: number, hostH: number, dpr: number): Geometry {
-  if (!v.scale || !hostW || !hostH) return { region: { x: 0, y: 0, w: 1, h: 1 }, cssW: 0, cssH: 0, offX: 0, offY: 0 }
+  if (!v.scale || !hostW || !hostH) return { region: { x: 0, y: 0, width: 1, height: 1 }, cssW: 0, cssH: 0, offX: 0, offY: 0 }
   const fullW = (srcW * v.scale) / dpr
   const fullH = (srcH * v.scale) / dpr
   const w = Math.min(1, hostW / fullW)
   const h = Math.min(1, hostH / fullH)
   const c = clampCenter(v, w, h)
-  const region = { x: c.cx - w / 2, y: c.cy - h / 2, w, h }
+  const region = { x: c.cx - w / 2, y: c.cy - h / 2, width: w, height: h }
   const cssW = Math.round(fullW * w)
   const cssH = Math.round(fullH * h)
   return { region, cssW, cssH, offX: Math.round((hostW - cssW) / 2), offY: Math.round((hostH - cssH) / 2) }

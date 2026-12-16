@@ -1,117 +1,215 @@
-// 假数据层的行为：校验、合并拖动、撤销重做、只读、不认识的操作、错误注入、分批扫描。
-// 第二段换成真实内核后，这些用例里与契约有关的部分（校验、合并、只读）改为对真实命令的集成测试。
+// 假数据层的行为：按契约的命令和回复（通用操作接口）校验、合并键、撤销重做、只读、不认识的内容、
+// 错误注入、分批扫描。和契约示例对得上（同一串命令得到同样的回复和文档），保证 2b 换成真实内核时界面不用改。
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { DocEngine, emptyDocument } from '../src/backend/fake/engine.ts'
-import { FAKE_REGISTRY } from '../src/backend/fake/registry.ts'
+import { emptyDocument, FakeDocEngine } from '../src/backend/fake/engine.ts'
+import { FAKE_IMPLEMENTED, FAKE_REGISTRY } from '../src/backend/fake/registry.ts'
 import { FakeBackend, FAULT_TARGETS } from '../src/backend/fake/index.ts'
-import { BackendError } from '../src/contract/errors.ts'
 
-const ref = { photoId: 'p', variantId: 'v1' }
-const engine = () => {
-  const e = new DocEngine(FAKE_REGISTRY)
-  e.load(ref, emptyDocument())
-  return e
+const example = (path) => JSON.parse(readFileSync(new URL(`../../../../docs/03-规范/契约/示例/${path}`, import.meta.url), 'utf8'))
+
+const engine = (doc = emptyDocument()) => new FakeDocEngine(FAKE_REGISTRY, doc)
+const okResult = (reply) => {
+  assert.equal(reply.ok, true, JSON.stringify(reply.error))
+  return reply.result
 }
-const tone = (doc) => doc.layers[0].ops.find((o) => o.type === 'adjust.tone')
+const failCode = (reply) => {
+  assert.equal(reply.ok, false)
+  return reply.error.code
+}
+const doc = (e) => okResult(e.handle({ cmd: 'getDocument' })).document
+const tone = (d) => d.layers[0].content.operations.find((o) => o.type === 'adjust.tone')
+const setExposure = (e, v, coalesce) =>
+  e.handle({ cmd: 'setOperation', layerId: 'base', type: 'adjust.tone', params: { exposure: v }, ...(coalesce ? { coalesce } : {}) })
+const steps = (e) => okResult(e.handle({ cmd: 'getHistory' })).history.entries.length
 
-test('op.set 按默认值新建调整，只改给出的参数', () => {
-  const e = engine()
-  const r = e.modify({ cmd: 'op.set', doc: ref, layerId: 'base', type: 'adjust.tone', params: { exposure: 0.5 } })
-  assert.equal(tone(r.document).params.exposure, 0.5)
-  assert.equal(tone(r.document).params.contrast, 0)
-  assert.equal(r.history.canUndo, true)
+// 错误说明是给开发者看的默认文字，内核和假数据层不必一字不差；其余字段要相同
+const comparable = (reply) => {
+  if (!reply.ok) return { ...reply, error: { ...reply.error, message: undefined } }
+  const w = reply.result.warnings
+  return w ? { ...reply, result: { ...reply.result, warnings: w.map((x) => ({ ...x, message: undefined })) } } : reply
+}
+
+test('登记表：从契约示例原样摘出，只改了"有没有算法"', () => {
+  const real = example('operation-registry.v1.0.json')
+  const { operations, ...rest } = FAKE_REGISTRY
+  const { operations: realOps, ...realRest } = real
+  assert.deepEqual(rest, realRest)
+  for (const op of operations) {
+    const r = realOps.find((x) => x.type === op.type)
+    assert.ok(r, `${op.type} 在真实登记表里没有`)
+    assert.deepEqual({ ...op, implemented: undefined }, { ...r, implemented: undefined }, op.type)
+    assert.equal(op.implemented, FAKE_IMPLEMENTED.includes(op.type))
+  }
 })
 
-test('超出硬范围拒绝且文档不变，超出建议范围给提示', () => {
-  const e = engine()
-  const before = e.get(ref)
-  assert.throws(
-    () => e.modify({ cmd: 'op.set', doc: ref, layerId: 'base', type: 'adjust.tone', params: { exposure: 11 } }),
-    (err) => err instanceof BackendError && err.error.code === 'param-out-of-range' && err.error.field === 'params.exposure',
-  )
-  assert.deepEqual(e.get(ref), before)
-  const r = e.modify({ cmd: 'op.set', doc: ref, layerId: 'base', type: 'adjust.tone', params: { exposure: 7 } })
-  assert.deepEqual(r.warnings, [{ code: 'param.outside-soft-range', field: 'params.exposure' }])
+test('新文档和契约示例 minimal.json 相同', () => {
+  assert.deepEqual(emptyDocument(), example('edit-document/minimal.json'))
 })
 
-test('同一合并键的连续命令合成一步撤销', () => {
+test('契约示例的一串命令：回复、历史和最后的文档都和内核一致', () => {
+  const commands = example('operation-interface/basic-session.commands.json')
+  const replies = example('operation-interface/basic-session.replies.json')
   const e = engine()
-  for (const v of [0.1, 0.2, 0.3]) e.modify({ cmd: 'op.set', doc: ref, layerId: 'base', type: 'adjust.tone', params: { exposure: v }, coalesce: 'd1' })
-  e.modify({ cmd: 'op.set', doc: ref, layerId: 'base', type: 'adjust.tone', params: { contrast: 10 }, coalesce: 'd2' })
-  assert.equal(e.historyState(ref).undoDepth, 2)
-  const u1 = e.undo(ref)
-  assert.equal(tone(u1.document).params.contrast, 0)
-  assert.equal(tone(u1.document).params.exposure, 0.3)
-  const u2 = e.undo(ref)
-  assert.equal(tone(u2.document), undefined)
-  assert.throws(() => e.undo(ref), (err) => err.error.code === 'nothing-to-undo')
-  const r = e.redo(ref)
-  assert.equal(tone(r.document).params.exposure, 0.3)
+  commands.forEach((c, i) => {
+    const got = comparable(JSON.parse(JSON.stringify(e.handle(c))))
+    assert.deepEqual(got, comparable(replies[i]), `第 ${i + 1} 条 ${c.cmd}`)
+  })
+  assert.deepEqual(doc(e), example('operation-interface/basic-session.document.json'))
 })
 
-test('批量命令要么整体成功，要么文档不变', () => {
+test('多余或拼错的字段被拒绝；coalesce 只能放在顶层的修改命令上', () => {
   const e = engine()
-  const before = e.get(ref).document
-  assert.throws(() =>
-    e.modify({
-      cmd: 'batch',
-      doc: ref,
-      commands: [
-        { cmd: 'op.set', doc: ref, layerId: 'base', type: 'adjust.tone', params: { exposure: 1 } },
-        { cmd: 'layer.remove', doc: ref, layerId: 'base' },
-      ],
-    }),
-  )
-  assert.deepEqual(e.get(ref).document, before)
+  assert.equal(failCode(e.handle({ cmd: 'setOperation', layerId: 'base', type: 'adjust.tone', parms: {} })), 'invalidCommand')
+  assert.equal(failCode(e.handle({ cmd: 'getDocument', coalesce: 'x' })), 'invalidCommand')
+  assert.equal(failCode(e.handle({ cmd: 'nope' })), 'invalidCommand')
+  const sub = { cmd: 'setOperation', layerId: 'base', type: 'adjust.tone', params: { exposure: 1 }, coalesce: 'x' }
+  assert.equal(failCode(e.handle({ cmd: 'batch', commands: [sub] })), 'invalidCommand')
+  assert.equal(okResult(setExposure(e, 1, 'x')).changed, true)
 })
 
-test('基础图层不能删、不能移动；没有算法的操作照样按登记表校验', () => {
+test('超出硬范围拒绝且文档不变，超出建议范围给提示，设成一样的值不进历史', () => {
   const e = engine()
-  assert.throws(() => e.modify({ cmd: 'layer.remove', doc: ref, layerId: 'base' }), (err) => err.error.code === 'base-layer-locked')
-  assert.throws(() => e.modify({ cmd: 'op.set', doc: ref, layerId: 'base', type: 'retouch.heal' }), (err) => err.error.code === 'op-not-allowed-in-layer')
-  assert.throws(() => e.modify({ cmd: 'op.set', doc: ref, layerId: 'base', type: 'adjust.nope' }), (err) => err.error.code === 'unknown-op')
+  const before = doc(e)
+  const r = setExposure(e, 11)
+  assert.equal(failCode(r), 'paramOutOfRange')
+  assert.equal(r.error.field, 'params.exposure')
+  assert.deepEqual(r.error.args, { min: -10, max: 10, value: 11 })
+  assert.deepEqual(doc(e), before)
+  const w = okResult(setExposure(e, 7))
+  assert.equal(w.warnings[0].code, 'outsideSuggestedRange')
+  assert.equal(w.warnings[0].field, 'params.exposure')
+  const same = okResult(setExposure(e, 7))
+  assert.equal(same.changed, false)
+  assert.equal(steps(e), 1)
 })
 
-test('版本更新的文档只读，不认识的操作原样保留并报告', async () => {
+test('合并键：同键连续修改算一步，撤销一次回到拖动前', () => {
+  const e = engine()
+  setExposure(e, 0.5)
+  for (const v of [1, 1.5, 2]) setExposure(e, v, 'drag-1')
+  assert.equal(steps(e), 2)
+  okResult(e.handle({ cmd: 'undo' }))
+  assert.equal(tone(doc(e)).params.exposure, 0.5)
+  okResult(e.handle({ cmd: 'redo' }))
+  assert.equal(tone(doc(e)).params.exposure, 2)
+})
+
+test('合并键：中间有别的修改、撤销重做之后不再合并；读取和失败的命令不打断', () => {
+  const e = engine()
+  setExposure(e, 1, 'k')
+  e.handle({ cmd: 'setLayer', layerId: 'base', enabled: true })
+  setExposure(e, 1.5, 'k')
+  assert.equal(steps(e), 2, '没有改变文档的别的修改也算中间有别的命令')
+
+  const u = engine()
+  setExposure(u, 1, 'k')
+  u.handle({ cmd: 'undo' })
+  u.handle({ cmd: 'redo' })
+  setExposure(u, 1.5, 'k')
+  assert.equal(steps(u), 2)
+
+  const r = engine()
+  setExposure(r, 1, 'k')
+  r.handle({ cmd: 'getDocument' })
+  r.handle({ cmd: 'getHistory' })
+  assert.equal(failCode(setExposure(r, 99)), 'paramOutOfRange')
+  setExposure(r, 1.5, 'k')
+  assert.equal(steps(r), 1)
+})
+
+test('合并键：拖回起点时这一步从历史里拿掉', () => {
+  const e = engine()
+  setExposure(e, 0.5)
+  setExposure(e, 1, 'k')
+  const back = okResult(setExposure(e, 0.5, 'k'))
+  assert.equal(back.changed, true)
+  assert.equal(steps(e), 1)
+  setExposure(e, 0.8, 'k')
+  assert.equal(steps(e), 2)
+})
+
+test('批量命令要么整体成功，要么文档不变；基础图层的限制；没有算法的操作照样按登记表校验', () => {
+  const e = engine()
+  const before = doc(e)
+  const r = e.handle({
+    cmd: 'batch',
+    commands: [
+      { cmd: 'setOperation', layerId: 'base', type: 'adjust.tone', params: { exposure: 1 } },
+      { cmd: 'removeLayer', layerId: 'base' },
+    ],
+  })
+  assert.equal(failCode(r), 'baseLayerLocked')
+  assert.equal(r.error.field, 'commands[1].layerId')
+  assert.deepEqual(doc(e), before)
+  assert.equal(failCode(e.handle({ cmd: 'setLayer', layerId: 'base', opacity: 0.5 })), 'baseLayerLocked')
+  assert.equal(failCode(e.handle({ cmd: 'setOperation', layerId: 'base', type: 'retouch.heal' })), 'operationNotAllowed')
+  assert.equal(failCode(e.handle({ cmd: 'setOperation', layerId: 'base', type: 'adjust.nope' })), 'unknownOperationType')
+  assert.equal(failCode(e.handle({ cmd: 'setOperation', layerId: 'nope', type: 'adjust.tone' })), 'unknownLayer')
+  assert.equal(failCode(e.handle({ cmd: 'undo' })), 'nothingToUndo')
+  assert.equal(okResult(e.handle({ cmd: 'setOperation', layerId: 'base', type: 'adjust.detail' })).changed, true)
+})
+
+test('来自更新版本的文档只读；不认识的内容原样保留、列在 unknown 里、只能删除', async () => {
   const b = new FakeBackend({ latency: 0 })
   await new Promise((resolve) => b.project.scan('p-weekend', (ev) => ev.kind === 'done' && resolve()))
-  const ro = await b.core.execute({ cmd: 'document.get', doc: { photoId: 'w4', variantId: 'v1' } })
-  assert.equal(ro.readOnly?.reason, 'newer-version')
-  assert.equal(ro.history.canUndo, false)
-  await assert.rejects(
-    b.core.execute({ cmd: 'op.set', doc: { photoId: 'w4', variantId: 'v1' }, layerId: 'base', type: 'adjust.tone', params: { exposure: 1 } }),
-    (err) => err.error.code === 'read-only',
+  const w4 = { photoId: 'w4', variantId: 'v1' }
+  const ro = okResult(await b.core.execute({ cmd: 'getDocument' }, w4))
+  assert.deepEqual(ro.access.mode, 'readOnly')
+  assert.equal(ro.access.reason, 'newerVersion')
+  assert.equal(okResult(await b.core.execute({ cmd: 'getHistory' }, w4)).history.canUndo, false)
+  assert.equal(failCode(await b.core.execute({ cmd: 'setOperation', layerId: 'base', type: 'adjust.tone', params: { exposure: 1 } }, w4)), 'readOnly')
+
+  const w5 = { photoId: 'w5', variantId: 'v1' }
+  const d = okResult(await b.core.execute({ cmd: 'getDocument' }, w5))
+  assert.deepEqual(
+    d.unknown.map((u) => `${u.what}:${u.opId}:${u.name}`),
+    ['operationVersion:op2:adjust.color', 'operationType:op3:adjust.filmEmulation'],
   )
-  const unk = await b.core.execute({ cmd: 'document.get', doc: { photoId: 'w5', variantId: 'v1' } })
-  assert.deepEqual(unk.unknownOps, ['adjust.film-emulation'])
-  // 可以关掉不认识的操作，不能改它的参数
-  const off = await b.core.execute({ cmd: 'op.set', doc: { photoId: 'w5', variantId: 'v1' }, layerId: 'base', type: 'adjust.film-emulation', enabled: false })
-  assert.equal(off.document.layers[0].ops[1].enabled, false)
-  assert.equal(off.document.layers[0].ops[1].params.stock, 'portra-400')
+  // 不认识的不能改（连开关也不行），可以删
+  assert.equal(failCode(await b.core.execute({ cmd: 'setOperation', layerId: 'base', type: 'adjust.filmEmulation', opId: 'op3', enabled: false }, w5)), 'operationNotAllowed')
+  assert.equal(failCode(await b.core.execute({ cmd: 'setOperation', layerId: 'base', type: 'adjust.color', opId: 'op2', params: { vibrance: 1 } }, w5)), 'operationNotAllowed')
+  okResult(await b.core.execute({ cmd: 'removeOperation', layerId: 'base', opId: 'op3' }, w5))
+  const after = okResult(await b.core.execute({ cmd: 'getDocument' }, w5))
+  assert.deepEqual(after.unknown.map((u) => u.opId), ['op2'])
+  assert.equal(after.document.layers[0].content.operations[1].params.grain, 4, '不认识的参数原样保留')
 })
 
-test('预览随曝光变化，看原图时不受影响', async () => {
+test('预览随曝光变化，看原图时不受影响；直方图走 measure', async () => {
   const b = new FakeBackend({ latency: 0 })
   await new Promise((resolve) => b.project.scan('p-weekend', (ev) => ev.kind === 'done' && resolve()))
-  const doc = { photoId: 'w1', variantId: 'v1' }
-  const view = (layers) => b.core.execute({ cmd: 'view.preview', doc, region: { x: 0, y: 0, w: 1, h: 1 }, width: 60, height: 40, layers })
+  const ref = { photoId: 'w1', variantId: 'v1' }
+  const view = (layers) => b.view.preview(ref, { region: { x: 0, y: 0, width: 1, height: 1 }, width: 60, height: 40, layers })
   const mean = (f) => f.pixels.reduce((s, v, i) => (i % 4 === 3 ? s : s + v), 0) / (f.width * f.height * 3)
   const a = mean(await view('all'))
-  await b.core.execute({ cmd: 'op.set', doc, layerId: 'base', type: 'adjust.tone', params: { exposure: 1 } })
+  okResult(await b.core.execute({ cmd: 'setOperation', layerId: 'base', type: 'adjust.tone', params: { exposure: 1 } }, ref))
   const brighter = mean(await view('all'))
   const original = mean(await view('none'))
   assert.ok(brighter > a + 20, `曝光 +1 后平均亮度应明显变高：${a} → ${brighter}`)
   assert.equal(original, a)
+  const m = okResult(await b.core.execute({ cmd: 'measure', metrics: [{ metric: 'histogram', bins: 64 }] }, ref))
+  const h = m.measurements.histogram
+  assert.equal(h.bins, 64)
+  assert.equal(h.luminance.length, 64)
+  assert.equal(h.red.reduce((s, n) => s + n, 0), 192 * 128)
+  const p = okResult(await b.core.execute({ cmd: 'renderPreview', region: { x: 0, y: 0, width: 1, height: 1 }, width: 30, height: 20 }, ref))
+  assert.equal(p.image.pixelFormat, 'rgba8Srgb')
+  assert.equal(Buffer.from(p.image.data, 'base64').length, 30 * 20 * 4)
 })
 
-test('每个调用点都能注入每种错误，注入一次只生效一次', async () => {
+test('每个调用点都能注入错误，注入一次只生效一次；内核调用的契约错误在回复里，文件层错误抛异常', async () => {
   const b = new FakeBackend({ latency: 0 })
   assert.ok(FAULT_TARGETS.length >= 10)
   b.injectFault('project.open', 'permission')
   await assert.rejects(b.project.openProject('p-weekend'), (err) => err.error.code === 'permission')
   const ok = await b.project.openProject('p-weekend')
   assert.equal(ok.project.id, 'p-weekend')
+  b.injectFault('core.document', 'invalidDocument')
+  assert.equal(failCode(await b.core.execute({ cmd: 'listOperations' }, null)), 'invalidDocument')
+  b.injectFault('core.document', 'offline')
+  await assert.rejects(b.core.execute({ cmd: 'listOperations' }, null), (err) => err.error.code === 'offline')
+  okResult(await b.core.execute({ cmd: 'listOperations' }, null))
 })
 
 test('扫描分批送达，一万张的项目第一批先到', async () => {

@@ -1,10 +1,10 @@
 // 照片网格的筛选、排序和虚拟滚动的计算。纯函数，node --test 直接测。
-import type { PhotoEntry } from '../contract/project.ts'
+import type { PhotoItem } from '../contract/project.ts'
 import type { GridPrefs } from './settings.ts'
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
 
-export function filterSort(photos: readonly PhotoEntry[], prefs: GridPrefs): PhotoEntry[] {
+export function filterSort(photos: readonly PhotoItem[], prefs: GridPrefs): PhotoItem[] {
   const out = photos.filter((p) => {
     if (p.kind !== 'photo') return prefs.showOther && prefs.minRating === 0 && (prefs.flag === 'all' || prefs.flag === 'not-reject')
     if (p.rating < prefs.minRating) return false
@@ -19,7 +19,7 @@ export function filterSort(photos: readonly PhotoEntry[], prefs: GridPrefs): Pho
         return true
     }
   })
-  const byName = (a: PhotoEntry, b: PhotoEntry) => collator.compare(a.fileName, b.fileName)
+  const byName = (a: PhotoItem, b: PhotoItem) => collator.compare(a.fileName, b.fileName)
   if (prefs.sort === 'name') return out.sort(byName)
   // 按拍摄时间：没有拍摄时间的排在最后，再按文件名
   return out.sort((a, b) => {

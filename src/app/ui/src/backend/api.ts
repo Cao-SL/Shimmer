@@ -1,15 +1,56 @@
 // 界面访问内核、项目和本机设置的唯一接口。界面代码只认这里的类型，不知道背后是假数据还是真实的外壳命令。
 //
-// - core：与 N05 通用操作接口同形，一个入口 execute(命令) → 结果；失败时抛 BackendError（结构化错误）。
-// - project：N07 提供的项目命令和事件（打开文件夹、扫描、星级旗标、修法、缩略图）。
+// - core：N05 的通用操作接口。一条命令进、一个回复 {apiVersion, ok, result | error} 出，形状全部来自契约
+//   （contract/shimmer-contract.ts，生成的，不手改）。外壳入口是 Tauri 命令 edit_command。
+// - view：实时预览（N06 的平台层预览显示，不走通用操作接口，见 CORE-契约与通用接口 3.3）。
+// - project：N07 提供的项目命令和事件（打开文件夹、扫描、星级旗标、修法、缩略图）【临时形状】。
 // - app：本机设置的读写、项目存放位置、缓存、渲染器状态。设置的格式由界面定（src/model/settings.ts）。
 //
-// 第一段由 fake/ 实现；第二段加 tauri/ 实现（invoke 外壳的命令），见 docs/02-设计/UI-主界面.md 第 6 节。
-import type { Command, PreviewFrame, ResultOf } from '../contract/edit.ts'
-import type { CacheInfo, EngineInfo, OpenedProject, PhotoEntry, PhotoFlag, PhotoStatusEvent, ProjectSummary, ScanEvent } from '../contract/project.ts'
+// 第一段由 fake/ 实现；tauri/ 是外壳命令的适配层，2b 接通，见 docs/02-设计/UI-主界面.md 第 6 节。
+import type { CacheInfo, EngineInfo, OpenedProject, PhotoItem, PhotoFlag, PhotoStatusEvent, ProjectSummary, ScanEvent } from '../contract/project.ts'
+import type { Command, Rect, Reply } from '../contract/shimmer-contract.ts'
+
+/** 一份编辑文档：哪张照片的哪种修法 */
+export interface DocRef {
+  readonly photoId: string
+  readonly variantId: string
+}
+
+/**
+ * 合并键：连续几条带相同合并键的修改合成一步撤销（一次拖动用一个键；连续按键 0.7 秒内复用同一个键）。
+ * 协调方定的方案是 N05 给所有修改命令加可选字段 coalesce；生成的类型里有了之后，这里的交叉类型就是多余的，可以去掉。
+ */
+export type CoreCommand = Command & { readonly coalesce?: string }
 
 export interface CoreApi {
-  execute<C extends Command>(command: C): Promise<ResultOf<C>>
+  /**
+   * 对一份编辑文档发一条命令。命令本身失败时不抛异常，回复里 ok 为 false；
+   * 只有送不到（外壳出错、通道断了）时才抛 BackendError。listOperations 不需要文档，doc 给 null。
+   */
+  execute(command: CoreCommand, doc: DocRef | null): Promise<Reply>
+}
+
+/** 处理到哪里为止："none" 只做冲洗（看原图），"all" 全部图层，或者处理到这个编号的图层为止（含） */
+export type LayerLimit = 'none' | 'all' | { readonly layerId: string }
+
+export interface PreviewRequest {
+  /** 原图坐标（0～1）的一块区域 */
+  readonly region: Rect
+  readonly width: number
+  readonly height: number
+  readonly layers: LayerLimit
+}
+
+/** 一帧像素：RGBA8、sRGB、按行从上到下 */
+export interface PreviewFrame {
+  readonly width: number
+  readonly height: number
+  readonly pixels: Uint8ClampedArray<ArrayBuffer>
+  readonly renderMs: number
+}
+
+export interface ViewApi {
+  preview(doc: DocRef, request: PreviewRequest): Promise<PreviewFrame>
 }
 
 export interface ScanHandle {
@@ -31,10 +72,10 @@ export interface ProjectApi {
   describe(projectIds: readonly string[]): Promise<readonly (ProjectSummary | null)[]>
   /** 分批列出照片；先给第一批 */
   scan(projectId: string, onEvent: (e: ScanEvent) => void): ScanHandle
-  setRating(projectId: string, photoId: string, rating: number): Promise<PhotoEntry>
-  setFlag(projectId: string, photoId: string, flag: PhotoFlag): Promise<PhotoEntry>
+  setRating(projectId: string, photoId: string, rating: number): Promise<PhotoItem>
+  setFlag(projectId: string, photoId: string, flag: PhotoFlag): Promise<PhotoItem>
   /** 新建一种修法（从原图开始） */
-  createVariant(projectId: string, photoId: string): Promise<PhotoEntry>
+  createVariant(projectId: string, photoId: string): Promise<PhotoItem>
   /** 缩略图：长边 edge 像素，反映这种修法当前的样子 */
   thumbnail(projectId: string, photoId: string, variantId: string | null, edge: number): Promise<PreviewFrame>
   onPhotoStatus(listener: (e: PhotoStatusEvent) => void): () => void
@@ -55,6 +96,7 @@ export interface AppApi {
 export interface Backend {
   readonly kind: 'fake' | 'tauri'
   readonly core: CoreApi
+  readonly view: ViewApi
   readonly project: ProjectApi
   readonly app: AppApi
 }

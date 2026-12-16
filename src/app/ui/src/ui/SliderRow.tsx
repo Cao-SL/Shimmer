@@ -5,7 +5,7 @@
 // - 值超出建议范围时滑块停在端点，数值旁边给出提示；
 // - 填充从默认值画到当前值。
 import { type CSSProperties, useEffect, useId, useRef, useState } from 'react'
-import type { NumberParamSpec } from '../contract/edit.ts'
+import type { SliderSpec } from '../model/params.ts'
 import { newGesture } from '../model/editor.ts'
 import { clampParam, formatParam, outsideSoft, parseParam } from '../model/params.ts'
 import { cx } from './controls.tsx'
@@ -14,7 +14,7 @@ import { Icon } from './icons.tsx'
 
 export interface SliderRowProps {
   label: string
-  spec: NumberParamSpec
+  spec: SliderSpec
   value: number
   disabled?: boolean
   /** gesture 为 null 表示单独的一次修改（输入框、双击复位） */

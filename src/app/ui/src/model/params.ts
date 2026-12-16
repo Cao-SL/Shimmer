@@ -1,14 +1,35 @@
-// 由登记表生成调整面板要用到的计算：哪些操作出现在面板上、参数怎么显示、输入框里的文字怎么解析。
-import type { EditDocument, NumberParamSpec, OpSpec, Operation, ParamSpec } from '../contract/edit.ts'
+// 由登记表生成调整面板要用到的计算：哪些操作出现在面板上、参数怎么显示、输入框里的文字怎么解析；
+// 以及从编辑文档里取图层、操作的小工具。类型全部来自契约（shimmer-contract.ts）。
+import type { Locale } from '../locale.ts'
+import type { EditDocument, Layer, Operation, OperationSpec, ParamKind, ParamSpec, Text } from '../contract/shimmer-contract.ts'
 
-export const isNumberParam = (p: ParamSpec): p is NumberParamSpec => p.type === 'number'
+export type NumberKind = Extract<ParamKind, { type: 'number' }>
+
+/** 滑块要用的几个数：硬范围（输入框能输的）、建议范围（滑轨两端）、默认值、步长 */
+export interface SliderSpec {
+  readonly hard: readonly [number, number]
+  readonly soft: readonly [number, number]
+  readonly default: number
+  readonly step: number
+}
+
+export const isNumberParam = (p: ParamSpec): p is ParamSpec & { value: NumberKind } => p.value.type === 'number'
+
+export function sliderSpec(p: ParamSpec): SliderSpec | null {
+  const v = p.value
+  if (v.type !== 'number') return null
+  return { hard: [v.min, v.max], soft: [v.softMin, v.softMax], default: v.default, step: v.step }
+}
+
+/** 登记表里的中英文 */
+export const localized = (text: Text, locale: Locale) => (locale === 'zh-CN' ? text.zh : text.en)
 
 /**
  * 调整面板显示的操作：内核有算法、能放进调整图层、参数全是数值（滑块能表示）。
  * 曲线、色轮这类需要专用控件的（N11）先不出现；按登记表的顺序排列。
  */
-export function panelSpecs(registry: readonly OpSpec[]): OpSpec[] {
-  return registry
+export function panelSpecs(operations: readonly OperationSpec[]): OperationSpec[] {
+  return operations
     .filter((s) => s.implemented && s.layerKinds.includes('adjustment') && s.params.length > 0 && s.params.every(isNumberParam))
     .sort((a, b) => a.order - b.order)
 }
@@ -24,7 +45,7 @@ export function decimals(step: number): number {
 const MINUS = '−'
 
 /** 两头对称的参数（例如 −100～100）显示正负号；负号用真正的减号 */
-export function formatParam(value: number, spec: NumberParamSpec): string {
+export function formatParam(value: number, spec: SliderSpec): string {
   const text = Math.abs(value).toFixed(decimals(spec.step))
   const signed = spec.soft[0] < 0 && spec.soft[1] > 0
   if (Number(text) === 0) return text
@@ -33,7 +54,7 @@ export function formatParam(value: number, spec: NumberParamSpec): string {
 }
 
 /** 解析输入框里的文字：允许 + 号、减号的几种写法、逗号小数点；不是数字时返回 null */
-export function parseParam(text: string, spec: NumberParamSpec): number | null {
+export function parseParam(text: string, spec: SliderSpec): number | null {
   const s = text.trim().replace(/[−–－]/g, '-').replace(/＋/g, '+').replace(',', '.')
   if (!/^[+-]?(\d+\.?\d*|\.\d+)$/.test(s)) return null
   const n = Number(s)
@@ -43,32 +64,56 @@ export function parseParam(text: string, spec: NumberParamSpec): number | null {
 }
 
 /** 把值限制在硬范围内并按步长取整 */
-export function clampParam(value: number, spec: NumberParamSpec): number {
+export function clampParam(value: number, spec: SliderSpec): number {
   const f = 10 ** decimals(spec.step)
   const v = Math.round(value * f) / f
   return Math.min(spec.hard[1], Math.max(spec.hard[0], v))
 }
 
-export const outsideSoft = (value: number, spec: NumberParamSpec) => value < spec.soft[0] || value > spec.soft[1]
+export const outsideSoft = (value: number, spec: SliderSpec) => value < spec.soft[0] || value > spec.soft[1]
 
-/** 一个操作里不等于默认值的参数（编辑记录里的摘要） */
-export function changedParams(op: Operation, spec: OpSpec | undefined): { spec: NumberParamSpec; value: number }[] {
+// ---------- 文档 ----------
+
+export const BASE_LAYER_ID = 'base'
+
+/**
+ * 图层种类。运行时可能是这个版本不认识的种类（来自更新的版本），所以返回 string，
+ * 是否认识以 getDocument 结果里的 unknown 列表为准（CORE-契约与通用接口 3.5）。
+ */
+export const layerKind = (l: Layer): string => (l.content as { kind: string }).kind
+
+/** 调整图层、修复图层里的操作；其他种类（像素图层、不认识的种类）没有 */
+export function layerOps(l: Layer): readonly Operation[] {
+  const c = l.content as { kind: string; operations?: Operation[] }
+  return c.kind === 'adjustment' || c.kind === 'retouch' ? (c.operations ?? []) : []
+}
+
+/** 参数的当前值；没给的取默认值 */
+export function opParam(op: Operation | undefined, p: ParamSpec & { value: NumberKind }): number {
+  const v = op?.params?.[p.name]
+  return typeof v === 'number' ? v : p.value.default
+}
+
+/** 一个操作里不等于默认值的数值参数（编辑记录里的摘要） */
+export function changedParams(op: Operation, spec: OperationSpec | undefined): { param: ParamSpec; slider: SliderSpec; value: number }[] {
   if (!spec) return []
-  const out: { spec: NumberParamSpec; value: number }[] = []
+  const out: { param: ParamSpec; slider: SliderSpec; value: number }[] = []
   for (const p of spec.params) {
-    const v = op.params[p.name]
-    if (isNumberParam(p) && typeof v === 'number' && v !== p.default) out.push({ spec: p, value: v })
+    const s = sliderSpec(p)
+    const v = op.params?.[p.name]
+    if (s && typeof v === 'number' && v !== s.default) out.push({ param: p, slider: s, value: v })
   }
+  return out
+}
+
+/** 参数全部回到默认值（复位用；契约里没有专门的复位命令，发一条把每个参数设成默认值的 setOperation） */
+export function defaultParams(spec: OperationSpec): Record<string, number> {
+  const out: Record<string, number> = {}
+  for (const p of spec.params) if (p.value.type === 'number') out[p.name] = p.value.default
   return out
 }
 
 /** 文档有没有改动：基础调整图层里有操作，或者有别的图层 */
 export function isEdited(doc: EditDocument): boolean {
-  return doc.layers.some((l) => l.kind !== 'adjustment' || !l.base || l.ops.length > 0)
-}
-
-/** 某个操作在某一层里的参数值；没有这个操作时取默认值 */
-export function paramValue(ops: readonly Operation[], spec: OpSpec, param: NumberParamSpec): number {
-  const v = ops.find((o) => o.type === spec.type)?.params[param.name]
-  return typeof v === 'number' ? v : param.default
+  return doc.layers.some((l) => l.id !== BASE_LAYER_ID || layerOps(l).length > 0)
 }

@@ -3,7 +3,7 @@
 // 自己做虚拟滚动：只画看得见的几行，一万张也只有几十个单元格（V8）。
 // 键盘：方向键、Home/End、PageUp/PageDown 移动，回车打开，0～5 打星，P/X/U 旗标（讨论稿 UI-01 5.7）。
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react'
-import type { PhotoEntry, PhotoFlag } from '../contract/project.ts'
+import type { PhotoItem, PhotoFlag } from '../contract/project.ts'
 import { filterSort, gridLayout, moveIndex, visibleRows } from '../model/grid.ts'
 import { type FlagFilter, type SortKey, THUMB_SIZES } from '../model/settings.ts'
 import { Banner, Button, EmptyState, FlagView, IconButton, Select, Spinner, Stars, cx } from '../ui/controls.tsx'
@@ -34,7 +34,7 @@ export function GridScreen({ projectId }: { projectId: string }) {
 
   const name = project.summary.kind === 'loose' ? t('project.loose') : project.summary.name
   const filtered = prefs.minRating > 0 || prefs.flag !== 'all' || !prefs.showOther
-  const openEditor = (p: PhotoEntry) => {
+  const openEditor = (p: PhotoItem) => {
     if (p.kind !== 'photo') return
     app.navigate({ name: 'editor', projectId, photoId: p.id })
   }
@@ -158,10 +158,10 @@ function PhotoGrid({
   onOpen,
 }: {
   projectId: string
-  photos: readonly PhotoEntry[]
+  photos: readonly PhotoItem[]
   selected: string | null
   readOnly: boolean
-  onOpen: (p: PhotoEntry) => void
+  onOpen: (p: PhotoItem) => void
 }) {
   const { app, t } = useServices()
   const thumbSize = useApp((s) => s.settings.grid.thumbSize)
@@ -197,7 +197,7 @@ function PhotoGrid({
   }, [selected])
 
   const current = index >= 0 ? photos[index] : undefined
-  const mark = (p: PhotoEntry | undefined, f: (p: PhotoEntry) => void) => {
+  const mark = (p: PhotoItem | undefined, f: (p: PhotoItem) => void) => {
     if (p && p.kind === 'photo') f(p)
   }
 
@@ -279,7 +279,7 @@ function Cell({
   onOpen,
 }: {
   projectId: string
-  photo: PhotoEntry
+  photo: PhotoItem
   edge: number
   selected: boolean
   readOnly: boolean

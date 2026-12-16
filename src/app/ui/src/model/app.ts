@@ -1,6 +1,6 @@
 // 界面的应用模型：页面、本机设置、最近项目、当前项目和照片列表、提示条。
 // 只通过 Backend 接口取数据和改数据（V7）；不引用 React 和文字资源，方便 node --test 测"出错后界面还能用"（V10）。
-import type { PhotoEntry, PhotoFlag, ProjectSummary, EngineInfo } from '../contract/project.ts'
+import type { PhotoItem, PhotoFlag, ProjectSummary, EngineInfo } from '../contract/project.ts'
 import { type ShimmerError, toShimmerError } from '../contract/errors.ts'
 import type { Backend, ScanHandle } from '../backend/api.ts'
 import type { MessageKey } from '../i18n.ts'
@@ -47,7 +47,7 @@ export interface RecentItem {
 export interface ProjectView {
   readonly summary: ProjectSummary
   readonly readOnly: null | 'locked' | 'newer-version'
-  readonly photos: readonly PhotoEntry[]
+  readonly photos: readonly PhotoItem[]
   readonly scan: 'scanning' | 'done' | 'failed'
   readonly scanError: ShimmerError | null
   /** 网格里当前选中的照片 */
@@ -326,12 +326,12 @@ export class AppModel {
     if (p && p.selected !== photoId) this.store.set({ project: { ...p, selected: photoId } })
   }
 
-  photo(photoId: string): PhotoEntry | undefined {
+  photo(photoId: string): PhotoItem | undefined {
     return this.state.project?.photos.find((x) => x.id === photoId)
   }
 
   /** 编辑页改了文档后更新"已修改"标记，或换成后端返回的新条目 */
-  patchPhoto(photoId: string, patch: Partial<PhotoEntry>) {
+  patchPhoto(photoId: string, patch: Partial<PhotoItem>) {
     const p = this.state.project
     if (!p) return
     const i = p.photos.findIndex((x) => x.id === photoId)
@@ -353,7 +353,7 @@ export class AppModel {
     await this.mark(photoId, { flag }, (pid) => this.backend.project.setFlag(pid, photoId, flag))
   }
 
-  private async mark(photoId: string, patch: Partial<PhotoEntry>, call: (projectId: string) => Promise<PhotoEntry>) {
+  private async mark(photoId: string, patch: Partial<PhotoItem>, call: (projectId: string) => Promise<PhotoItem>) {
     const p = this.state.project
     const before = this.photo(photoId)
     if (!p || !before || before.kind !== 'photo') return
@@ -372,7 +372,7 @@ export class AppModel {
     }
   }
 
-  async createVariant(photoId: string): Promise<PhotoEntry | null> {
+  async createVariant(photoId: string): Promise<PhotoItem | null> {
     const p = this.state.project
     if (!p) return null
     if (p.readOnly) {

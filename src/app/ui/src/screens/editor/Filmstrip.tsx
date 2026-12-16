@@ -1,6 +1,6 @@
 // 胶片条：同一项目里（按网格的筛选和排序）的照片，横向只画看得见的部分。
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { PhotoEntry } from '../../contract/project.ts'
+import type { PhotoItem } from '../../contract/project.ts'
 import { cx } from '../../ui/controls.tsx'
 import { useServices } from '../../ui/context.tsx'
 import { tokenPx, useElementSize } from '../../ui/hooks.ts'
@@ -8,7 +8,7 @@ import { Thumb } from '../../ui/Thumb.tsx'
 
 const OVERSCAN = 4
 
-export function Filmstrip({ projectId, photos, current, onPick }: { projectId: string; photos: readonly PhotoEntry[]; current: string; onPick: (id: string) => void }) {
+export function Filmstrip({ projectId, photos, current, onPick }: { projectId: string; photos: readonly PhotoItem[]; current: string; onPick: (id: string) => void }) {
   const { t } = useServices()
   const scroller = useRef<HTMLDivElement>(null)
   const size = useElementSize(scroller)

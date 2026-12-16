@@ -1,7 +1,7 @@
 // 缩略图：向 ThumbLoader 要像素，画进 canvas（Tauri 的内容安全策略不允许 data:/blob: 图片地址）。
 // 视频、不支持的文件、打不开的照片显示图标；加载中显示底色。
 import { useEffect, useRef, useState } from 'react'
-import type { PhotoEntry } from '../contract/project.ts'
+import type { PhotoItem } from '../contract/project.ts'
 import { cx } from './controls.tsx'
 import { useApp, useServices } from './context.tsx'
 import { Icon } from './icons.tsx'
@@ -20,7 +20,7 @@ export function Thumb({
   variantId = null,
 }: {
   projectId: string
-  photo: Pick<PhotoEntry, 'id' | 'kind' | 'status'> & { variants?: PhotoEntry['variants'] }
+  photo: Pick<PhotoItem, 'id' | 'kind' | 'status'> & { variants?: PhotoItem['variants'] }
   edge: number
   className?: string
   variantId?: string | null

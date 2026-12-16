@@ -1,12 +1,11 @@
 // 一套固定的假项目和假照片，覆盖界面要处理的各种情况：正常、视频、不支持的格式、离线、打不开、
 // 内容被替换、文件名很长、带第二个图层、由更新版本保存（只读）、含不认识的操作、一万张的大项目、
 // 空文件夹、离线的共享目录、被另一个窗口占用的项目。全部是编出来的，不对应任何真实文件。
-import type { EditDocument } from '../../contract/edit.ts'
-import type { PhotoEntry, PhotoKind, PhotoStatus, ProjectSummary } from '../../contract/project.ts'
-import { emptyDocument } from './engine.ts'
+import type { EditDocument } from '../../contract/shimmer-contract.ts'
+import type { PhotoItem, PhotoKind, PhotoStatus, ProjectSummary } from '../../contract/project.ts'
 import { rng } from './scene.ts'
 
-export interface FakePhoto extends PhotoEntry {
+export interface FakePhoto extends PhotoItem {
   readonly seed: number
 }
 
@@ -160,60 +159,55 @@ export const LOOSE_PROJECT_ID = 'p-loose'
 export const looseSummary = (count: number): ProjectSummary =>
   summary(LOOSE_PROJECT_ID, '', { kind: 'loose', locationLabel: '', photoCount: count, lastOpened: new Date().toISOString(), coverPhotoId: count ? 'l1' : null })
 
-/** 几张照片预先带编辑，覆盖图层、只读、不认识的操作这几种显示 */
+/**
+ * 几张照片预先带编辑，覆盖图层、只读、不认识的内容这几种显示。
+ * w2：基础调整加两个带蒙版的图层（一个关着、用柔光混合）；w4：格式 2.1，来自更新的版本，只读；
+ * w5：含一个这个版本不认识的操作类型和一个更高版本的操作，原样保留、渲染时跳过、让用户看到。
+ */
 export function presetDocument(photoId: string): EditDocument | null {
-  const base = emptyDocument()
-  const baseLayer = base.layers[0]!
-  if (baseLayer.kind !== 'adjustment') return null
-  const user = { kind: 'user' as const }
+  const user = { by: 'user' as const }
   if (photoId === 'w2') {
     return {
-      ...base,
+      format: 'shimmer.edit',
+      formatVersion: '1.0',
+      nextId: 7,
       layers: [
         {
-          ...baseLayer,
-          ops: [
-            { type: 'adjust.white-balance', version: 1, enabled: true, params: { temperature: 18, tint: 0 }, source: user, userModified: true },
-            {
-              type: 'adjust.tone',
-              version: 1,
-              enabled: true,
-              params: { exposure: 0.35, contrast: 12, highlights: -30, shadows: 25, whites: 0, blacks: 0 },
-              source: user,
-              userModified: true,
-            },
-          ],
+          id: 'base',
+          content: {
+            kind: 'adjustment',
+            operations: [
+              { id: 'op1', type: 'adjust.whiteBalance', opVersion: 1, params: { temperature: 18, tint: 0 }, source: user },
+              {
+                id: 'op2',
+                type: 'adjust.tone',
+                opVersion: 1,
+                params: { exposure: 0.35, contrast: 12, highlights: -30, shadows: 25, whites: 0, blacks: 0 },
+                source: user,
+              },
+            ],
+          },
         },
         {
-          kind: 'adjustment',
-          id: 'sky',
+          id: 'L3',
           name: '压暗天空',
-          enabled: true,
           opacity: 0.8,
-          blend: 'normal',
           source: user,
-          mask: { parts: [{ kind: 'linear', mode: 'add', feather: 0.5, invert: false, data: { y0: 0.05, y1: 0.55 } }] },
-          ops: [
-            {
-              type: 'adjust.tone',
-              version: 1,
-              enabled: true,
-              params: { exposure: -0.6, contrast: 0, highlights: -20, shadows: 0, whites: 0, blacks: 0 },
-              source: user,
-              userModified: true,
-            },
-          ],
+          mask: { parts: [{ shape: { kind: 'linearGradient', start: [0.5, 0.05], end: [0.5, 0.55] }, mode: 'add', feather: 0.05 }] },
+          content: {
+            kind: 'adjustment',
+            operations: [
+              { id: 'op4', type: 'adjust.tone', opVersion: 1, params: { exposure: -0.6, contrast: 0, highlights: -20, shadows: 0, whites: 0, blacks: 0 }, source: user },
+            ],
+          },
         },
         {
-          kind: 'adjustment',
-          id: 'sun',
-          name: '',
+          id: 'L5',
           enabled: false,
-          opacity: 1,
-          blend: 'soft-light',
+          blendMode: 'softLight',
           source: user,
-          mask: { parts: [{ kind: 'radial', mode: 'add', feather: 0.6, invert: false, data: { cx: 0.6, cy: 0.4, rx: 0.2, ry: 0.25 } }] },
-          ops: [{ type: 'adjust.color', version: 1, enabled: true, params: { vibrance: 30, saturation: 0 }, source: user, userModified: true }],
+          mask: { parts: [{ shape: { kind: 'radialGradient', center: [0.6, 0.4], radiusX: 0.2, radiusY: 0.25 }, mode: 'add', feather: 0.1 }] },
+          content: { kind: 'adjustment', operations: [{ id: 'op6', type: 'adjust.color', opVersion: 1, params: { vibrance: 30, saturation: 0 }, source: user }] },
         },
       ],
     }
@@ -221,24 +215,31 @@ export function presetDocument(photoId: string): EditDocument | null {
   if (photoId === 'w4') {
     // 由更新版本的浮光保存：只读打开
     return {
-      ...base,
+      format: 'shimmer.edit',
       formatVersion: '2.1',
+      nextId: 2,
       layers: [
-        { ...baseLayer, ops: [{ type: 'adjust.color', version: 3, enabled: true, params: { vibrance: 20, saturation: -10 }, source: user, userModified: true }] },
+        { id: 'base', content: { kind: 'adjustment', operations: [{ id: 'op1', type: 'adjust.color', opVersion: 3, params: { vibrance: 20, saturation: -10 }, source: user }] } },
       ],
     }
   }
   if (photoId === 'w5') {
-    // 含一个这个版本不认识的操作：原样保留、渲染时跳过、让用户看到
+    // 含这个版本不认识的内容：一种没见过的操作类型、一个版本比登记表新的操作
     return {
-      ...base,
+      format: 'shimmer.edit',
+      formatVersion: '1.0',
+      nextId: 4,
       layers: [
         {
-          ...baseLayer,
-          ops: [
-            { type: 'adjust.tone', version: 1, enabled: true, params: { exposure: 0.2, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0 }, source: user, userModified: true },
-            { type: 'adjust.film-emulation', version: 2, enabled: true, params: { stock: 'portra-400', strength: 60 }, source: { kind: 'preset', ref: '胶片' }, userModified: false },
-          ],
+          id: 'base',
+          content: {
+            kind: 'adjustment',
+            operations: [
+              { id: 'op1', type: 'adjust.tone', opVersion: 1, params: { exposure: 0.2, contrast: 0, highlights: 0, shadows: 0, whites: 0, blacks: 0 }, source: user },
+              { id: 'op2', type: 'adjust.color', opVersion: 2, params: { vibrance: 15, saturation: 0, grain: 4 }, source: user },
+              { id: 'op3', type: 'adjust.filmEmulation', opVersion: 2, params: { stock: 'portra-400', strength: 60 }, source: { by: 'preset', ref: '胶片' } },
+            ],
+          },
         },
       ],
     }
