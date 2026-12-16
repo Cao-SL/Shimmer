@@ -1,7 +1,6 @@
 //! V6 补充：修改命令的合并键 `coalesce`（拖动滑块时历史里只算一步），以及修改回复里带齐的状态。
 
-use crate::common::{engine, example, fails, ok, run};
-use shimmer_contract::version::ReadOnlyReason;
+use crate::common::{engine, fails, ok, run};
 use shimmer_contract::{Access, Engine, ErrorCode, Outcome};
 
 fn exposure(e: &Engine) -> Option<f64> {
@@ -161,29 +160,4 @@ fn 修改撤销重做的回复带齐状态() {
         Outcome::Edited(u) => assert!(!u.can_undo && u.can_redo && u.access == Access::Editable),
         other => panic!("{other:?}"),
     }
-}
-
-#[test]
-fn 项目被占用时只读_解除后可以修改() {
-    let mut e = engine();
-    e.set_read_only(ReadOnlyReason::ProjectLocked, "项目在另一个窗口中打开");
-    let err = fails(&mut e, r#"{"cmd":"setLayer","layerId":"base","name":"x"}"#, ErrorCode::ReadOnly);
-    assert_eq!(err.args["reason"], "projectLocked");
-    fails(&mut e, r#"{"cmd":"undo"}"#, ErrorCode::ReadOnly);
-    match ok(&mut e, r#"{"cmd":"getDocument"}"#) {
-        Outcome::Document { access, .. } => {
-            assert!(matches!(access, Access::ReadOnly { reason: ReadOnlyReason::ProjectLocked, .. }))
-        }
-        other => panic!("{other:?}"),
-    }
-    assert!(e.release_project_lock());
-    set(&mut e, 1.0, None);
-
-    // 版本更新导致的只读不能被解除。
-    let newer = example("edit-document/newer-version.json");
-    let mut e = Engine::open_json(std::sync::Arc::new(shimmer_contract::Registry::builtin()), &newer).unwrap();
-    assert!(e.access().is_read_only());
-    assert!(!e.release_project_lock());
-    e.set_read_only(ReadOnlyReason::ProjectLocked, "x");
-    assert!(matches!(e.access(), Access::ReadOnly { reason: ReadOnlyReason::NewerVersion, .. }), "保持原来的原因");
 }

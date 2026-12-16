@@ -93,7 +93,6 @@ pub(crate) fn read_only_error(reason: ReadOnlyReason) -> CommandError {
     let message = match reason {
         ReadOnlyReason::NewerVersion => "文档来自更新版本的浮光，只能查看，不能修改和保存",
         ReadOnlyReason::InvalidDocument => "文档内容不符合契约，只能查看，不能修改和保存",
-        ReadOnlyReason::ProjectLocked => "项目正在另一个窗口中打开，这里只能查看，不能修改和保存",
     };
     CommandError::new(ErrorCode::ReadOnly, message)
         .with_arg("reason", serde_json::to_value(reason).unwrap_or(Value::Null))

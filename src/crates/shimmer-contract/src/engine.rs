@@ -6,7 +6,7 @@
 //! 没变的图层只存一个共享指针。拖一个滑块产生的一步只多存一个图层，所以一万步之内内存可控
 //! （见测试 `history_memory`）。历史超过 [`HISTORY_LIMIT`] 步时丢掉最早的。
 
-use crate::command::{Command, EditResult, HistoryEntry, HistoryView, Metric, NewLayer, Outcome, Reply, Viewer};
+use crate::command::{Command, EditResult, HistoryEntry, HistoryView, Metric, NewLayer, Outcome, Reply, Stage, Viewer};
 use crate::document::EDIT_VERSION;
 use crate::document::{
     BASE_LAYER_ID, EditDocument, Layer, LayerContent, LayerKind, Operation, OperationList, ParamValue, Rect, SourceKind,
@@ -163,8 +163,8 @@ impl Engine {
             Command::GetHistory => Ok(Outcome::History { history: self.history.view() }),
             Command::Undo => self.step_history(true),
             Command::Redo => self.step_history(false),
-            Command::RenderPreview { region, width, height, up_to_layer } => {
-                self.check_look(Some(region), up_to_layer.as_deref())?;
+            Command::RenderPreview { region, width, height, stage } => {
+                self.check_look(Some(region), stage)?;
                 for (v, f) in [(*width, "width"), (*height, "height")] {
                     if v == 0 || v > MAX_PREVIEW_EDGE {
                         return Err(CommandError::new(
@@ -175,11 +175,11 @@ impl Engine {
                     }
                 }
                 let viewer = self.viewer.as_mut().ok_or_else(not_implemented)?;
-                let image = viewer.render_preview(&self.doc, region, (*width, *height), up_to_layer.as_deref())?;
+                let image = viewer.render_preview(&self.doc, region, (*width, *height), stage)?;
                 Ok(Outcome::Preview { image })
             }
-            Command::Measure { region, metrics, up_to_layer } => {
-                self.check_look(region.as_ref(), up_to_layer.as_deref())?;
+            Command::Measure { region, metrics, stage } => {
+                self.check_look(region.as_ref(), stage)?;
                 if metrics.is_empty() {
                     return Err(CommandError::new(ErrorCode::InvalidCommand, "至少要量一项").with_field("metrics"));
                 }
@@ -196,21 +196,21 @@ impl Engine {
                 }
                 let region = region.unwrap_or(self.doc.canvas);
                 let viewer = self.viewer.as_mut().ok_or_else(not_implemented)?;
-                let measurements = viewer.measure(&self.doc, &region, metrics, up_to_layer.as_deref())?;
+                let measurements = viewer.measure(&self.doc, &region, metrics, stage)?;
                 Ok(Outcome::Measurements { measurements })
             }
             edit => self.edit(edit).map(Outcome::Edited),
         }
     }
 
-    fn check_look(&self, region: Option<&Rect>, up_to_layer: Option<&str>) -> Result<(), CommandError> {
+    fn check_look(&self, region: Option<&Rect>, stage: &Stage) -> Result<(), CommandError> {
         if let Some(r) = region {
             check_rect(r, "region")?;
         }
-        if let Some(id) = up_to_layer
-            && self.doc.layer(id).is_none()
+        if let Stage::UpToLayer { layer_id } = stage
+            && self.doc.layer(layer_id).is_none()
         {
-            return Err(unknown_layer(id).with_field("upToLayer"));
+            return Err(unknown_layer(layer_id).with_field("stage.layerId"));
         }
         Ok(())
     }
@@ -283,27 +283,6 @@ impl Engine {
         self.report = check_document(&self.registry, &self.doc);
         self.revision += 1;
         Ok(Outcome::Edited(EditResult { changed: true, ..self.state() }))
-    }
-
-    /// 设为只读。打开项目的一方（N07）发现项目被别的窗口占用时用 [`ReadOnlyReason::ProjectLocked`]；
-    /// 之后修改、撤销、重做都返回 `readOnly`，`getDocument` 的 `access` 说明原因。
-    /// 已经因为别的原因只读时保持原来的原因。
-    pub fn set_read_only(&mut self, reason: ReadOnlyReason, message: impl Into<String>) {
-        if !self.access.is_read_only() {
-            self.access = Access::ReadOnly { reason, message: message.into() };
-        }
-    }
-
-    /// 解除 [`ReadOnlyReason::ProjectLocked`]（占用的窗口关了）。别的原因的只读不能解除，返回 false。
-    pub fn release_project_lock(&mut self) -> bool {
-        match &self.access {
-            Access::ReadOnly { reason: ReadOnlyReason::ProjectLocked, .. } => {
-                self.access = Access::Editable;
-                true
-            }
-            Access::ReadOnly { .. } => false,
-            Access::Editable => true,
-        }
     }
 
     /// 历史占用的统计（诊断和测试用）。

@@ -718,12 +718,9 @@
               "$ref": "#/$defs/Rect",
               "description": "画面上的一块区域（原图坐标）。"
             },
-            "upToLayer": {
-              "description": "处理到哪个图层为止（含这一层，不做输出几何）；省略表示全部处理。",
-              "type": [
-                "string",
-                "null"
-              ]
+            "stage": {
+              "$ref": "#/$defs/Stage",
+              "description": "看哪一步的画面；省略表示修图结果（全部图层和输出几何）。"
             },
             "width": {
               "description": "目标像素宽高，1～16384。",
@@ -766,11 +763,9 @@
               ],
               "description": "区域（原图坐标）；省略表示整个画布。"
             },
-            "upToLayer": {
-              "type": [
-                "string",
-                "null"
-              ]
+            "stage": {
+              "$ref": "#/$defs/Stage",
+              "description": "看哪一步的画面；省略表示修图结果（全部图层和输出几何）。"
             }
           },
           "required": [
@@ -1206,6 +1201,11 @@
         {
           "const": "viewerFailed",
           "description": "内核在处理\"看\"类命令时出错。",
+          "type": "string"
+        },
+        {
+          "const": "unknownDocument",
+          "description": "找不到指定的文档（外壳按照片和版本编号找文档时）。",
           "type": "string"
         }
       ]
@@ -2594,11 +2594,6 @@
           "const": "invalidDocument",
           "description": "文件内容违反了契约里的规则（例如缺少基础调整图层），不能安全地修改。",
           "type": "string"
-        },
-        {
-          "const": "projectLocked",
-          "description": "项目正被另一个窗口或程序打开。由打开项目的一方（N07）判断后调用\n[`crate::Engine::set_read_only`] 设置，本包不检查文件锁。",
-          "type": "string"
         }
       ]
     },
@@ -2811,6 +2806,57 @@
         "ai"
       ],
       "type": "string"
+    },
+    "Stage": {
+      "description": "\"看\"类命令看哪一步的画面（契约《通用操作接口》\"看\"一节）。",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "修图结果：冲洗设置按文档，全部图层（关闭的跳过），输出几何生效。",
+          "properties": {
+            "kind": {
+              "const": "full",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "原图：冲洗设置取默认值，一个图层都不处理（含基础调整图层），输出几何照常生效，\n所以和修图结果的取景、尺寸相同，可以并排比较。用于按住看原图、左右对比、AI 做前后比较。",
+          "properties": {
+            "kind": {
+              "const": "original",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "冲洗设置按文档，处理到这个图层为止（含），不做输出几何。",
+          "properties": {
+            "kind": {
+              "const": "upToLayer",
+              "type": "string"
+            },
+            "layerId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "layerId"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Target": {
       "additionalProperties": true,

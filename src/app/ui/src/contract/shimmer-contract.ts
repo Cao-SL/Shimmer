@@ -177,8 +177,8 @@ export type Command = {
   height: number;
   /** 画面上的一块区域（原图坐标）。 */
   region: Rect;
-  /** 处理到哪个图层为止（含这一层，不做输出几何）；省略表示全部处理。 */
-  upToLayer?: string | null;
+  /** 看哪一步的画面；省略表示修图结果（全部图层和输出几何）。 */
+  stage?: Stage;
   /** 目标像素宽高，1～16384。 */
   width: number;
 } | {
@@ -187,7 +187,8 @@ export type Command = {
   metrics: Metric[];
   /** 区域（原图坐标）；省略表示整个画布。 */
   region?: Rect | null;
-  upToLayer?: string | null;
+  /** 看哪一步的画面；省略表示修图结果（全部图层和输出几何）。 */
+  stage?: Stage;
 };
 
 /** 命令或读入失败时返回的错误。 */
@@ -286,7 +287,7 @@ export interface EditResult {
 }
 
 /** 错误码。新增错误码属于向后兼容的新增（次版本）；调用方遇到不认识的错误码按"失败"处理。 */
-export type ErrorCode = "invalidJson" | "truncatedJson" | "tooDeep" | "invalidCommand" | "wrongFormat" | "unsupportedVersion" | "readOnly" | "invalidDocument" | "unknownLayer" | "duplicateId" | "invalidId" | "baseLayerLocked" | "layerKindMismatch" | "unknownOperationType" | "operationNotAllowed" | "operationNotFound" | "duplicateOperation" | "unknownParam" | "paramTypeMismatch" | "paramOutOfRange" | "notFinite" | "invalidValue" | "pixelAssetRequired" | "invalidAsset" | "invalidIndex" | "notEditCommand" | "nothingToUndo" | "nothingToRedo" | "notImplemented" | "viewerFailed";
+export type ErrorCode = "invalidJson" | "truncatedJson" | "tooDeep" | "invalidCommand" | "wrongFormat" | "unsupportedVersion" | "readOnly" | "invalidDocument" | "unknownLayer" | "duplicateId" | "invalidId" | "baseLayerLocked" | "layerKindMismatch" | "unknownOperationType" | "operationNotAllowed" | "operationNotFound" | "duplicateOperation" | "unknownParam" | "paramTypeMismatch" | "paramOutOfRange" | "notFinite" | "invalidValue" | "pixelAssetRequired" | "invalidAsset" | "invalidIndex" | "notEditCommand" | "nothingToUndo" | "nothingToRedo" | "notImplemented" | "viewerFailed" | "unknownDocument";
 
 /** 导出的文件格式。 */
 export type ExportFileFormat = "jpeg" | "png" | "tiff";
@@ -769,7 +770,7 @@ export interface RadialGradient {
 }
 
 /** 只读的原因。 */
-export type ReadOnlyReason = "newerVersion" | "invalidDocument" | "projectLocked";
+export type ReadOnlyReason = "newerVersion" | "invalidDocument";
 
 /** 原图坐标里的矩形（左上角 + 宽高）。 */
 export interface Rect {
@@ -832,6 +833,16 @@ export interface Source {
 
 /** 来源：user 用户，preset 预设，sync 从别的照片同步，ai 大模型。 */
 export type SourceKind = "user" | "preset" | "sync" | "ai";
+
+/** "看"类命令看哪一步的画面（契约《通用操作接口》"看"一节）。 */
+export type Stage = {
+  kind: "full";
+} | {
+  kind: "original";
+} | {
+  kind: "upToLayer";
+  layerId: string;
+};
 
 /** 需要定位的操作的目标：几何快照必有，语义引用可选。 */
 export interface Target {

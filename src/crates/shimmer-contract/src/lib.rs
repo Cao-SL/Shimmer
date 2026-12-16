@@ -25,7 +25,7 @@ pub mod registry;
 pub mod validate;
 pub mod version;
 
-pub use command::{API_VERSION, Command, EditResult, Metric, NewLayer, Outcome, Reply, Viewer};
+pub use command::{API_VERSION, Command, EditResult, Metric, NewLayer, Outcome, Reply, Stage, Viewer};
 pub use document::{
     AssetRef, BASE_LAYER_ID, BlendMode, EDIT_FORMAT, EDIT_VERSION, EditDocument, Layer, LayerContent, LayerKind, Mask,
     MaskPart, MaskShape, Operation, ParamValue, Point, Rect, Source, SourceKind, Target,

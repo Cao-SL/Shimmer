@@ -168,9 +168,9 @@ pub enum Command {
         /// 目标像素宽高，1～16384。
         width: u32,
         height: u32,
-        /// 处理到哪个图层为止（含这一层，不做输出几何）；省略表示全部处理。
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        up_to_layer: Option<String>,
+        /// 看哪一步的画面；省略表示修图结果（全部图层和输出几何）。
+        #[serde(default, skip_serializing_if = "Stage::is_full")]
+        stage: Stage,
     },
     /// 取量出来的数字。
     Measure {
@@ -179,8 +179,9 @@ pub enum Command {
         region: Option<Rect>,
         /// 要量什么，至少一项。
         metrics: Vec<Metric>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        up_to_layer: Option<String>,
+        /// 看哪一步的画面；省略表示修图结果（全部图层和输出几何）。
+        #[serde(default, skip_serializing_if = "Stage::is_full")]
+        stage: Stage,
     },
 }
 
@@ -263,6 +264,8 @@ impl Command {
 const UNIT_COMMANDS: &[&str] = &["listOperations", "getDocument", "getHistory", "undo", "redo"];
 /// 没有字段的量值。
 const UNIT_METRICS: &[&str] = &["meanColor", "clipping"];
+/// 没有字段的画面阶段。
+const UNIT_STAGES: &[&str] = &["full", "original"];
 
 fn reject_extra_fields(value: &serde_json::Value, tag: &str, units: &[&str]) -> Result<(), CommandError> {
     use crate::error::ErrorCode;
@@ -282,6 +285,9 @@ fn reject_extra_fields(value: &serde_json::Value, tag: &str, units: &[&str]) -> 
                         .map_err(|e| e.in_field(&format!("{key}[{i}]")))?;
                 }
             }
+        }
+        if let Some(stage) = map.get("stage") {
+            reject_extra_fields(stage, "kind", UNIT_STAGES).map_err(|e| e.in_field("stage"))?;
         }
     }
     Ok(())
@@ -328,6 +334,26 @@ impl NewLayer {
             pixel: None,
             source: None,
         }
+    }
+}
+
+/// "看"类命令看哪一步的画面（契约《通用操作接口》"看"一节）。
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase", deny_unknown_fields)]
+pub enum Stage {
+    /// 修图结果：冲洗设置按文档，全部图层（关闭的跳过），输出几何生效。
+    #[default]
+    Full,
+    /// 原图：冲洗设置取默认值，一个图层都不处理（含基础调整图层），输出几何照常生效，
+    /// 所以和修图结果的取景、尺寸相同，可以并排比较。用于按住看原图、左右对比、AI 做前后比较。
+    Original,
+    /// 冲洗设置按文档，处理到这个图层为止（含），不做输出几何。
+    UpToLayer { layer_id: String },
+}
+
+impl Stage {
+    pub fn is_full(&self) -> bool {
+        matches!(self, Stage::Full)
     }
 }
 
@@ -519,7 +545,7 @@ pub trait Viewer: Send {
         document: &EditDocument,
         region: &Rect,
         size: (u32, u32),
-        up_to_layer: Option<&str>,
+        stage: &Stage,
     ) -> Result<PreviewImage, CommandError>;
 
     fn measure(
@@ -527,6 +553,6 @@ pub trait Viewer: Send {
         document: &EditDocument,
         region: &Rect,
         metrics: &[Metric],
-        up_to_layer: Option<&str>,
+        stage: &Stage,
     ) -> Result<Measurements, CommandError>;
 }
