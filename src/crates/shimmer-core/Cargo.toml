@@ -12,10 +12,17 @@ license-file.workspace = true
 [dependencies]
 anyhow.workspace = true
 bytemuck.workspace = true
+# CORE-20261216-02 新增：色彩空间转换表（只编 Little CMS 2 核心，MIT）
+lcms2.workspace = true
 log.workspace = true
 pollster.workspace = true
 serde.workspace = true
 wgpu.workspace = true
+
+# CORE-20261216-02 新增：金样测试读写参考图、写 case.json
+[dev-dependencies]
+png.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

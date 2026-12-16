@@ -1,0 +1,18 @@
+[package]
+name = "shimmer-raw-sys"
+description = "LibRaw（CDDL-1.0 条款）的薄 C 接口。只应在解码子进程里使用：坏文件可能让 LibRaw 崩溃"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+build = "build.rs"
+links = "shimmer_raw"
+
+[dependencies]
+
+[build-dependencies]
+cc.workspace = true
+
+[lints]
+workspace = true

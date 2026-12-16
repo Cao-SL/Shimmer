@@ -10,6 +10,9 @@ members = [
     "crates/shimmer-core",
     "crates/shimmer-io",
     "crates/shimmer-platform",
+    # CORE-20261216-02 新增：LibRaw 薄接口、解码子进程
+    "crates/shimmer-raw-sys",
+    "crates/shimmer-decode",
     "app/src-tauri",
     # 跨包的集成测试和开发工具不在 src 下，用 package.workspace 指回这里
     "../tests",
@@ -43,6 +46,18 @@ webview2-com = "0.39"
 windows = "0.62"
 windows-sys = "0.61"
 
+# CORE-20261216-02 新增：解码子进程、色彩管理、图像格式（许可证见该计划第 10 节执行记录）
+shimmer-raw-sys = { path = "crates/shimmer-raw-sys" }
+cc = { version = "1.2", features = ["parallel"] }
+libc = "0.2"
+# 只编 Little CMS 2 核心（MIT），不带 GPL-3 的 fast_float、threaded 插件（ADR-0007 第 4 条）
+lcms2 = { version = "6.3", features = ["static"] }
+png = "0.18"
+sha2 = "0.11"
+tiff = { version = "0.11", default-features = false, features = ["deflate", "lzw", "jpeg"] }
+zune-core = "0.5"
+zune-jpeg = "0.5.15"
+
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 
@@ -52,6 +67,9 @@ opt-level = 1
 [profile.dev.package."*"]
 opt-level = 3
 [profile.dev.package.shimmer-core]
+opt-level = 3
+# CORE-20261216-02 新增：解码子进程里的像素转换
+[profile.dev.package.shimmer-decode]
 opt-level = 3
 
 [profile.release]

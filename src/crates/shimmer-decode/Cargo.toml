@@ -1,0 +1,39 @@
+[package]
+name = "shimmer-decode"
+description = "照片解码：子进程（LibRaw 的 RAW；JPEG、PNG、TIFF；照片自带的色彩配置）和主进程一侧的超时、取消、重启"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+
+# 不放 src/bin：仓库的 .gitignore 忽略所有 bin 目录
+[[bin]]
+name = "shimmer-decode-worker"
+path = "src/worker/main.rs"
+
+# 库（主进程一侧）只用到 anyhow、log、serde、serde_json、shimmer-core 和平台库；其余只在子进程里用（sha2 只在测试里核对样张）
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shimmer-core.workspace = true
+shimmer-raw-sys.workspace = true
+lcms2.workspace = true
+png.workspace = true
+tiff.workspace = true
+zune-core.workspace = true
+zune-jpeg.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_Debug", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_ProcessStatus"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true
+
+[lints]
+workspace = true

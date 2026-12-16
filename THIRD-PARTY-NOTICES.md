@@ -15,8 +15,12 @@
 
 | 名称 | 类型（库 / 模型 / 数据集 / 样张） | 版本 | 许可证 | 能否随浮光出售 | 是否允许用户商用 | 生成结果的使用限制 | 是否 GPL 类 | 链接方式或可替换性 | 是否自己联网及处理 | 用途 | 引入 ChangeId | 核查依据 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
+| LibRaw | 库（C++，静态链接进解码子进程） | 0.23.0-Snapshot202611（提交 81b02b2d1a20fccdf6cc957fe4a689671be37554） | 按 CDDL-1.0 使用（LibRaw 为 LGPL-2.1 / CDDL-1.0 双许可） | 能 | 是 | 无 | 否（选 CDDL 一支，不按 LGPL 使用） | 静态链接；源码不入库，构建时由 `tools\dev\fetch-libraw.ps1` 取固定提交。**每个发布版都要公开所用版本的 LibRaw 源码并说明获取方式**（ADR-0007 第 8 条） | 不联网 | 解码 RAW | CORE-20261216-02 | ADR-0007；源码根目录的 `LICENSE.CDDL`、`COPYRIGHT` |
+| Little CMS 2 | 库（C，经 `lcms2-sys` 静态链接） | 2.20（`lcms2-sys` 4.2.0 内置，只含核心，不含 GPL 的插件） | MIT | 能 | 是 | 无 | 否 | 静态链接 | 不联网 | 色彩空间转换 | CORE-20261216-02 | ADR-0007；`lcms2-sys` 包内的许可证文件 |
+| Microsoft OpenMP 运行库 `vcomp140.dll` | 动态链接库（Windows 系统运行库，随 VC++ 运行库分发） | 随 VC++ 2015–2022 运行库 | Microsoft Visual C++ 可再发行组件许可 | 能（按微软允许的方式随安装包分发运行库） | 是 | 无 | 否 | 动态链接，用户可更新运行库 | 不联网 | LibRaw 多线程解码 | CORE-20261216-02 | 打包前按微软运行库再发行条款再核对一次（N24） |
+| raw.pixls.us 样张 12 张 | 测试样张（不入库，只入清单） | 见 `testdata\samples\manifest.json` | CC0-1.0 | 不随产品分发 | 是 | 无 | 否 | 只在测试时从本机目录读取 | — | 金样和解码测试 | ARCH-20261216-03 / CORE-20261216-02 | 清单里每张的来源地址和许可证；入库的只有长边 1024 的参考输出 |
 
-上面这张总表目前没有条目（还没有引入模型、数据集、样张和动态链接库）。程序库登记在下面的「产品」一节。
+程序库登记在下面的「产品」一节。
 
 ## 产品
 
@@ -41,7 +45,14 @@
 | `webview2-com` | 平台层（Windows） | 创建 WebView2 环境、共享内存预览通道 | 不联网 |
 | `windows` | 平台层（Windows） | Windows 系统接口 | 不联网 |
 | `windows-version` | 平台层（Windows） | 读系统版本写进日志 | 不联网 |
-| `windows-sys` | 联网检查程序（Windows，只在开发和自动构建里用） | 读系统的连接表 | 不联网（只读本机连接表） |
+| `windows-sys` | 联网检查程序（Windows，只在开发和自动构建里用）；解码（Windows） | 读系统的连接表；解码子进程的 Job Object、共享内存、进程内存统计 | 不联网（只读本机连接表） |
+| `lcms2` | 内核、解码子进程 | Little CMS 2 的 Rust 接口：输入和输出的色彩空间转换 | 不联网 |
+| `zune-jpeg`、`zune-core` | 解码子进程 | 解 JPEG | 不联网 |
+| `png` | 解码子进程；内核和解码的测试 | 解 PNG；测试里读写金样参考图 | 不联网 |
+| `tiff` | 解码子进程；解码的测试 | 解 TIFF；测试里生成 TIFF | 不联网 |
+| `libc` | 解码（macOS） | 共享内存、进程管理 | 不联网 |
+| `cc` | LibRaw 编译（编译时） | 调用 C++ 编译器编 LibRaw | 不联网 |
+| `sha2` | 解码的测试 | 核对样张和"原图只读"的哈希 | 不联网 |
 | `react`、`react-dom` | 界面 | 界面框架 | 不联网 |
 | `@tauri-apps/api` | 界面 | 调用外壳的命令、接收预览通道 | 不联网 |
 | `vite`、`@vitejs/plugin-react` | 界面（开发和构建） | 打包界面 | 构建时不联网；`pnpm dev` 只在本机 5173 端口提供开发服务 |
@@ -52,7 +63,7 @@
 
 <!-- deps-inventory:begin 由 tools/dev/deps-inventory.mjs 生成，不要手改 -->
 
-### Rust 依赖（284 个，含编译工具和测试用的包）
+### Rust 依赖（293 个，含编译工具和测试用的包）
 
 | 包 | 版本 | 许可证 | 平台 |
 |---|---|---|---|
@@ -129,9 +140,9 @@
 | flate2 | 1.1.11 | MIT OR Apache-2.0 | Windows、macOS |
 | fnv | 1.0.7 | Apache-2.0 / MIT | Windows、macOS |
 | foldhash | 0.2.0 | Zlib | Windows、macOS |
-| foreign-types | 0.5.0 | MIT/Apache-2.0 | macOS |
-| foreign-types-macros | 0.2.4 | MIT/Apache-2.0 | macOS |
-| foreign-types-shared | 0.3.1 | MIT/Apache-2.0 | macOS |
+| foreign-types | 0.5.0 | MIT/Apache-2.0 | Windows、macOS |
+| foreign-types-macros | 0.2.4 | MIT/Apache-2.0 | Windows、macOS |
+| foreign-types-shared | 0.3.1 | MIT/Apache-2.0 | Windows、macOS |
 | form_urlencoded | 1.2.3 | MIT OR Apache-2.0 | Windows、macOS |
 | getrandom | 0.3.4 | MIT OR Apache-2.0 | Windows、macOS |
 | getrandom | 0.4.4 | MIT OR Apache-2.0 | Windows、macOS |
@@ -158,9 +169,12 @@
 | indexmap | 2.15.0 | Apache-2.0 OR MIT | Windows、macOS |
 | infer | 0.22.0 | MIT | Windows、macOS |
 | itoa | 1.0.19 | MIT OR Apache-2.0 | Windows、macOS |
+| jobserver | 0.1.36 | MIT OR Apache-2.0 | Windows、macOS |
 | json-patch | 5.0.0 | MIT/Apache-2.0 | Windows、macOS |
 | jsonptr | 0.8.2 | MIT OR Apache-2.0 | Windows、macOS |
 | keyboard-types | 0.8.3 | MIT OR Apache-2.0 | Windows、macOS |
+| lcms2 | 6.3.0 | MIT | Windows、macOS |
+| lcms2-sys | 4.2.0 | MIT | Windows、macOS |
 | libc | 0.2.191 | MIT OR Apache-2.0 | Windows、macOS |
 | libloading | 0.8.9 | ISC | Windows、macOS |
 | libm | 0.2.16 | MIT | Windows、macOS |
@@ -206,6 +220,7 @@
 | phf_macros | 0.14.0 | MIT | Windows、macOS |
 | phf_shared | 0.14.0 | MIT | Windows、macOS |
 | pin-project-lite | 0.2.19 | Apache-2.0 OR MIT | Windows、macOS |
+| pkg-config | 0.3.34 | MIT OR Apache-2.0 | Windows、macOS |
 | plist | 1.10.5 | MIT | Windows、macOS |
 | png | 0.18.1 | MIT OR Apache-2.0 | Windows、macOS |
 | pollster | 0.4.0 | Apache-2.0/MIT | Windows、macOS |
@@ -215,6 +230,7 @@
 | presser | 0.3.1 | MIT OR Apache-2.0 | Windows、macOS |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 | Windows、macOS |
 | profiling | 1.0.18 | MIT OR Apache-2.0 | Windows、macOS |
+| quick-error | 2.0.1 | MIT/Apache-2.0 | Windows、macOS |
 | quick-xml | 0.42.0 | MIT | Windows、macOS |
 | quote | 1.0.47 | MIT OR Apache-2.0 | Windows、macOS |
 | range-alloc | 0.1.5 | MIT OR Apache-2.0 | Windows |
@@ -274,6 +290,7 @@
 | tendril | 0.5.1 | MIT OR Apache-2.0 | Windows、macOS |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | Windows、macOS |
 | thiserror-impl | 2.0.21 | MIT OR Apache-2.0 | Windows、macOS |
+| tiff | 0.11.3 | MIT | Windows、macOS |
 | time | 0.3.55 | MIT OR Apache-2.0 | Windows、macOS |
 | time-core | 0.1.9 | MIT OR Apache-2.0 | Windows、macOS |
 | time-macros | 0.2.32 | MIT OR Apache-2.0 | Windows、macOS |
@@ -302,6 +319,7 @@
 | webview2-com | 0.39.1 | MIT | Windows |
 | webview2-com-macros | 0.8.1 | MIT | Windows |
 | webview2-com-sys | 0.39.1 | MIT | Windows |
+| weezl | 0.1.12 | MIT OR Apache-2.0 | Windows、macOS |
 | wgpu | 31.0.1 | MIT OR Apache-2.0 | Windows、macOS |
 | wgpu-core | 31.0.1 | MIT OR Apache-2.0 | Windows、macOS |
 | wgpu-core-deps-apple | 31.0.1 | MIT OR Apache-2.0 | macOS |
@@ -340,6 +358,8 @@
 | zerovec-derive | 0.11.7 | Unicode-3.0 | Windows、macOS |
 | zlib-rs | 0.6.10 | Zlib | Windows、macOS |
 | zmij | 1.0.23 | MIT | Windows、macOS |
+| zune-core | 0.5.5 | MIT OR Apache-2.0 OR Zlib | Windows、macOS |
+| zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib | Windows、macOS |
 
 ### 界面依赖：随产品发布（4 个）
 
