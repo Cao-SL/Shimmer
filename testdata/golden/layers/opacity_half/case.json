@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "色卡：去色图层，不透明度 0.5",
+  "id": "layers/opacity_half",
+  "render_version": 1,
+  "size": [
+    256,
+    161
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

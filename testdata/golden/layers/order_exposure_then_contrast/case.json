@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "渐变图：先曝光 +1.5，再对比度 +80",
+  "id": "layers/order_exposure_then_contrast",
+  "render_version": 1,
+  "size": [
+    256,
+    187
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}
