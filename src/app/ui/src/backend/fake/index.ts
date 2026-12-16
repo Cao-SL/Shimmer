@@ -50,6 +50,8 @@ interface ProjectState {
   def: FakeProject | null
   summary: ProjectSummary
   photos: FakePhoto[] | null
+  /** 照片编号 → 在 photos 里的位置；一万张时按编号找照片不能逐个比 */
+  byId: Map<string, number>
 }
 
 export class FakeBackend implements Backend {
@@ -70,7 +72,7 @@ export class FakeBackend implements Backend {
   constructor(opts: FakeOptions = {}) {
     this.storage = opts.storage ?? memoryStorage()
     this.latency = opts.latency ?? 1
-    for (const def of FAKE_PROJECTS) this.projects.set(def.summary.id, { def, summary: def.summary, photos: null })
+    for (const def of FAKE_PROJECTS) this.projects.set(def.summary.id, { def, summary: def.summary, photos: null, byId: new Map() })
     if (opts.fresh) this.storage.removeItem(STORAGE_KEY)
     else if (this.storage.getItem(STORAGE_KEY) === null) {
       // 假数据：第一次打开时"最近项目"里已经有几个项目，方便看首页
@@ -94,11 +96,17 @@ export class FakeBackend implements Backend {
   setPhotoStatus(projectId: string, photoId: string, status: PhotoStatus) {
     const p = this.projects.get(projectId)
     const list = p?.photos
-    const i = list?.findIndex((x) => x.id === photoId) ?? -1
+    const i = p?.byId.get(photoId) ?? -1
     if (!list || i < 0) return
     list[i] = { ...list[i]!, status }
     for (const l of this.statusListeners) l({ projectId, photoId, status })
   }
+
+  /**
+   * 只给性能检查用：缩略图不再在页面线程里画风景（真程序里这一步在内核的线程里做），
+   * 每次仍然给一份新的像素，模拟从内核传回来的数据量。这样量到的是界面本身的开销。
+   */
+  thumbStub = false
 
   setEngineInfo(info: EngineInfo) {
     this.engineState = info
@@ -163,7 +171,7 @@ export class FakeBackend implements Backend {
       await this.gate('project.open', 150)
       let state = this.projects.get(LOOSE_PROJECT_ID)
       if (!state) {
-        state = { def: null, summary: looseSummary(0), photos: [] }
+        state = { def: null, summary: looseSummary(0), photos: [], byId: new Map() }
         this.projects.set(LOOSE_PROJECT_ID, state)
       }
       const photos = state.photos!
@@ -171,8 +179,10 @@ export class FakeBackend implements Backend {
       for (const path of paths) {
         const n = Number(path.split(':')[1] ?? 0)
         const id = `l${n}`
-        if (!photos.some((p) => p.id === id))
+        if (!state.byId.has(id)) {
+          state.byId.set(id, photos.length)
           photos.push({ ...FAKE_PROJECTS[0]!.photos()[n % 10]!, id, seed: 200 + n, fileName: `DSC0${4410 + n}.JPG`, format: 'JPG', rating: 0, flag: 'none' })
+        }
         this.photoIndex.set(id, { projectId: LOOSE_PROJECT_ID })
         ids.push(id)
       }
@@ -212,6 +222,11 @@ export class FakeBackend implements Backend {
       const ratio = (p.width ?? 3) / (p.height ?? 2)
       const w = Math.max(1, Math.round(ratio >= 1 ? edge : edge * ratio))
       const h = Math.max(1, Math.round(ratio >= 1 ? edge / ratio : edge))
+      if (this.thumbStub) {
+        const pixels = new Uint8ClampedArray(w * h * 4)
+        pixels.fill(128)
+        return { width: w, height: h, pixels, renderMs: 0 }
+      }
       const ref = { photoId, variantId: variantId ?? p.variants[0]?.id ?? 'v1' }
       this.ensureDoc(ref)
       // 离线的照片用缓存里的缩略图（这里直接画），所以照样有图
@@ -285,7 +300,10 @@ export class FakeBackend implements Backend {
   private loadPhotos(state: ProjectState): FakePhoto[] {
     if (!state.photos) {
       state.photos = state.def ? state.def.photos() : []
-      for (const p of state.photos) this.photoIndex.set(p.id, { projectId: state.summary.id })
+      state.photos.forEach((p, i) => {
+        this.photoIndex.set(p.id, { projectId: state.summary.id })
+        state.byId.set(p.id, i)
+      })
     }
     return state.photos
   }
@@ -340,7 +358,9 @@ export class FakeBackend implements Backend {
 
   private photo(projectId: string, photoId: string): FakePhoto {
     const state = this.projects.get(projectId)
-    const p = state && this.loadPhotos(state).find((x) => x.id === photoId)
+    const list = state && this.loadPhotos(state)
+    const i = state?.byId.get(photoId)
+    const p = list && i !== undefined ? list[i] : undefined
     if (!p) throw new BackendError({ code: 'not-found' })
     return p
   }
@@ -355,7 +375,8 @@ export class FakeBackend implements Backend {
     const state = this.projects.get(projectId)!
     if (state.def?.open === 'locked') throw new BackendError({ code: 'busy' })
     const list = this.loadPhotos(state)
-    const i = list.findIndex((x) => x.id === photoId)
+    const i = state.byId.get(photoId)
+    if (i === undefined) throw new BackendError({ code: 'not-found' })
     list[i] = { ...list[i]!, ...patch }
     return this.withEdited(list[i]!)
   }

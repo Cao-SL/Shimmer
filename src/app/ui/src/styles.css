@@ -1,28 +1,5 @@
-/* 只用 tokens.css 里的变量，不写颜色字面量（tools/dev/check-color-literals.ps1 检查） */
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-}
-
-html,
-body,
-#root {
-  height: 100%;
-  margin: 0;
-}
-
-body {
-  background: var(--color-bg-window);
-  color: var(--color-text-primary);
-  font-family: var(--font-ui);
-  font-size: var(--text-md);
-  line-height: var(--leading-normal);
-  overflow: hidden;
-  user-select: none;
-}
-
-.app {
+/* 预览测试页（src/dev/DevPreview.tsx，骨架阶段的界面）。只用 tokens.css 里的变量 */
+.dev-preview {
   display: grid;
   grid-template-columns: minmax(0, 1fr) var(--size-inspector);
   grid-template-rows: var(--size-toolbar) minmax(0, 1fr) auto;
@@ -33,25 +10,15 @@ body {
   height: 100%;
 }
 
-.toolbar {
+.dev-preview > .toolbar {
   grid-area: toolbar;
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: 0 var(--space-4);
-  background: var(--color-material-toolbar);
-  border-bottom: var(--border-width) solid var(--color-border-subtle);
 }
 
-.toolbar-title {
+.dev-preview-title {
   font-weight: var(--weight-semibold);
 }
 
-.toolbar-file {
-  color: var(--color-text-secondary);
-}
-
-.canvas-area {
+.dev-preview-canvas {
   grid-area: canvas;
   display: grid;
   place-items: center;
@@ -62,13 +29,13 @@ body {
   overflow: hidden;
 }
 
-.preview {
+.dev-preview-image {
   width: 100%;
   height: 100%;
   object-fit: contain;
 }
 
-.inspector {
+.dev-preview-inspector {
   grid-area: inspector;
   padding: var(--space-4);
   background: var(--color-surface-panel);
@@ -76,56 +43,13 @@ body {
   overflow-y: auto;
 }
 
-.inspector-title {
+.dev-preview-heading {
   margin: 0 0 var(--space-3);
   font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
 }
 
-.group-title {
-  margin: 0 0 var(--space-2);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-  color: var(--color-text-secondary);
-}
-
-.adjust {
-  display: grid;
-  grid-template-columns: var(--size-label) minmax(0, 1fr) var(--size-value);
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--size-control);
-}
-
-.adjust-label {
-  color: var(--color-text-primary);
-}
-
-.adjust-value {
-  font-family: var(--font-num);
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  color: var(--color-text-secondary);
-}
-
-input[type='range'] {
-  width: 100%;
-  margin: 0;
-  accent-color: var(--color-accent);
-}
-
-input[type='range']:focus-visible {
-  outline: var(--focus-width) solid var(--color-accent);
-  outline-offset: var(--space-1);
-  border-radius: var(--radius-sm);
-}
-
-input[type='range']:disabled {
-  opacity: 0.5;
-}
-
-.statusbar {
+.dev-preview-status {
   grid-area: status;
   padding: var(--space-1) var(--space-4);
   font-size: var(--text-xs);

@@ -1,0 +1,423 @@
+// 界面的应用模型：页面、本机设置、最近项目、当前项目和照片列表、提示条。
+// 只通过 Backend 接口取数据和改数据（V7）；不引用 React 和文字资源，方便 node --test 测"出错后界面还能用"（V10）。
+import type { PhotoEntry, PhotoFlag, ProjectSummary, EngineInfo } from '../contract/project.ts'
+import { type ShimmerError, toShimmerError } from '../contract/errors.ts'
+import type { Backend, ScanHandle } from '../backend/api.ts'
+import type { MessageKey } from '../i18n.ts'
+import {
+  DEFAULT_SETTINGS,
+  type GridPrefs,
+  type LoadedSettings,
+  type Settings,
+  type SettingsProblem,
+  parseSettings,
+  serializeSettings,
+  touchRecent,
+} from './settings.ts'
+import { Store } from './store.ts'
+
+export type Route =
+  | { readonly name: 'home' }
+  | { readonly name: 'grid'; readonly projectId: string }
+  | { readonly name: 'editor'; readonly projectId: string; readonly photoId: string }
+  | { readonly name: 'settings' }
+  | { readonly name: 'dev-states' }
+  | { readonly name: 'dev-preview' }
+
+export type NoticeTone = 'error' | 'warning' | 'info' | 'success'
+
+export interface Notice {
+  readonly id: number
+  readonly tone: NoticeTone
+  readonly key: MessageKey
+  readonly vars?: Readonly<Record<string, string | number>>
+  /** 有错误时在文字后面接上这个错误的说明 */
+  readonly error?: ShimmerError
+  readonly action?: { readonly key: MessageKey; readonly run: () => void }
+  /** 不自动消失 */
+  readonly sticky?: boolean
+}
+
+export interface RecentItem {
+  readonly id: string
+  /** 项目已经不在时为 null */
+  readonly summary: ProjectSummary | null
+}
+
+export interface ProjectView {
+  readonly summary: ProjectSummary
+  readonly readOnly: null | 'locked' | 'newer-version'
+  readonly photos: readonly PhotoEntry[]
+  readonly scan: 'scanning' | 'done' | 'failed'
+  readonly scanError: ShimmerError | null
+  /** 网格里当前选中的照片 */
+  readonly selected: string | null
+}
+
+export interface AppState {
+  readonly ready: boolean
+  readonly route: Route
+  readonly settings: Settings
+  readonly settingsReadOnly: boolean
+  readonly settingsProblem: SettingsProblem
+  readonly recent: { readonly status: 'loading' | 'ready' | 'failed'; readonly items: readonly RecentItem[] }
+  readonly project: ProjectView | null
+  /** 正在打开项目或照片 */
+  readonly opening: boolean
+  readonly notices: readonly Notice[]
+  readonly engine: EngineInfo
+  readonly cache: { readonly bytes: number | null; readonly clearing: boolean }
+  readonly projectsLocation: string | null
+  /** 照片改过以后加一，缩略图按它重新取 */
+  readonly thumbVersions: Readonly<Record<string, number>>
+}
+
+const SAVE_DELAY_MS = 300
+
+export class AppModel {
+  readonly store: Store<AppState>
+  private loaded: Pick<LoadedSettings, 'raw' | 'keepRaw'> = { raw: {}, keepRaw: [] }
+  private scanHandle: ScanHandle | null = null
+  private saveTimer: ReturnType<typeof setTimeout> | null = null
+  private noticeId = 0
+  private readonly unsubscribe: (() => void)[] = []
+
+  readonly backend: Backend
+
+  constructor(backend: Backend) {
+    this.backend = backend
+    this.store = new Store<AppState>({
+      ready: false,
+      route: { name: 'home' },
+      settings: DEFAULT_SETTINGS,
+      settingsReadOnly: false,
+      settingsProblem: null,
+      recent: { status: 'loading', items: [] },
+      project: null,
+      opening: false,
+      notices: [],
+      engine: { renderer: 'gpu', reason: null },
+      cache: { bytes: null, clearing: false },
+      projectsLocation: null,
+      thumbVersions: {},
+    })
+  }
+
+  get state() {
+    return this.store.get()
+  }
+
+  // ---------- 启动 ----------
+
+  async init() {
+    let loaded: LoadedSettings
+    try {
+      loaded = parseSettings(await this.backend.app.loadSettings())
+    } catch (e) {
+      // 读不出来：本次用默认设置，不写回，免得覆盖
+      loaded = parseSettings(null)
+      loaded = { ...loaded, readOnly: true, problem: { kind: 'corrupt' } }
+      this.notify('error', 'notice.settingsLoadFailed', { error: toShimmerError(e), sticky: true })
+    }
+    this.loaded = loaded
+    this.store.set({ settings: loaded.settings, settingsReadOnly: loaded.readOnly, settingsProblem: loaded.problem, ready: true })
+    if (loaded.problem?.kind === 'newer') this.notify('warning', 'notice.settingsNewer', { vars: { version: loaded.problem.version }, sticky: true })
+    else if (loaded.problem?.kind === 'corrupt') this.notify('warning', 'notice.settingsCorrupt', { sticky: true })
+    else if (loaded.problem?.kind === 'invalid-fields') this.notify('warning', 'notice.settingsInvalid')
+
+    this.unsubscribe.push(
+      this.backend.project.onPhotoStatus((e) => {
+        const p = this.state.project
+        if (!p || p.summary.id !== e.projectId) return
+        this.patchPhoto(e.photoId, { status: e.status })
+      }),
+      this.backend.app.onEngineInfo((engine) => this.store.set({ engine })),
+    )
+    void this.backend.app.engineInfo().then(
+      (engine) => this.store.set({ engine }),
+      () => {},
+    )
+    await this.refreshRecent()
+  }
+
+  dispose() {
+    this.scanHandle?.cancel()
+    for (const u of this.unsubscribe) u()
+    if (this.saveTimer) clearTimeout(this.saveTimer)
+  }
+
+  // ---------- 页面 ----------
+
+  navigate(route: Route) {
+    this.store.set({ route })
+    if ((route.name === 'grid' || route.name === 'editor') && this.state.project?.summary.id !== route.projectId) void this.openProject(route.projectId, route)
+    if (route.name === 'home') void this.refreshRecent()
+    if (route.name === 'settings') void this.refreshSettingsPage()
+  }
+
+  // ---------- 提示条 ----------
+
+  notify(tone: NoticeTone, key: MessageKey, extra: Omit<Notice, 'id' | 'tone' | 'key'> = {}): number {
+    const id = ++this.noticeId
+    // 同样的提示不叠加：留最新的一条
+    const same = (n: Notice) => n.key === key && n.error?.code === extra.error?.code
+    this.store.set((s) => ({ notices: [...s.notices.filter((n) => !same(n)), { id, tone, key, ...extra }].slice(-4) }))
+    return id
+  }
+
+  dismiss(id: number) {
+    this.store.set((s) => ({ notices: s.notices.filter((n) => n.id !== id) }))
+  }
+
+  // ---------- 设置 ----------
+
+  updateSettings(patch: Partial<Omit<Settings, 'version'>>) {
+    // 用户改过的字段不再保留原来不合法的值
+    this.loaded = { ...this.loaded, keepRaw: this.loaded.keepRaw.filter((k) => !(k in patch)) }
+    this.store.set((s) => ({ settings: { ...s.settings, ...patch } }))
+    this.scheduleSave()
+  }
+
+  updateGrid(patch: Partial<GridPrefs>) {
+    this.updateSettings({ grid: { ...this.state.settings.grid, ...patch } })
+  }
+
+  /** 设置文件坏了或来自新版本时，用户明确要求恢复默认后才写 */
+  resetSettings() {
+    this.loaded = { raw: {}, keepRaw: [] }
+    this.store.set({ settings: DEFAULT_SETTINGS, settingsReadOnly: false, settingsProblem: null })
+    this.store.set((s) => ({ notices: s.notices.filter((n) => !n.key.startsWith('notice.settings')) }))
+    this.scheduleSave()
+  }
+
+  private scheduleSave() {
+    if (this.state.settingsReadOnly) return
+    if (this.saveTimer) clearTimeout(this.saveTimer)
+    this.saveTimer = setTimeout(() => void this.saveNow(), SAVE_DELAY_MS)
+  }
+
+  async saveNow() {
+    if (this.saveTimer) clearTimeout(this.saveTimer)
+    this.saveTimer = null
+    if (this.state.settingsReadOnly) return
+    try {
+      await this.backend.app.saveSettings(serializeSettings(this.loaded, this.state.settings))
+    } catch (e) {
+      this.notify('error', 'notice.settingsSaveFailed', { error: toShimmerError(e) })
+    }
+  }
+
+  // ---------- 最近项目 ----------
+
+  async refreshRecent() {
+    const ids = this.state.settings.recent.map((r) => r.id)
+    this.store.set((s) => ({ recent: { ...s.recent, status: 'loading' } }))
+    try {
+      const list = ids.length ? await this.backend.project.describe(ids) : []
+      this.store.set({ recent: { status: 'ready', items: ids.map((id, i) => ({ id, summary: list[i] ?? null })) } })
+    } catch (e) {
+      this.store.set((s) => ({ recent: { status: 'failed', items: s.recent.items } }))
+      this.notify('error', 'notice.recentFailed', { error: toShimmerError(e), action: { key: 'action.retry', run: () => void this.refreshRecent() } })
+    }
+  }
+
+  forgetRecent(id: string) {
+    this.updateSettings({ recent: this.state.settings.recent.filter((r) => r.id !== id) })
+    this.store.set((s) => ({ recent: { ...s.recent, items: s.recent.items.filter((r) => r.id !== id) } }))
+  }
+
+  // ---------- 打开 ----------
+
+  async openFolder() {
+    let path: string | null
+    try {
+      path = await this.backend.project.pickFolder()
+    } catch (e) {
+      this.notify('error', 'notice.pickFailed', { error: toShimmerError(e) })
+      return
+    }
+    if (path === null) return
+    await this.guardOpen(async () => {
+      const opened = await this.backend.project.openFolder(path)
+      this.startProject(opened.project, opened.readOnly)
+      this.store.set({ route: { name: 'grid', projectId: opened.project.id } })
+    })
+  }
+
+  async openPhotos() {
+    let paths: readonly string[] | null
+    try {
+      paths = await this.backend.project.pickPhotos()
+    } catch (e) {
+      this.notify('error', 'notice.pickFailed', { error: toShimmerError(e) })
+      return
+    }
+    if (!paths?.length) return
+    await this.guardOpen(async () => {
+      const opened = await this.backend.project.openPhotos(paths)
+      this.startProject(opened.project, opened.readOnly)
+      const first = opened.photoIds[0]
+      this.store.set({ route: first ? { name: 'editor', projectId: opened.project.id, photoId: first } : { name: 'grid', projectId: opened.project.id } })
+    })
+  }
+
+  async openProject(projectId: string, route: Route = { name: 'grid', projectId }) {
+    await this.guardOpen(async () => {
+      const opened = await this.backend.project.openProject(projectId)
+      this.startProject(opened.project, opened.readOnly)
+      this.store.set({ route })
+    }, projectId)
+  }
+
+  private async guardOpen(run: () => Promise<void>, projectId?: string) {
+    this.store.set({ opening: true })
+    try {
+      await run()
+    } catch (e) {
+      const error = toShimmerError(e)
+      const retry = projectId ? { key: 'action.retry' as const, run: () => void this.openProject(projectId) } : undefined
+      this.notify('error', 'notice.openFailed', { error, ...(retry ? { action: retry } : {}) })
+      // 打不开时回到首页，不停在空白页
+      if (this.state.route.name !== 'home' && this.state.project?.summary.id !== projectId) this.store.set({ route: { name: 'home' } })
+    } finally {
+      this.store.set({ opening: false })
+    }
+  }
+
+  private startProject(summary: ProjectSummary, readOnly: ProjectView['readOnly']) {
+    this.scanHandle?.cancel()
+    this.store.set({ project: { summary, readOnly, photos: [], scan: 'scanning', scanError: null, selected: null } })
+    if (readOnly === 'locked') this.notify('warning', 'notice.projectLocked')
+    if (readOnly === 'newer-version') this.notify('warning', 'notice.projectNewer')
+    if (summary.kind === 'folder') this.updateSettings({ recent: touchRecent(this.state.settings.recent, summary.id, new Date().toISOString()) })
+    this.scan(summary.id)
+  }
+
+  rescan() {
+    const p = this.state.project
+    if (!p) return
+    this.store.set({ project: { ...p, photos: [], scan: 'scanning', scanError: null } })
+    this.scan(p.summary.id)
+  }
+
+  private scan(projectId: string) {
+    this.scanHandle = this.backend.project.scan(projectId, (e) => {
+      const p = this.state.project
+      if (!p || p.summary.id !== projectId) return
+      if (e.kind === 'batch') this.store.set({ project: { ...p, photos: [...p.photos, ...e.photos] } })
+      else if (e.kind === 'done') this.store.set({ project: { ...p, scan: 'done' } })
+      else {
+        this.store.set({ project: { ...p, scan: 'failed', scanError: e.error } })
+        if (e.error.code !== 'cancelled') this.notify('error', 'notice.scanFailed', { error: e.error, action: { key: 'action.retry', run: () => this.rescan() } })
+      }
+    })
+  }
+
+  closeProject() {
+    this.scanHandle?.cancel()
+    this.store.set({ project: null, route: { name: 'home' } })
+    void this.refreshRecent()
+  }
+
+  // ---------- 照片 ----------
+
+  select(photoId: string | null) {
+    const p = this.state.project
+    if (p && p.selected !== photoId) this.store.set({ project: { ...p, selected: photoId } })
+  }
+
+  photo(photoId: string): PhotoEntry | undefined {
+    return this.state.project?.photos.find((x) => x.id === photoId)
+  }
+
+  /** 编辑页改了文档后更新"已修改"标记，或换成后端返回的新条目 */
+  patchPhoto(photoId: string, patch: Partial<PhotoEntry>) {
+    const p = this.state.project
+    if (!p) return
+    const i = p.photos.findIndex((x) => x.id === photoId)
+    if (i < 0) return
+    const photos = p.photos.slice()
+    photos[i] = { ...photos[i]!, ...patch }
+    this.store.set({ project: { ...p, photos } })
+  }
+
+  bumpThumb(photoId: string) {
+    this.store.set((s) => ({ thumbVersions: { ...s.thumbVersions, [photoId]: (s.thumbVersions[photoId] ?? 0) + 1 } }))
+  }
+
+  async setRating(photoId: string, rating: number) {
+    await this.mark(photoId, { rating }, (pid) => this.backend.project.setRating(pid, photoId, rating))
+  }
+
+  async setFlag(photoId: string, flag: PhotoFlag) {
+    await this.mark(photoId, { flag }, (pid) => this.backend.project.setFlag(pid, photoId, flag))
+  }
+
+  private async mark(photoId: string, patch: Partial<PhotoEntry>, call: (projectId: string) => Promise<PhotoEntry>) {
+    const p = this.state.project
+    const before = this.photo(photoId)
+    if (!p || !before || before.kind !== 'photo') return
+    if (p.readOnly) {
+      this.notify('warning', 'notice.projectReadOnly')
+      return
+    }
+    // 先改界面，失败再改回来
+    this.patchPhoto(photoId, patch)
+    try {
+      const entry = await call(p.summary.id)
+      this.patchPhoto(photoId, entry)
+    } catch (e) {
+      this.patchPhoto(photoId, { rating: before.rating, flag: before.flag })
+      this.notify('error', 'notice.markFailed', { error: toShimmerError(e) })
+    }
+  }
+
+  async createVariant(photoId: string): Promise<PhotoEntry | null> {
+    const p = this.state.project
+    if (!p) return null
+    if (p.readOnly) {
+      this.notify('warning', 'notice.projectReadOnly')
+      return null
+    }
+    try {
+      const entry = await this.backend.project.createVariant(p.summary.id, photoId)
+      this.patchPhoto(photoId, entry)
+      return entry
+    } catch (e) {
+      this.notify('error', 'notice.variantFailed', { error: toShimmerError(e) })
+      return null
+    }
+  }
+
+  // ---------- 设置页 ----------
+
+  async refreshSettingsPage() {
+    try {
+      const [cache, location] = await Promise.all([this.backend.app.cacheInfo(), this.backend.app.projectsLocation()])
+      this.store.set({ cache: { bytes: cache.bytes, clearing: false }, projectsLocation: location })
+    } catch (e) {
+      this.notify('error', 'notice.cacheFailed', { error: toShimmerError(e) })
+    }
+  }
+
+  async clearCache() {
+    this.store.set((s) => ({ cache: { ...s.cache, clearing: true } }))
+    try {
+      const cache = await this.backend.app.clearCache()
+      this.store.set({ cache: { bytes: cache.bytes, clearing: false } })
+      this.notify('success', 'notice.cacheCleared')
+    } catch (e) {
+      this.store.set((s) => ({ cache: { ...s.cache, clearing: false } }))
+      this.notify('error', 'notice.cacheFailed', { error: toShimmerError(e) })
+    }
+  }
+
+  async pickProjectsLocation() {
+    try {
+      const location = await this.backend.app.pickProjectsLocation()
+      if (location !== null) this.store.set({ projectsLocation: location })
+    } catch (e) {
+      this.notify('error', 'notice.pickFailed', { error: toShimmerError(e) })
+    }
+  }
+}

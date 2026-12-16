@@ -71,12 +71,12 @@ interface Scene {
 
 function makeScene(spec: SceneSpec): Scene {
   const r = rng(spec.seed * 2654435761)
-  const hue = [212, 22, 262, 188, 35, 330][spec.seed % 6]! + r() * 16
+  const hue = [212, 22, 248, 188, 35, 8][spec.seed % 6]! + r() * 16
   return {
     p: {
       skyTop: hueRgb(hue, 0.42, 0.24),
       skyMid: hueRgb(hue + 28, 0.5, 0.52),
-      skyLow: hueRgb(hue + 48, 0.78, 0.74),
+      skyLow: hueRgb(hue + 48, 0.6, 0.72),
       sun: hueRgb(45, 1, 0.86),
       far: hueRgb(hue + 8, 0.2, 0.34),
       near: hueRgb(hue - 4, 0.22, 0.2),
@@ -105,9 +105,9 @@ export function renderBase(spec: SceneSpec, region: Region, w: number, h: number
   const du = region.w / w
   const dv = region.h / h
   const aa = Math.max(du, dv * (1 / s.aspect)) * 1.5
-  // 一个原图像素有多大，用来加 100% 时才看得出的细纹理
+  // 细纹理：一点点底噪让直方图连续（真照片都有噪点），放大到 100% 时更明显
   const px = 1 / spec.width
-  const grain = Math.min(1, px / du) * 0.035
+  const grain = 0.012 + Math.min(1, px / du) * 0.03
   let i = 0
   for (let y = 0; y < h; y++) {
     const v = region.y + (y + 0.5) * dv
@@ -168,7 +168,7 @@ export function renderBase(spec: SceneSpec, region: Region, w: number, h: number
         g = mix(mix(g, p.skin[1], kh), p.hair[1], hairK)
         b = mix(mix(b, p.skin[2], kh), p.hair[2], hairK)
       }
-      if (grain > 0.001) {
+      {
         const n = (hash(Math.floor(u * spec.width), Math.floor(v * spec.height)) - 0.5) * grain
         r += n
         g += n

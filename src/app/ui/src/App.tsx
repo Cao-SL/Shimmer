@@ -1,141 +1,177 @@
-import { invoke } from '@tauri-apps/api/core'
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { runBench } from './bench.ts'
+// 应用入口：建模型、选语言和外观、页面路由、窗口就绪。
+// 外壳以测速模式启动时（自动构建里的预览测速）直接进入预览测试页，保持骨架阶段的行为。
+import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import type { Backend } from './backend/api.ts'
+import { FakeBackend } from './backend/fake/index.ts'
+import { DevPreview } from './dev/DevPreview.tsx'
+import { DevStates } from './dev/DevStates.tsx'
 import { translator } from './i18n.ts'
 import { pickLocale } from './locale.ts'
-import { type EngineStatus, type FrameRecord, Preview, type PreviewKind } from './preview.ts'
-
-interface AppInfo {
-  version: string
-  lang: string | null
-  preview: PreviewKind
-  bench: { repeats: number; seconds: number } | null
-}
-
-const EXPOSURE = { min: -5, max: 5, step: 0.01 }
-
-const reportError = (e: unknown) => void invoke('log_error', { message: String(e) }).catch(() => {})
+import { AppModel, type Route } from './model/app.ts'
+import { EditorModel } from './model/editor.ts'
+import { ThumbLoader } from './model/thumbs.ts'
+import { type AppInfo, appInfo, isMac, logError, windowReady } from './platform.ts'
+import { EditorScreen } from './screens/Editor.tsx'
+import { GridScreen } from './screens/Grid.tsx'
+import { HomeScreen } from './screens/Home.tsx'
+import { SettingsScreen } from './screens/Settings.tsx'
+import { Sidebar } from './screens/Sidebar.tsx'
+import { type Services, ServicesContext, useApp, useServices } from './ui/context.tsx'
+import { tokenPx, useShortcuts } from './ui/hooks.ts'
+import { Notices } from './ui/notices.tsx'
 
 export function App() {
-  const canvas = useRef<HTMLCanvasElement>(null)
-  const slider = useRef<HTMLInputElement>(null)
-  const preview = useRef<Preview>(null)
-  const started = useRef(false)
-  const [info, setInfo] = useState<AppInfo>()
-  const [status, setStatus] = useState<EngineStatus>({ state: 'starting' })
-  const [frame, setFrame] = useState<FrameRecord>()
-  const [exposure, setExposure] = useState(0)
-  const [benchRunning, setBenchRunning] = useState(false)
+  const [boot, setBoot] = useState<{ info: AppInfo | null } | null>(null)
+  useEffect(() => {
+    appInfo().then(
+      (info) => setBoot({ info }),
+      (e: unknown) => {
+        logError(`app_info: ${String(e)}`)
+        setBoot({ info: null })
+      },
+    )
+  }, [])
+  if (!boot) return null
+  if (boot.info?.bench) return <DevPreview info={boot.info} standalone />
+  return <Shell info={boot.info} />
+}
 
-  const locale = pickLocale(navigator.languages, info?.lang)
-  const t = useMemo(() => translator(locale), [locale])
+// ---------- 路由和地址栏 ----------
+
+export function routeToHash(r: Route): string {
+  switch (r.name) {
+    case 'grid':
+      return `#/grid/${encodeURIComponent(r.projectId)}`
+    case 'editor':
+      return `#/edit/${encodeURIComponent(r.projectId)}/${encodeURIComponent(r.photoId)}`
+    case 'settings':
+      return '#/settings'
+    case 'dev-states':
+      return '#/dev/states'
+    case 'dev-preview':
+      return '#/dev/preview'
+    default:
+      return '#/'
+  }
+}
+
+export function hashToRoute(hash: string): Route {
+  const parts = hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent)
+  if (parts[0] === 'grid' && parts[1]) return { name: 'grid', projectId: parts[1] }
+  if (parts[0] === 'edit' && parts[1] && parts[2]) return { name: 'editor', projectId: parts[1], photoId: parts[2] }
+  if (parts[0] === 'settings') return { name: 'settings' }
+  if (parts[0] === 'dev' && parts[1] === 'states') return { name: 'dev-states' }
+  if (parts[0] === 'dev' && parts[1] === 'preview') return { name: 'dev-preview' }
+  return { name: 'home' }
+}
+
+declare global {
+  interface Window {
+    /** 假数据阶段给自动测试用（截图、键盘、错误注入），只在假后端时存在 */
+    __shimmer?: { backend: Backend; app: AppModel; editor: EditorModel }
+  }
+}
+
+function Shell({ info }: { info: AppInfo | null }) {
+  const [models] = useState(() => {
+    const backend = new FakeBackend({ storage: window.localStorage })
+    const app = new AppModel(backend)
+    const editor = new EditorModel(app)
+    const thumbs = new ThumbLoader(backend.project)
+    window.__shimmer = { backend, app, editor }
+    return { app, editor, thumbs }
+  })
+  const { app } = models
+  const ready = useApp2(app, (s) => s.ready)
+  const language = useApp2(app, (s) => s.settings.language)
+  const appearance = useApp2(app, (s) => s.settings.appearance)
+
+  const locale = language === 'system' ? pickLocale(navigator.languages, info?.lang) : language
+  const services = useMemo<Services>(() => ({ ...models, t: translator(locale), locale, mac: isMac }), [models, locale])
 
   useEffect(() => {
-    document.documentElement.lang = locale
-    document.title = t('app.title')
-  }, [locale, t])
+    // 从地址栏恢复页面（开发时刷新、截图工具直接打开某一页）
+    app.store.set({ route: hashToRoute(location.hash) })
+    void app.init().then(() => {
+      const r = app.state.route
+      if (r.name === 'grid' || r.name === 'editor') app.navigate(r)
+    })
+    const onHash = () => {
+      const r = hashToRoute(location.hash)
+      if (routeToHash(r) !== routeToHash(app.state.route)) app.navigate(r)
+    }
+    window.addEventListener('hashchange', onHash)
+    const unsub = app.store.subscribe(() => {
+      const h = routeToHash(app.state.route)
+      if (location.hash !== h && !(h === '#/' && location.hash === '')) history.pushState(null, '', h)
+    })
+    return () => {
+      window.removeEventListener('hashchange', onHash)
+      unsub()
+      app.dispose()
+    }
+  }, [app])
 
-  useEffect(() => {
-    // 开发模式下 React 会把副作用跑两次，预览只连接一次
-    if (started.current) return
-    started.current = true
-    void (async () => {
-      const app = await invoke<AppInfo>('app_info')
-      const ready = new Preview(app.preview, canvas.current!)
-      preview.current = ready
-      setInfo(app)
-      let shown = false
-      ready.onStatus = (s) => {
-        setStatus(s)
-        if (s.state === 'ready') ready.submit({ exposure: Number(slider.current?.value ?? 0) }, true)
-        if (s.state === 'failed') void showWindow(app)
-      }
-      ready.onFrame = (f) => {
-        setFrame(f)
-        if (!shown) {
-          shown = true
-          void showWindow(app).then(() => app.bench && bench(ready, app.bench))
-        }
-      }
-      await ready.start()
-    })().catch(reportError)
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    root.lang = locale
+    if (appearance === 'system') delete root.dataset.theme
+    else root.dataset.theme = appearance
+    root.dataset.platform = isMac ? 'mac' : 'win'
+  }, [locale, appearance])
+
+  // 窄窗口（小于 --size-narrow）：侧栏收成图标，检查器可以收起（UI-02 2.2）
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    const update = () => {
+      const narrow = window.innerWidth < tokenPx('--size-narrow')
+      if (narrow) root.dataset.narrow = ''
+      else delete root.dataset.narrow
+    }
+    update()
+    window.addEventListener('resize', update)
+    return () => window.removeEventListener('resize', update)
   }, [])
 
-  async function showWindow(app: AppInfo) {
-    const title = translator(pickLocale(navigator.languages, app.lang))('app.title')
-    await invoke('window_ready', { title })
-  }
-
-  async function bench(p: Preview, opts: { repeats: number; seconds: number }) {
-    setBenchRunning(true)
-    const result = await runBench(p, slider.current!, opts.repeats, opts.seconds)
-    await invoke('bench_save', { result })
-  }
-
-  const submit = (value: number, release: boolean) => preview.current?.submit({ exposure: value }, release)
-
-  const statusLine = () => {
-    if (status.state === 'starting') return t('status.starting')
-    if (status.state === 'failed') return t('status.failed', { message: status.message })
-    const parts = [
-      t('status.renderer', { renderer: status.renderer }),
-      info && t('status.preview', { preview: t(`preview.${info.preview}`) }),
-      t('status.source', { width: status.sourceWidth, height: status.sourceHeight }),
-      frame && t('status.frame', { width: frame.width, height: frame.height, renderMs: frame.renderMs.toFixed(1) }),
-    ]
-    return parts.filter(Boolean).join(' · ')
-  }
+  useEffect(() => {
+    if (!ready) return
+    const t = services.t
+    requestAnimationFrame(() => void windowReady(t('app.title')).catch((e: unknown) => logError(`window_ready: ${String(e)}`)))
+    // 只在第一次就绪时通知外壳
+  }, [ready])
 
   return (
+    <ServicesContext.Provider value={services}>
+      {ready ? <Routes info={info} /> : null}
+      <Notices />
+    </ServicesContext.Provider>
+  )
+}
+
+/** 在提供 ServicesContext 之前订阅应用状态 */
+function useApp2<T>(app: AppModel, select: (s: AppModel['state']) => T): T {
+  return useSyncExternalStore(app.store.subscribe, () => select(app.state))
+}
+
+function Routes({ info }: { info: AppInfo | null }) {
+  const { app } = useServices()
+  const route = useApp((s) => s.route)
+  useShortcuts('other', (id) => {
+    if (id === 'open') void app.openFolder()
+    else if (id === 'settings') app.navigate({ name: 'settings' })
+    else return false
+  })
+  if (route.name === 'editor') return <EditorScreen key="editor" projectId={route.projectId} photoId={route.photoId} />
+  if (route.name === 'dev-preview') return <DevPreview info={info} />
+  return (
     <div className="app">
-      <header className="toolbar">
-        <span className="toolbar-title">{t('app.title')}</span>
-        <span className="toolbar-file">{t('toolbar.testImage')}</span>
-      </header>
-      <main className="canvas-area">
-        <canvas ref={canvas} className="preview" aria-label={t('toolbar.testImage')} />
+      <Sidebar />
+      <main className="main">
+        {route.name === 'home' && <HomeScreen />}
+        {route.name === 'grid' && <GridScreen projectId={route.projectId} />}
+        {route.name === 'settings' && <SettingsScreen info={info} />}
+        {route.name === 'dev-states' && <DevStates />}
       </main>
-      <aside className="inspector" aria-label={t('inspector.title')}>
-        <h2 className="inspector-title">{t('inspector.title')}</h2>
-        <section className="group">
-          <h3 className="group-title">{t('inspector.light')}</h3>
-          <div className="adjust">
-            <label htmlFor="exposure" className="adjust-label">
-              {t('adjust.exposure')}
-            </label>
-            <input
-              ref={slider}
-              id="exposure"
-              type="range"
-              min={EXPOSURE.min}
-              max={EXPOSURE.max}
-              step={EXPOSURE.step}
-              value={exposure}
-              disabled={status.state !== 'ready'}
-              onInput={(e) => {
-                const v = Number(e.currentTarget.value)
-                setExposure(v)
-                submit(v, false)
-              }}
-              onChange={() => {}}
-              onPointerUp={(e) => submit(Number(e.currentTarget.value), true)}
-              onKeyUp={(e) => submit(Number(e.currentTarget.value), true)}
-              onDoubleClick={() => {
-                setExposure(0)
-                submit(0, true)
-              }}
-              title={t('adjust.reset')}
-            />
-            <output htmlFor="exposure" className="adjust-value">
-              {exposure > 0 ? '+' : ''}
-              {exposure.toFixed(2)}
-            </output>
-          </div>
-        </section>
-      </aside>
-      <footer className="statusbar" role="status">
-        {benchRunning ? t('bench.running') : statusLine()}
-      </footer>
     </div>
   )
 }
