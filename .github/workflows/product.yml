@@ -1,0 +1,140 @@
+# 浮光产品的自动构建：两个平台上编译、测试、各项检查，打出未签名的安装包（Windows NSIS、macOS dmg）作为下载项。
+# 检查内容与本地 `tools/dev/verify.ps1 -Mode ci` 相同（同一份脚本）；cargo-deny 在 Linux 任务里单独跑。
+# 每天夜里全量跑一次（不用编译缓存）。GitHub 只在默认分支上按计划运行。
+name: 产品构建
+
+on:
+  push:
+    paths:
+      - src/**
+      - tests/**
+      - tools/dev/**
+      - rustfmt.toml
+      - THIRD-PARTY-NOTICES.md
+      - .github/workflows/product.yml
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "0 18 * * *" # 北京时间 02:00
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  RUST_VERSION: "1.100.1"
+  NODE_VERSION: "22"
+
+jobs:
+  licenses:
+    name: Rust 依赖许可证（cargo-deny）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: 取 cargo-deny（固定版本，核对校验值）
+        env:
+          VERSION: 0.22.3
+          SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+        run: |
+          name="cargo-deny-$VERSION-x86_64-unknown-linux-musl"
+          curl -fsSL --retry 3 "https://github.com/EmbarkStudios/cargo-deny/releases/download/$VERSION/$name.tar.gz" -o "$RUNNER_TEMP/deny.tgz"
+          echo "$SHA256  $RUNNER_TEMP/deny.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/deny.tgz" -C "$RUNNER_TEMP"
+          rm "$RUNNER_TEMP/deny.tgz"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: 检查
+        run: cargo deny --manifest-path src/Cargo.toml --locked --config src/deny.toml check licenses bans sources
+
+  build:
+    name: 构建（${{ matrix.name }}）
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            bundle: nsis
+            artifact: src/target/release/bundle/nsis/*.exe
+          - name: macOS
+            os: macos-latest
+            bundle: dmg
+            artifact: src/target/release/bundle/dmg/*.dmg
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # 夜间全量不用缓存，从头编译
+      - id: cargo
+        if: github.event_name != 'schedule'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src/target
+          key: product-${{ matrix.os }}-${{ hashFiles('src/Cargo.lock') }}
+          restore-keys: product-${{ matrix.os }}-
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: 工具链
+        run: |
+          rustup toolchain install $env:RUST_VERSION --profile minimal --component clippy,rustfmt
+          rustup default $env:RUST_VERSION
+          rustc -vV
+          $pm = node -p "require('./src/app/ui/package.json').packageManager"
+          npm install -g $pm
+          pnpm -v
+
+      - name: 验证（与本地 verify.ps1 -Mode ci 相同）
+        run: ./tools/dev/verify.ps1 -Mode ci -Skip cargo-deny
+
+      - name: 打安装包（未签名）
+        id: bundle
+        working-directory: src/app/src-tauri
+        run: node ../ui/node_modules/@tauri-apps/cli/tauri.js build --ci --bundles ${{ matrix.bundle }}
+
+      # 全部编译成功才存：同一个键只能存一次
+      - if: ${{ steps.bundle.outcome == 'success' && github.event_name != 'schedule' && steps.cargo.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src/target
+          key: ${{ steps.cargo.outputs.cache-primary-key }}
+
+      - name: 联网检查和日志检查（发布版程序运行 60 秒）
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --manifest-path src/Cargo.toml --locked --release -p shimmer-net-check
+          $out = Join-Path $env:RUNNER_TEMP 'net-check'
+          $env:CARGO_TARGET_DIR = 'src/target'
+          ./tools/dev/net-check.ps1 -Exe src/target/release/shimmer.exe -Seconds 60 -OutDir $out
+          $netCode = $LASTEXITCODE
+          ./tools/dev/check-log.ps1 -LogDir (Join-Path $out 'data/logs')
+          if ($netCode -ne 0 -or $LASTEXITCODE -ne 0) { exit 1 }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Shimmer-${{ matrix.name }}-unsigned
+          path: ${{ matrix.artifact }}
+          if-no-files-found: error
+          retention-days: 14

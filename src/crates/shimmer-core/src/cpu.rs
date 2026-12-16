@@ -33,8 +33,8 @@ pub(crate) fn develop(src: &LinearImage, p: &Params) -> Result<Rgba8Image> {
     let mut data = zeros(src.data.len())?;
     parallel_rows(&mut data, src.width as usize * 4, |first, part| {
         let input = &src.data[first * src.width as usize * 4..];
-        for (out, px) in part.chunks_exact_mut(4).zip(input.chunks_exact(4)) {
-            out.copy_from_slice(&develop_pixel([px[0], px[1], px[2]], &shade));
+        for (out, px) in part.as_chunks_mut::<4>().0.iter_mut().zip(input.as_chunks::<4>().0) {
+            *out = develop_pixel([px[0], px[1], px[2]], &shade);
         }
     });
     Ok(Rgba8Image { width: src.width, height: src.height, data })

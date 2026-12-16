@@ -3,7 +3,7 @@ use shimmer_core::{AutoRenderer, PREVIEW_LEVELS, Params, PreviewSource, Renderer
 use std::sync::Arc;
 
 fn mean(data: &[u8]) -> f64 {
-    data.chunks_exact(4).map(|p| p[1] as f64).sum::<f64>() / (data.len() / 4) as f64
+    data.as_chunks::<4>().0.iter().map(|p| p[1] as f64).sum::<f64>() / (data.len() / 4) as f64
 }
 
 #[test]

@@ -47,8 +47,8 @@ impl FrameInfo {
     pub fn header(&self) -> [u8; HEADER_LEN] {
         let mut h = [0u8; HEADER_LEN];
         let fields = [self.seq, self.width, self.height, self.slot, self.queue_ms.to_bits(), self.render_ms.to_bits()];
-        for (chunk, v) in h.chunks_exact_mut(4).zip(fields) {
-            chunk.copy_from_slice(&v.to_le_bytes());
+        for (chunk, v) in h.as_chunks_mut::<4>().0.iter_mut().zip(fields) {
+            *chunk = v.to_le_bytes();
         }
         h
     }

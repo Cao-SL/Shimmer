@@ -1,0 +1,39 @@
+# 依赖检查（cargo-deny），只管 Rust 依赖；界面依赖由 tools/dev/deps-inventory.mjs 检查。
+# 规则沿用 prototypes/tech-validation/deny.toml（ADR-0005 第 5 条、ADR-0007 第 8 条）：
+# 不在允许清单里的许可证一律失败：GPL、AGPL、许可证不明，以及 LGPL（Rust 库都是静态链接）。
+# 运行：cargo deny --manifest-path src/Cargo.toml --locked --config src/deny.toml check licenses bans sources
+# （advisories 要从 GitHub 下载漏洞库，没有放进检查，见 BUILD-20261216-01 执行记录）
+
+[graph]
+targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
+
+[licenses]
+allow = ["Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MIT", "MPL-2.0", "Unicode-3.0", "Zlib"]
+include-dev = true
+unused-allowed-license = "allow"
+
+# 本仓库自己的包（publish = false）用浮光自己的许可证，不查
+[licenses.private]
+ignore = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[bans]
+multiple-versions = "allow"
+# 应用不联网（铁律 7）：不引入 HTTP 客户端。真要联网的功能（如 N13 大模型接入）走变更，届时在这里单独放行
+deny = [
+    { crate = "reqwest", reason = "应用不联网" },
+    { crate = "ureq", reason = "应用不联网" },
+    { crate = "hyper", reason = "应用不联网" },
+    { crate = "isahc", reason = "应用不联网" },
+    { crate = "curl", reason = "应用不联网" },
+    { crate = "attohttpc", reason = "应用不联网" },
+    { crate = "surf", reason = "应用不联网" },
+]
+
+# 这个功能会在编译时下载别人编译好的 ONNX Runtime
+[[bans.features]]
+crate = "ort"
+deny = ["download-binaries"]
