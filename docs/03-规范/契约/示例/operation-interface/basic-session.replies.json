@@ -1,0 +1,327 @@
+[
+  {
+    "apiVersion": "1.0",
+    "ok": true,
+    "result": {
+      "kind": "edited",
+      "revision": 1,
+      "changed": true,
+      "canUndo": true,
+      "canRedo": false,
+      "createdIds": [
+        "op1"
+      ]
+    }
+  },
+  {
+    "apiVersion": "1.0",
+    "ok": true,
+    "result": {
+      "kind": "edited",
+      "revision": 2,
+      "changed": true,
+      "canUndo": true,
+      "canRedo": false
+    }
+  },
+  {
+    "apiVersion": "1.0",
+    "ok": true,
+    "result": {
+      "kind": "edited",
+      "revision": 3,
+      "changed": true,
+      "canUndo": true,
+      "canRedo": false,
+      "createdIds": [
+        "sky"
+      ]
+    }
+  },
+  {
+    "apiVersion": "1.0",
+    "ok": true,
+    "result": {
+      "kind": "edited",
+      "revision": 4,
+      "changed": true,
+      "canUndo": true,
+      "canRedo": false,
+      "createdIds": [
+        "op2"
+      ]
+    }
+  },
+  {
+    "apiVersion": "1.0",
+    "ok": true,
+    "result": {
+      "kind": "edited",
+      "revision": 5,
+      "changed": true,
+      "canUndo": true,
+      "canRedo": false
+    }
+  },
+  {
+    "apiVersion": "1.0",
+    "ok": true,
+    "result": {
+      "kind": "edited",
+      "revision": 6,
+      "changed": true,
+      "canUndo": true,
+      "canRedo": false,
+      "createdIds": [
+        "L3"
+      ]
+    }
+  },
+  {
+    "apiVersion": "1.0",
+    "ok": true,
+    "result": {
+      "kind": "edited",
+      "revision": 7,
+      "changed": true,
+      "canUndo": true,
+      "canRedo": false,
+      "createdIds": [
+        "op4"
+      ]
+    }
+  },
+  {
+    "apiVersion": "1.0",
+    "ok": true,
+    "result": {
+      "kind": "edited",
+      "revision": 8,
+      "changed": true,
+      "canUndo": true,
+      "canRedo": false
+    }
+  },
+  {
+    "apiVersion": "1.0",
+    "ok": true,
+    "result": {
+      "kind": "edited",
+      "revision": 9,
+      "changed": true,
+      "canUndo": true,
+      "canRedo": false
+    }
+  },
+  {
+    "apiVersion": "1.0",
+    "ok": true,
+    "result": {
+      "kind": "edited",
+      "revision": 10,
+      "changed": true,
+      "canUndo": true,
+      "canRedo": false
+    }
+  },
+  {
+    "apiVersion": "1.0",
+    "ok": true,
+    "result": {
+      "kind": "edited",
+      "revision": 11,
+      "changed": true,
+      "canUndo": true,
+      "canRedo": false,
+      "createdIds": [
+        "fix"
+      ]
+    }
+  },
+  {
+    "apiVersion": "1.0",
+    "ok": true,
+    "result": {
+      "kind": "edited",
+      "revision": 12,
+      "changed": true,
+      "canUndo": true,
+      "canRedo": false
+    }
+  },
+  {
+    "apiVersion": "1.0",
+    "ok": true,
+    "result": {
+      "kind": "edited",
+      "revision": 13,
+      "changed": true,
+      "canUndo": true,
+      "canRedo": true
+    }
+  },
+  {
+    "apiVersion": "1.0",
+    "ok": true,
+    "result": {
+      "kind": "edited",
+      "revision": 14,
+      "changed": true,
+      "canUndo": true,
+      "canRedo": true
+    }
+  },
+  {
+    "apiVersion": "1.0",
+    "ok": true,
+    "result": {
+      "kind": "edited",
+      "revision": 15,
+      "changed": true,
+      "canUndo": true,
+      "canRedo": true
+    }
+  },
+  {
+    "apiVersion": "1.0",
+    "ok": true,
+    "result": {
+      "kind": "edited",
+      "revision": 16,
+      "changed": true,
+      "canUndo": true,
+      "canRedo": false,
+      "createdIds": [
+        "op5",
+        "op6"
+      ]
+    }
+  },
+  {
+    "apiVersion": "1.0",
+    "ok": false,
+    "error": {
+      "code": "paramOutOfRange",
+      "field": "params.exposure",
+      "args": {
+        "max": 10.0,
+        "min": -10.0,
+        "value": 12.0
+      },
+      "message": "参数 exposure 的值 12 超出范围 -10～10"
+    }
+  },
+  {
+    "apiVersion": "1.0",
+    "ok": false,
+    "error": {
+      "code": "baseLayerLocked",
+      "field": "commands[1].layerId",
+      "message": "基础调整图层不能删除"
+    }
+  },
+  {
+    "apiVersion": "1.0",
+    "ok": true,
+    "result": {
+      "kind": "edited",
+      "revision": 17,
+      "changed": true,
+      "canUndo": true,
+      "canRedo": false,
+      "warnings": [
+        {
+          "code": "outsideSuggestedRange",
+          "field": "params.exposure",
+          "args": {
+            "softMax": 5.0,
+            "softMin": -5.0,
+            "value": 7.0
+          },
+          "message": "参数 exposure 的值 7 超出建议范围 -5～5"
+        }
+      ]
+    }
+  },
+  {
+    "apiVersion": "1.0",
+    "ok": true,
+    "result": {
+      "kind": "edited",
+      "revision": 18,
+      "changed": true,
+      "canUndo": true,
+      "canRedo": false
+    }
+  },
+  {
+    "apiVersion": "1.0",
+    "ok": true,
+    "result": {
+      "kind": "history",
+      "history": {
+        "entries": [
+          {
+            "command": "setOperation",
+            "label": "setOperation adjust.tone"
+          },
+          {
+            "command": "setOperation",
+            "label": "setOperation adjust.tone"
+          },
+          {
+            "command": "addLayer",
+            "label": "addLayer adjustment"
+          },
+          {
+            "command": "setOperation",
+            "label": "setOperation adjust.tone"
+          },
+          {
+            "command": "setMask",
+            "label": "setMask sky"
+          },
+          {
+            "command": "addLayer",
+            "label": "addLayer adjustment"
+          },
+          {
+            "command": "setOperation",
+            "label": "setOperation adjust.color"
+          },
+          {
+            "command": "moveLayer",
+            "label": "moveLayer L3"
+          },
+          {
+            "command": "setLayer",
+            "label": "setLayer sky"
+          },
+          {
+            "command": "setLayer",
+            "label": "setLayer L3"
+          },
+          {
+            "command": "addLayer",
+            "label": "addLayer retouch"
+          },
+          {
+            "command": "batch",
+            "label": "暖色"
+          },
+          {
+            "command": "setOperation",
+            "label": "setOperation adjust.tone"
+          },
+          {
+            "command": "removeOperation",
+            "label": "removeOperation adjust.color"
+          }
+        ],
+        "position": 14,
+        "canUndo": true,
+        "canRedo": false
+      }
+    }
+  }
+]

@@ -1,0 +1,437 @@
+{
+  "$comment": "由 shimmer-contract 的 contract-gen 从 Rust 类型生成，不要手改。",
+  "$defs": {
+    "ChoiceOption": {
+      "description": "一个选项。",
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/Text"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "value",
+        "label"
+      ],
+      "type": "object"
+    },
+    "FormatVersion": {
+      "description": "格式版本，写成\"主.次\"，如 \"1.0\"。",
+      "pattern": "^[0-9]{1,9}\\.[0-9]{1,9}$",
+      "type": "string"
+    },
+    "LayerKind": {
+      "description": "图层种类：adjustment 调整图层，retouch 修复图层，pixel 像素图层。",
+      "enum": [
+        "adjustment",
+        "retouch",
+        "pixel"
+      ],
+      "type": "string"
+    },
+    "LayerKindSpec": {
+      "description": "一种图层的说明和它特有的属性。",
+      "properties": {
+        "description": {
+          "$ref": "#/$defs/Text"
+        },
+        "kind": {
+          "$ref": "#/$defs/LayerKind"
+        },
+        "name": {
+          "$ref": "#/$defs/Text"
+        },
+        "properties": {
+          "description": "这种图层特有的属性（如像素图层的位置、缩放、旋转）。",
+          "items": {
+            "$ref": "#/$defs/ParamSpec"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "kind",
+        "name",
+        "description",
+        "properties"
+      ],
+      "type": "object"
+    },
+    "OperationSpec": {
+      "description": "一种操作的登记。",
+      "properties": {
+        "description": {
+          "$ref": "#/$defs/Text"
+        },
+        "implemented": {
+          "description": "内核是否已有算法（运行时由内核报告）。没有算法的操作界面上不出现。",
+          "type": "boolean"
+        },
+        "layerKinds": {
+          "description": "能放在哪种图层里。",
+          "items": {
+            "$ref": "#/$defs/LayerKind"
+          },
+          "type": "array"
+        },
+        "localizable": {
+          "description": "能否只作用于蒙版选中的局部（放进带蒙版的图层）。",
+          "type": "boolean"
+        },
+        "name": {
+          "$ref": "#/$defs/Text"
+        },
+        "opVersion": {
+          "description": "操作版本。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "order": {
+          "description": "图层内的处理顺序，小的先做。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "params": {
+          "items": {
+            "$ref": "#/$defs/ParamSpec"
+          },
+          "type": "array"
+        },
+        "target": {
+          "$ref": "#/$defs/TargetRule",
+          "description": "是否需要目标（几何快照）。"
+        },
+        "type": {
+          "description": "类型名，\"种类.名称\"。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "opVersion",
+        "layerKinds",
+        "order",
+        "localizable",
+        "target",
+        "name",
+        "description",
+        "params",
+        "implemented"
+      ],
+      "type": "object"
+    },
+    "ParamKind": {
+      "description": "参数的取值规则，按 `type` 区分。",
+      "oneOf": [
+        {
+          "description": "数字。超出硬范围 `min`～`max` 被拒绝；超出建议范围 `softMin`～`softMax` 给出提示但允许。",
+          "properties": {
+            "default": {
+              "format": "double",
+              "type": "number"
+            },
+            "max": {
+              "format": "double",
+              "type": "number"
+            },
+            "min": {
+              "format": "double",
+              "type": "number"
+            },
+            "softMax": {
+              "format": "double",
+              "type": "number"
+            },
+            "softMin": {
+              "format": "double",
+              "type": "number"
+            },
+            "step": {
+              "format": "double",
+              "type": "number"
+            },
+            "type": {
+              "const": "number",
+              "type": "string"
+            },
+            "unit": {
+              "$ref": "#/$defs/Unit"
+            }
+          },
+          "required": [
+            "type",
+            "unit",
+            "min",
+            "max",
+            "softMin",
+            "softMax",
+            "default",
+            "step"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "开关。",
+          "properties": {
+            "default": {
+              "type": "boolean"
+            },
+            "type": {
+              "const": "bool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "default"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "选项之一。",
+          "properties": {
+            "default": {
+              "type": "string"
+            },
+            "options": {
+              "items": {
+                "$ref": "#/$defs/ChoiceOption"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "choice",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "options",
+            "default"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "曲线：2～`maxPoints` 个控制点，x、y 都在 0～1，x 严格递增。",
+          "properties": {
+            "default": {
+              "items": {
+                "items": {
+                  "format": "double",
+                  "type": "number"
+                },
+                "maxItems": 2,
+                "minItems": 2,
+                "type": "array"
+              },
+              "type": "array"
+            },
+            "maxPoints": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "type": {
+              "const": "curve",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "default",
+            "maxPoints"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "一个点（原图坐标）。",
+          "properties": {
+            "default": {
+              "items": {
+                "format": "double",
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "type": {
+              "const": "point",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "default"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "资产引用；默认未设置（null）。",
+          "properties": {
+            "mediaTypes": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "asset",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "mediaTypes"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ParamSpec": {
+      "description": "一个参数的登记。",
+      "properties": {
+        "description": {
+          "$ref": "#/$defs/Text"
+        },
+        "label": {
+          "$ref": "#/$defs/Text"
+        },
+        "name": {
+          "description": "参数名（文档里的键），camelCase。",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/ParamKind",
+          "description": "取值规则。"
+        }
+      },
+      "required": [
+        "name",
+        "label",
+        "description",
+        "value"
+      ],
+      "type": "object"
+    },
+    "TargetRule": {
+      "description": "操作是否需要目标（几何快照）。",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "不需要目标。",
+          "type": "string"
+        },
+        {
+          "const": "optional",
+          "description": "可以带目标。",
+          "type": "string"
+        },
+        {
+          "const": "required",
+          "description": "必须带目标。",
+          "type": "string"
+        }
+      ]
+    },
+    "Text": {
+      "description": "中英文两种文字。",
+      "properties": {
+        "en": {
+          "type": "string"
+        },
+        "zh": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "zh",
+        "en"
+      ],
+      "type": "object"
+    },
+    "Unit": {
+      "description": "参数的单位。",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "无单位的强度，通常是 −100～100 或 0～100。",
+          "type": "string"
+        },
+        {
+          "const": "ev",
+          "description": "曝光档（EV）。",
+          "type": "string"
+        },
+        {
+          "const": "kelvin",
+          "description": "开尔文。",
+          "type": "string"
+        },
+        {
+          "const": "degrees",
+          "description": "角度（度）。",
+          "type": "string"
+        },
+        {
+          "const": "pixels",
+          "description": "像素（按原图）。",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "登记表导出的机器可读文件：界面、测试和以后生成大模型工具定义都读它。",
+  "properties": {
+    "format": {
+      "description": "固定为 `\"shimmer.registry\"`。",
+      "type": "string"
+    },
+    "formatVersion": {
+      "$ref": "#/$defs/FormatVersion"
+    },
+    "layerKinds": {
+      "description": "图层种类。",
+      "items": {
+        "$ref": "#/$defs/LayerKindSpec"
+      },
+      "type": "array"
+    },
+    "layerProperties": {
+      "description": "所有图层共有的属性：不透明度、混合模式。",
+      "items": {
+        "$ref": "#/$defs/ParamSpec"
+      },
+      "type": "array"
+    },
+    "maskShapes": {
+      "description": "蒙版形状的种类。",
+      "items": {
+        "$ref": "#/$defs/ChoiceOption"
+      },
+      "type": "array"
+    },
+    "operations": {
+      "description": "全部操作，按\"图层种类、处理顺序、类型名\"排列。",
+      "items": {
+        "$ref": "#/$defs/OperationSpec"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "format",
+    "formatVersion",
+    "operations",
+    "layerKinds",
+    "layerProperties",
+    "maskShapes"
+  ],
+  "title": "浮光 操作登记表导出文件 v1.0",
+  "type": "object"
+}

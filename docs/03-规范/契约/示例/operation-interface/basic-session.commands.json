@@ -1,0 +1,169 @@
+[
+  {
+    "cmd": "setOperation",
+    "layerId": "base",
+    "type": "adjust.tone",
+    "params": {
+      "exposure": 0.5
+    }
+  },
+  {
+    "cmd": "setOperation",
+    "layerId": "base",
+    "type": "adjust.tone",
+    "params": {
+      "contrast": 10.0,
+      "exposure": 0.7
+    }
+  },
+  {
+    "cmd": "addLayer",
+    "layer": {
+      "kind": "adjustment",
+      "id": "sky",
+      "name": "天空"
+    }
+  },
+  {
+    "cmd": "setOperation",
+    "layerId": "sky",
+    "type": "adjust.tone",
+    "params": {
+      "exposure": -0.6,
+      "highlights": -30.0
+    }
+  },
+  {
+    "cmd": "setMask",
+    "layerId": "sky",
+    "mask": {
+      "parts": [
+        {
+          "mode": "add",
+          "feather": 0.1,
+          "shape": {
+            "kind": "linearGradient",
+            "start": [
+              0.5,
+              0.0
+            ],
+            "end": [
+              0.5,
+              0.45
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "cmd": "addLayer",
+    "layer": {
+      "kind": "adjustment"
+    }
+  },
+  {
+    "cmd": "setOperation",
+    "layerId": "L3",
+    "type": "adjust.color",
+    "params": {
+      "saturation": -20.0
+    }
+  },
+  {
+    "cmd": "moveLayer",
+    "layerId": "L3",
+    "index": 1
+  },
+  {
+    "cmd": "setLayer",
+    "layerId": "sky",
+    "opacity": 0.75,
+    "blendMode": "multiply"
+  },
+  {
+    "cmd": "setLayer",
+    "layerId": "L3",
+    "enabled": false
+  },
+  {
+    "cmd": "addLayer",
+    "layer": {
+      "kind": "retouch",
+      "id": "fix"
+    }
+  },
+  {
+    "cmd": "removeLayer",
+    "layerId": "fix"
+  },
+  {
+    "cmd": "undo"
+  },
+  {
+    "cmd": "undo"
+  },
+  {
+    "cmd": "redo"
+  },
+  {
+    "cmd": "batch",
+    "label": "暖色",
+    "commands": [
+      {
+        "cmd": "setOperation",
+        "layerId": "base",
+        "type": "adjust.whiteBalance",
+        "params": {
+          "temperature": 15.0
+        }
+      },
+      {
+        "cmd": "setOperation",
+        "layerId": "base",
+        "type": "adjust.color",
+        "params": {
+          "vibrance": 10.0
+        }
+      }
+    ]
+  },
+  {
+    "cmd": "setOperation",
+    "layerId": "base",
+    "type": "adjust.tone",
+    "params": {
+      "exposure": 12.0
+    }
+  },
+  {
+    "cmd": "batch",
+    "commands": [
+      {
+        "cmd": "setLayer",
+        "layerId": "sky",
+        "opacity": 0.5
+      },
+      {
+        "cmd": "removeLayer",
+        "layerId": "base"
+      }
+    ]
+  },
+  {
+    "cmd": "setOperation",
+    "layerId": "base",
+    "type": "adjust.tone",
+    "params": {
+      "exposure": 7.0
+    }
+  },
+  {
+    "cmd": "removeOperation",
+    "layerId": "L3",
+    "type": "adjust.color"
+  },
+  {
+    "cmd": "getHistory"
+  }
+]
