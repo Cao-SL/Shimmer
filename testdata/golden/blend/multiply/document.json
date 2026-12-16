@@ -1,0 +1,72 @@
+{
+  "format": "shimmer.edit",
+  "formatVersion": "1.0",
+  "canvas": {
+    "x": 0.0,
+    "y": 0.0,
+    "width": 1.0,
+    "height": 1.0
+  },
+  "develop": {
+    "decode": {
+      "highlights": "clip"
+    },
+    "color": {
+      "profile": "auto",
+      "whiteBalance": {
+        "mode": "asShot"
+      }
+    },
+    "lens": {
+      "enabled": false,
+      "distortion": true,
+      "vignetting": true,
+      "chromaticAberration": true
+    }
+  },
+  "layers": [
+    {
+      "id": "base",
+      "name": "基础调整",
+      "enabled": true,
+      "opacity": 1.0,
+      "blendMode": "normal",
+      "source": {
+        "by": "user"
+      },
+      "content": {
+        "kind": "adjustment",
+        "operations": []
+      }
+    },
+    {
+      "id": "L1",
+      "name": "",
+      "enabled": true,
+      "opacity": 1.0,
+      "blendMode": "multiply",
+      "source": {
+        "by": "user"
+      },
+      "content": {
+        "kind": "pixel",
+        "asset": {
+          "hash": "sha256:d3340c4e60c024ea2cbe093b7435eb2e785ad0aee0e45fb3861e231757970811",
+          "mediaType": "image/png",
+          "width": 256,
+          "height": 192
+        },
+        "center": [
+          0.5,
+          0.5
+        ],
+        "scale": 1.0,
+        "rotation": 0.0
+      }
+    }
+  ],
+  "geometry": {
+    "quarterTurns": 0
+  },
+  "nextId": 1
+}

@@ -1,8 +1,11 @@
-//! 蒙版：若干部分加减组合，每部分可羽化、可反相。本需求只有位图部分。
+//! 蒙版：若干部分加减组合，每部分可羽化、可反相。本需求只有位图部分（契约的其他形状在 N11）。
+//!
+//! 组合规则（写进契约说明）：从全不选（0）开始依次处理各部分；部分的值 m 先羽化、再按需反相（1 − m），
+//! 然后「加」取 max(已有, m)，「减」取 已有 × (1 − m)。
 //!
 //! 蒙版先在自己的分辨率上算成一张 0～1 的灰度图（[`MaskRaster`]），渲染时按原图的归一化坐标
-//! 双线性取样；CPU 和 GPU 取样公式相同。羽化在蒙版分辨率上做（三次盒式模糊，近似高斯），
-//! 半径按蒙版短边的比例给出，所以与预览尺寸无关。
+//! 双线性取样；CPU 和 GPU 取样公式相同。位图铺满整张原图。羽化在蒙版分辨率上做（三次盒式模糊，近似高斯），
+//! 半径按原图长边的比例给出（契约的单位），换算成蒙版像素，所以与预览尺寸无关。
 
 use std::sync::Arc;
 
@@ -61,22 +64,25 @@ pub struct MaskPart {
     pub shape: MaskShape,
     pub op: MaskOp,
     pub invert: bool,
-    /// 羽化半径，占蒙版短边的比例（0～0.5）
+    /// 羽化半径，按原图长边归一化（0～0.5）
     pub feather: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Mask {
     pub parts: Vec<MaskPart>,
-    /// 整个蒙版反相
-    pub invert: bool,
 }
 
-/// 算好的蒙版。尺寸取各部分中最大的位图；没有部分时是 1×1 的 0（反相后为 1）。
+/// 算好的蒙版。尺寸取各部分中最大的位图；没有部分时是 1×1 的 0。
 pub type MaskRaster = Bitmap;
 
 impl Mask {
-    pub fn rasterize(&self) -> Result<MaskRaster> {
+    /// `photo` 是原图（摆正后）的宽高，用来把羽化半径换算成蒙版像素。
+    pub fn rasterize(&self, photo: (u32, u32)) -> Result<MaskRaster> {
+        ensure!(photo.0 > 0 && photo.1 > 0, "原图尺寸为 0");
+        let long = photo.0.max(photo.1) as f32;
+        // 蒙版像素 / 原图像素，两个方向取平均（位图与原图宽高比不同时略有偏差）
+        let per_photo_px = |w: u32, h: u32| (w as f32 / photo.0 as f32 + h as f32 / photo.1 as f32) / 2.0;
         let (mut w, mut h) = (1u32, 1u32);
         for p in &self.parts {
             let MaskShape::Bitmap(b) = &p.shape;
@@ -98,7 +104,7 @@ impl Mask {
                 }
                 v
             };
-            let radius = (p.feather.clamp(0.0, 0.5) * w.min(h) as f32).round() as usize;
+            let radius = (p.feather.clamp(0.0, 0.5) * long * per_photo_px(w, h)).round() as usize;
             if radius > 0 {
                 feather(&mut part, w as usize, h as usize, radius);
             }
@@ -109,9 +115,6 @@ impl Mask {
                     MaskOp::Subtract => *a * (1.0 - m),
                 };
             }
-        }
-        if self.invert {
-            acc.iter_mut().for_each(|a| *a = 1.0 - *a);
         }
         Bitmap::new(w, h, acc)
     }
@@ -153,24 +156,23 @@ mod tests {
     #[test]
     fn 加减反相() {
         let part = |op, invert| MaskPart { shape: MaskShape::Bitmap(half(8, 2)), op, invert, feather: 0.0 };
-        let m = Mask { parts: vec![part(MaskOp::Add, false)], invert: false }.rasterize().unwrap();
+        let m = Mask { parts: vec![part(MaskOp::Add, false)] }.rasterize((8, 2)).unwrap();
         assert_eq!(m.data[0], 1.0);
         assert_eq!(m.data[7], 0.0);
-        let m =
-            Mask { parts: vec![part(MaskOp::Add, false), part(MaskOp::Add, true)], invert: false }.rasterize().unwrap();
+        let m = Mask { parts: vec![part(MaskOp::Add, false), part(MaskOp::Add, true)] }.rasterize((8, 2)).unwrap();
         assert!(m.data.iter().all(|&v| v == 1.0));
-        let m = Mask { parts: vec![part(MaskOp::Add, true), part(MaskOp::Subtract, true)], invert: true }
-            .rasterize()
-            .unwrap();
-        assert!(m.data.iter().all(|&v| v == 1.0));
-        let empty = Mask::default().rasterize().unwrap();
+        // 反相的右半减去反相的右半：什么都不剩
+        let m = Mask { parts: vec![part(MaskOp::Add, true), part(MaskOp::Subtract, true)] }.rasterize((8, 2)).unwrap();
+        assert!(m.data.iter().all(|&v| v == 0.0));
+        let empty = Mask::default().rasterize((8, 2)).unwrap();
         assert_eq!(empty.data, vec![0.0]);
     }
 
     #[test]
     fn 羽化平滑且保持总量() {
-        let p = MaskPart { shape: MaskShape::Bitmap(half(64, 4)), op: MaskOp::Add, invert: false, feather: 0.5 };
-        let m = Mask { parts: vec![p], invert: false }.rasterize().unwrap();
+        let p = MaskPart { shape: MaskShape::Bitmap(half(64, 4)), op: MaskOp::Add, invert: false, feather: 0.05 };
+        // 原图与位图同大，长边 64：羽化 0.05 即半径约 3 像素
+        let m = Mask { parts: vec![p] }.rasterize((64, 4)).unwrap();
         let row = &m.data[..64];
         assert!(row.windows(2).all(|w| w[1] <= w[0] + 1e-6), "单调过渡");
         assert!(row[31] < 1.0 && row[32] > 0.0);

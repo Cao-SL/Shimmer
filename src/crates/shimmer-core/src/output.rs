@@ -327,7 +327,7 @@ pub fn working_profile() -> Result<Profile> {
 
 /// RAW 的基础观感：先整体提亮这么多档，再用肩部曲线把高光平滑地压到 1 以内。
 /// 数值是初值，待用样张的相机内嵌预览校准（见 `CORE-图像内核.md`）；改动要提高渲染版本号并更新 RAW 金样。
-pub const BASE_LOOK_EV: f32 = 0.5;
+pub const BASE_LOOK_EV: f32 = 1.1;
 /// 肩部从这里开始（线性值）。之下是直线，之上按指数逼近 1，在这一点一阶导数连续。
 pub const SHOULDER_START: f32 = 0.8;
 

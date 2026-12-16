@@ -1,4 +1,5 @@
-//! 金样：`testdata/golden/<场景>/<用例>/` 下放 `case.json`（说明、容差、渲染版本）和 `reference.png`（参考图）。
+//! 金样：`testdata/golden/<场景>/<用例>/` 下放 `case.json`（说明、容差、渲染版本）、`reference.png`（参考图）
+//! 和 `document.json`（渲染所用的编辑文档，契约格式；输入图和资产由测试代码生成，见各测试）。
 //!
 //! - 比较：最大绝对差（8 位）、平均和最大 ΔE2000、亮度 SSIM，按 `case.json` 的容差判定。
 //! - 缺参考图时测试失败。`SHIMMER_GOLDEN_UPDATE=missing` 只补缺的；`=场景/用例,场景/用例` 重写列出的。
@@ -112,6 +113,25 @@ pub fn check(
     Outcome { id, passed, message }
 }
 
+/// 用例的编辑文档：与 `document.json` 逐字节比较。文件缺失时按 `SHIMMER_GOLDEN_UPDATE` 的规则补写。
+/// 编辑文档变了说明用例本身变了，参考图也要按受控流程重新确认，所以这里不自动改写。
+pub fn check_document(scene: &str, case: &str, json: &str) -> Option<Outcome> {
+    let id = format!("{scene}/{case}");
+    let path = root().join(scene).join(case).join("document.json");
+    let (fill_missing, rewrite) = update_mode(&id);
+    if rewrite || (!path.exists() && fill_missing) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, json).unwrap();
+        return None;
+    }
+    let fail = |message: String| Some(Outcome { id: format!("{id}（编辑文档）"), passed: false, message });
+    match std::fs::read_to_string(&path) {
+        // 仓库里的文本文件可能被换成 CRLF
+        Ok(old) if old.replace("\r\n", "\n") == json => None,
+        Ok(_) => fail("编辑文档与 document.json 不同".into()),
+        Err(e) => fail(format!("读不到 document.json：{e}")),
+    }
+}
 /// 汇总：打印每个用例，有失败就 panic
 pub fn assert_all(outcomes: &[Outcome]) {
     let mut failed = 0;

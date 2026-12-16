@@ -42,6 +42,8 @@ struct Layer {
     mask: u32,
     pixels: u32,
     pad: u32,
+    place0: vec4<f32>,
+    place1: vec4<f32>,
 }
 
 @group(0) @binding(0) var<storage, read> src: array<vec4<f32>>;
@@ -341,7 +343,12 @@ fn layer_pixel(l: Layer, below: vec3<f32>, u: f32, v: f32) -> vec3<f32> {
     }
     var top: vec3<f32>;
     if ((l.flags & FLAG_PIXELS) != 0u) {
-        let p = sample_pixels(l.pixels, u, v);
+        let lu = dot(l.place0.xyz, vec3<f32>(u, v, 1.0));
+        let lv = dot(l.place1.xyz, vec3<f32>(u, v, 1.0));
+        if (lu < 0.0 || lu > 1.0 || lv < 0.0 || lv > 1.0) {
+            return below;
+        }
+        let p = sample_pixels(l.pixels, lu, lv);
         amount = amount * clamp(p.w, 0.0, 1.0);
         top = p.xyz;
     } else {

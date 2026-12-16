@@ -309,3 +309,28 @@ fn 打开照片不改动原文件() {
     let missing = d.decode_file(&dir.join("不存在.png"), Want::Image, &CancelToken::new());
     assert!(matches!(missing, Err(Failure::Io(_))));
 }
+
+/// 缩略图（给图库缓存）：从字节和从流出图结果相同；扩展名说是 RAW 但内容是 JPEG 时，取不到预览就整图解码
+#[test]
+fn 从字节出缩略图() {
+    let (w, h) = (64u32, 48u32);
+    let data: Vec<u8> = (0..w * h).flat_map(|_| [200u8, 100, 50]).collect();
+    let file = png(PngSpec::rgb8(w, h, &data));
+    let mut d = decoder();
+    let t = d.thumbnail_bytes(&file, "png", 32, &CancelToken::new()).unwrap();
+    assert_eq!((t.width, t.height, t.from_preview), (32, 24, false));
+    assert_eq!(t.format, shimmer_decode::proto::Format::Png);
+    assert!(t.rgba.as_chunks::<4>().0.iter().all(|p| max_diff8(p, &[200, 100, 50, 255]) <= 1), "{:?}", &t.rgba[..4]);
+    let mut reader = std::io::Cursor::new(file.clone());
+    let r = d.thumbnail_reader(&mut reader, "png", 32, 1 << 20, &CancelToken::new()).unwrap();
+    assert_eq!(r, t);
+    // 不放大
+    let big = d.thumbnail_bytes(&file, "png", 4096, &CancelToken::new()).unwrap();
+    assert_eq!((big.width, big.height), (w, h));
+    // 超过上限
+    let mut reader = std::io::Cursor::new(file);
+    assert!(matches!(d.thumbnail_reader(&mut reader, "png", 32, 10, &CancelToken::new()), Err(Failure::Io(_))));
+    let j = d.thumbnail_bytes(&jpeg::encode(w, h, 3, &data, &[]), "nef", 16, &CancelToken::new()).unwrap();
+    assert_eq!((j.width, j.height, j.from_preview), (16, 12, false));
+    assert_eq!(j.format, shimmer_decode::proto::Format::Jpeg);
+}

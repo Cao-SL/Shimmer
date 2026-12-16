@@ -17,8 +17,15 @@ pub struct Histogram {
 
 /// 编码值（0～1）的直方图。第 i 格是量化到 8 位后等于 i 的像素数。
 pub fn histogram(encoded: &[[f32; 4]]) -> Histogram {
-    let mut channels: [Vec<u32>; 4] = std::array::from_fn(|_| vec![0; BINS]);
-    let bin = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as usize;
+    histogram_bins(encoded, BINS)
+}
+
+/// 任意格数（≥ 1）：第 i 格是 round(v × (格数 − 1)) == i 的像素数。256 格时与 8 位量化相同。
+pub fn histogram_bins(encoded: &[[f32; 4]], bins: usize) -> Histogram {
+    let bins = bins.max(1);
+    let mut channels: [Vec<u32>; 4] = std::array::from_fn(|_| vec![0; bins]);
+    let top = (bins - 1) as f32;
+    let bin = |v: f32| (v.clamp(0.0, 1.0) * top + 0.5) as usize;
     for p in encoded {
         for c in 0..3 {
             channels[c][bin(p[c])] += 1;
@@ -91,6 +98,10 @@ mod tests {
         assert_eq!(h.channels[2][255], 2);
         assert_eq!(h.channels[3][255], 1);
         assert!(h.channels.iter().all(|c| c.iter().sum::<u32>() == 2));
+        let h = histogram_bins(&px, 3);
+        assert_eq!(h.channels[0], vec![1, 0, 1]);
+        assert_eq!(h.channels[1], vec![0, 1, 1]);
+        assert_eq!(histogram_bins(&px, 1).channels[2], vec![2]);
     }
 
     #[test]

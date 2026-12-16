@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use common::{Base, Sample, bad_file, samples, sha256_hex};
 use serde_json::json;
-use shimmer_core::adjust::{Adjustments, Tone};
-use shimmer_core::doc::{EditDoc, Layer};
+use shimmer_contract::EditDocument;
+use shimmer_core::doc::Assets;
+use shimmer_core::doc::build::{adjustment_layer, operation};
 use shimmer_core::output::{OutputSpace, OutputTransform};
 use shimmer_core::pipeline::{CpuPipeline, View, prepare, render_tiles};
 use shimmer_core::source::Pyramid;
@@ -96,7 +97,7 @@ fn 样张解码与默认渲染() {
         let t = Instant::now();
         let pyramid = Pyramid::build(Arc::clone(&source)).unwrap();
         let pyramid_ms = t.elapsed().as_secs_f64() * 1000.0;
-        let prep = prepare(&EditDoc::default(), &source.color).unwrap();
+        let prep = prepare(&EditDocument::new(), &source, &Assets::new(), None).unwrap();
         let mut pipe = CpuPipeline::default();
         let view = View::fit(source.width, source.height, 1280);
         let t = Instant::now();
@@ -236,34 +237,35 @@ fn 拖动与全尺寸出图() {
     let source = Arc::new(img.to_source().unwrap());
     let pyramid = Pyramid::build(Arc::clone(&source)).unwrap();
     let srgb = OutputTransform::builtin(OutputSpace::Srgb);
-    let view = View::fit(source.width, source.height, 1280);
     let mut pipe = CpuPipeline::default();
     let secs: u64 = std::env::var("SHIMMER_DRAG_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
-    let base = Layer::adjust(
-        0,
-        Adjustments { tone: Some(Tone { contrast: 20.0, ..Default::default() }), ..Default::default() },
-    );
-    let mut frames = Vec::new();
-    let until = Instant::now() + Duration::from_secs(secs);
-    let mut i = 0u32;
-    while Instant::now() < until {
-        // 拖最上面一层的曝光滑块：−2 档到 +2 档来回
-        let ev = ((i as f32 * 0.05).sin()) * 2.0;
-        let top = Layer::adjust(
-            1,
-            Adjustments { tone: Some(Tone { exposure: ev, ..Default::default() }), ..Default::default() },
-        );
-        let doc = EditDoc { layers: vec![base.clone(), top] };
-        let t = Instant::now();
-        let prep = prepare(&doc, &source.color).unwrap();
-        let px = pipe.render(&pyramid, &prep, view, &srgb).unwrap();
-        frames.push(t.elapsed());
-        std::hint::black_box(px);
-        i += 1;
-    }
-    frames.sort();
-    let pct = |p: f64| frames[((frames.len() as f64 - 1.0) * p).round() as usize];
-    let prep = prepare(&EditDoc { layers: vec![base] }, &source.color).unwrap();
+    let assets = Assets::new();
+    let mut base = EditDocument::new();
+    base.layers[0] = adjustment_layer("base", vec![operation("bt", "adjust.tone", &[("contrast", 20.0)])]);
+    // 拖最上面一层的曝光滑块：−2 档到 +2 档来回。先按长边 1280 拖满时长，再按半分辨率（640）拖 10 秒
+    let mut drag = |edge: u32, secs: u64| {
+        let view = View::fit(source.width, source.height, edge);
+        let mut frames = Vec::new();
+        let until = Instant::now() + Duration::from_secs(secs);
+        let mut i = 0u32;
+        while Instant::now() < until {
+            let ev = ((i as f64 * 0.05).sin()) * 2.0;
+            let mut doc = base.clone();
+            doc.layers.push(adjustment_layer("top", vec![operation("tt", "adjust.tone", &[("exposure", ev)])]));
+            let t = Instant::now();
+            let prep = prepare(&doc, &source, &assets, None).unwrap();
+            let px = pipe.render(&pyramid, &prep, view, &srgb).unwrap();
+            frames.push(t.elapsed());
+            std::hint::black_box(px);
+            i += 1;
+        }
+        frames.sort();
+        frames
+    };
+    let frames = drag(1280, secs);
+    let half = drag(640, 10);
+    let pct = |f: &[Duration], p: f64| f[((f.len() as f64 - 1.0) * p).round() as usize].as_secs_f64() * 1000.0;
+    let prep = prepare(&base, &source, &assets, None).unwrap();
     let t = Instant::now();
     let mut checksum = 0u64;
     render_tiles(&pyramid, &prep, &srgb, 256, 0, |_, _, px| {
@@ -276,8 +278,9 @@ fn 拖动与全尺寸出图() {
     let (main_ws, main_private) = shimmer_decode::own_peak_memory().unwrap_or((0, 0));
     let summary = json!({
         "sample": s.id, "size": [source.width, source.height], "drag_secs": secs, "frames": frames.len(),
-        "frame_p50_ms": pct(0.5).as_secs_f64() * 1000.0, "frame_p95_ms": pct(0.95).as_secs_f64() * 1000.0,
-        "frame_max_ms": frames.last().unwrap().as_secs_f64() * 1000.0,
+        "frame_p50_ms": pct(&frames, 0.5), "frame_p95_ms": pct(&frames, 0.95),
+        "frame_max_ms": pct(&frames, 1.0),
+        "half_frames": half.len(), "half_p50_ms": pct(&half, 0.5), "half_p95_ms": pct(&half, 0.95), "half_max_ms": pct(&half, 1.0),
         "export_16bit_ms": export.as_secs_f64() * 1000.0, "export_checksum": checksum,
         "main_peak_working_set_mb": mb(main_ws), "main_peak_private_mb": mb(main_private), "worker_peak_private_mb": mb(worker_peak),
         "layer_cache_mb": mb(pipe.cache.bytes() as u64),
@@ -288,4 +291,25 @@ fn 拖动与全尺寸出图() {
     }
     // V5 的门槛：主进程和子进程合计不超过 3 GB（子进程在解码完成后已复用或结束，取两者峰值之和，偏保守）
     assert!(main_ws.max(main_private) + worker_peak <= 3 << 30, "内存峰值超过 3 GB");
+}
+
+/// 缩略图（给图库缓存）：RAW 取相机内嵌预览，方向与整图解码一致；记录耗时
+#[test]
+#[ignore = "要样张"]
+fn 缩略图() {
+    let mut d = decoder();
+    let mut rows = Vec::new();
+    for s in listed() {
+        let bytes = std::fs::read(&s.path).unwrap();
+        let hint = s.path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+        let t = Instant::now();
+        let thumb = d.thumbnail_bytes(&bytes, &hint, 512, &CancelToken::new()).unwrap();
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        let full = d.decode_bytes(&bytes, &hint, Want::Image, &CancelToken::new()).unwrap();
+        assert!(thumb.from_preview, "{} 没有用内嵌预览", s.id);
+        assert!(thumb.width.max(thumb.height) <= 512);
+        assert_eq!(thumb.width > thumb.height, full.width > full.height, "{} 缩略图方向与整图不同", s.id);
+        rows.push(json!({ "sample": s.id, "size": [thumb.width, thumb.height], "ms": ms }));
+    }
+    eprintln!("{}", serde_json::to_string_pretty(&rows).unwrap());
 }

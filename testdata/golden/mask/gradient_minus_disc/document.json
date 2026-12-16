@@ -1,0 +1,105 @@
+{
+  "format": "shimmer.edit",
+  "formatVersion": "1.0",
+  "canvas": {
+    "x": 0.0,
+    "y": 0.0,
+    "width": 1.0,
+    "height": 1.0
+  },
+  "develop": {
+    "decode": {
+      "highlights": "clip"
+    },
+    "color": {
+      "profile": "auto",
+      "whiteBalance": {
+        "mode": "asShot"
+      }
+    },
+    "lens": {
+      "enabled": false,
+      "distortion": true,
+      "vignetting": true,
+      "chromaticAberration": true
+    }
+  },
+  "layers": [
+    {
+      "id": "base",
+      "name": "基础调整",
+      "enabled": true,
+      "opacity": 1.0,
+      "blendMode": "normal",
+      "source": {
+        "by": "user"
+      },
+      "content": {
+        "kind": "adjustment",
+        "operations": []
+      }
+    },
+    {
+      "id": "L1",
+      "name": "",
+      "enabled": true,
+      "opacity": 1.0,
+      "blendMode": "normal",
+      "mask": {
+        "parts": [
+          {
+            "mode": "add",
+            "feather": 0.0,
+            "shape": {
+              "kind": "bitmap",
+              "asset": {
+                "hash": "sha256:29eac9a570f0e41b9eb293ee8cee318669d61939f43ff2d4c9138790305d5517",
+                "mediaType": "image/png",
+                "width": 64,
+                "height": 64
+              }
+            }
+          },
+          {
+            "mode": "subtract",
+            "feather": 0.0,
+            "shape": {
+              "kind": "bitmap",
+              "asset": {
+                "hash": "sha256:cd844b61c58aaa3be00788a4a8aad2f970dffec40453298883ef885ad43cee6a",
+                "mediaType": "image/png",
+                "width": 128,
+                "height": 96
+              }
+            }
+          }
+        ]
+      },
+      "source": {
+        "by": "user"
+      },
+      "content": {
+        "kind": "adjustment",
+        "operations": [
+          {
+            "id": "L1c",
+            "type": "adjust.color",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "saturation": -100.0,
+              "vibrance": 0.0
+            },
+            "source": {
+              "by": "user"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "geometry": {
+    "quarterTurns": 0
+  },
+  "nextId": 1
+}

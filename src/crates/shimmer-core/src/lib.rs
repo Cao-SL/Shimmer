@@ -8,7 +8,7 @@
 //!
 //! N06（`CORE-20261216-02`）新增的三段管线在下面这些模块里，设计见 `docs/02-设计/CORE-图像内核.md`：
 //! `color`（色彩数学）、`source`（照片源和缩小图）、`adjust`（调整算法）、`blend`（混合模式）、
-//! `mask`（蒙版）、`output`（观感和输出转换）、`doc`（内部编辑文档）、`pipeline`（CPU 管线）、
+//! `mask`（蒙版）、`output`（观感和输出转换）、`doc`（契约编辑文档 → 内核）、`viewer`（契约的看图和量数）、`pipeline`（CPU 管线）、
 //! `gpu_pipeline`（GPU 管线）、`measure`（量出来的数）、`compare`（图像差异）、`synth`（测试图）。
 //! 上面 N04 的 `Renderer` 一组暂时保留，第二段接入应用外壳时替换。
 mod auto;
@@ -31,6 +31,7 @@ pub mod output;
 pub mod pipeline;
 pub mod source;
 pub mod synth;
+pub mod viewer;
 
 pub use pipeline::RENDER_VERSION;
 

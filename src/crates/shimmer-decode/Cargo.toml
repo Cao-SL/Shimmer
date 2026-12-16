@@ -12,13 +12,15 @@ license-file.workspace = true
 name = "shimmer-decode-worker"
 path = "src/worker/main.rs"
 
-# 库（主进程一侧）只用到 anyhow、log、serde、serde_json、shimmer-core 和平台库；其余只在子进程里用（sha2 只在测试里核对样张）
+# 库（主进程一侧）只用到 anyhow、log、serde、serde_json、shimmer-core、shimmer-contract 和平台库；其余只在子进程里用（sha2 只在测试里核对样张）
 [dependencies]
 anyhow.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 shimmer-core.workspace = true
+# 缩略图按空编辑文档出图
+shimmer-contract.workspace = true
 shimmer-raw-sys.workspace = true
 lcms2.workspace = true
 png.workspace = true

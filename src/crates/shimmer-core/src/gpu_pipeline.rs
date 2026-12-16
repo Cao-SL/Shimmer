@@ -315,59 +315,67 @@ impl AutoPipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adjust::{Adjustments, ColorAdjust, Tone, WhiteBalance};
-    use crate::blend::BlendMode;
+    use shimmer_contract::EditDocument;
+    use shimmer_contract::document::{BlendMode as DocBlend, LayerContent, MaskMode};
+    use shimmer_contract::open::Open;
+
     use crate::compare;
-    use crate::doc::{EditDoc, Layer, LayerContent};
-    use crate::mask::{Mask, MaskOp, MaskPart, MaskShape};
+    use crate::doc::build::{adjustment_layer, bitmap_part, mask, operation, pixel_layer, png_asset};
+    use crate::doc::{AssetImage, Assets};
     use crate::output::OutputSpace;
-    use crate::pipeline::{LayerCache, prepare};
-    use crate::source::SourceColor;
+    use crate::pipeline::{LayerCache, Prepared, prepare};
     use crate::synth;
 
-    fn busy_doc() -> EditDoc {
-        let adj = Adjustments {
-            tone: Some(Tone {
-                exposure: 0.4,
-                contrast: 30.0,
-                highlights: -60.0,
-                shadows: 40.0,
-                whites: 10.0,
-                blacks: -20.0,
-            }),
-            white_balance: Some(WhiteBalance { temperature: 20.0, tint: -10.0 }),
-            color: Some(ColorAdjust { saturation: 15.0, vibrance: 40.0 }),
-        };
-        let mut layers = vec![Layer::adjust(0, adj)];
-        for (i, mode) in BlendMode::ALL.into_iter().enumerate() {
-            let mask = Mask {
-                parts: vec![MaskPart {
-                    shape: MaskShape::Bitmap(Arc::new(synth::disc(0.1 + 0.1 * i as f32, 0.5, 0.3))),
-                    op: MaskOp::Add,
-                    invert: false,
-                    feather: 0.05,
-                }],
-                invert: false,
+    /// 各种东西都用上：三种调整、九种混合模式、羽化的蒙版、摆放各不相同的像素图层
+    fn busy_prepared(pyramid: &Pyramid) -> Prepared {
+        let mut assets = Assets::new();
+        let sweep = png_asset(&"a".repeat(64), 1, 1);
+        assets.insert(&sweep, AssetImage::Color(Arc::new(synth::hue_sweep_alpha())));
+        let mut doc = EditDocument::new();
+        doc.layers[0] = adjustment_layer(
+            "base",
+            vec![
+                operation("wb", "adjust.whiteBalance", &[("temperature", 20.0), ("tint", -10.0)]),
+                operation(
+                    "tone",
+                    "adjust.tone",
+                    &[
+                        ("exposure", 0.4),
+                        ("contrast", 30.0),
+                        ("highlights", -60.0),
+                        ("shadows", 40.0),
+                        ("whites", 10.0),
+                        ("blacks", -20.0),
+                    ],
+                ),
+                operation("color", "adjust.color", &[("saturation", 15.0), ("vibrance", 40.0)]),
+            ],
+        );
+        for (i, mode) in DocBlend::KNOWN.iter().enumerate() {
+            let disc = png_asset(&format!("{i:064x}"), 128, 96);
+            assets.insert(&disc, AssetImage::Gray(Arc::new(synth::disc(0.1 + 0.1 * i as f32, 0.5, 0.3))));
+            let id = format!("L{i}");
+            let mut l = if i % 2 == 0 {
+                let mut l = pixel_layer(&id, sweep.clone());
+                if let Open::Known(LayerContent::Pixel(p)) = &mut l.content {
+                    p.center = [0.3 + 0.05 * i as f64, 0.55];
+                    p.scale = 0.4 + 0.1 * i as f64;
+                    p.rotation = -30.0 + 15.0 * i as f64;
+                }
+                l
+            } else {
+                adjustment_layer(&id, vec![operation(&format!("{id}t"), "adjust.tone", &[("exposure", -0.5)])])
             };
-            layers.push(Layer {
-                id: 10 + i as u64,
-                enabled: true,
-                opacity: 0.7,
-                blend: mode,
-                mask: Some(Arc::new(mask)),
-                content: if i % 2 == 0 {
-                    LayerContent::Pixels(Arc::new(synth::hue_sweep_alpha()))
-                } else {
-                    LayerContent::Adjust(Adjustments {
-                        tone: Some(Tone { exposure: -0.5, ..Default::default() }),
-                        ..Default::default()
-                    })
-                },
-            });
+            l.opacity = 0.7;
+            l.blend_mode = DocBlend::parse(mode);
+            l.mask = Some(mask(vec![bitmap_part(disc, MaskMode::Add, false, 0.03)]));
+            doc.layers.push(l);
         }
-        EditDoc { layers }
+        let prep = prepare(&doc, &pyramid.source, &assets, None).unwrap();
+        assert!(prep.skipped.is_empty(), "{:?}", prep.skipped);
+        assert_eq!(prep.layers.len(), 10);
+        prep
     }
-
     /// V3：软件渲染（WARP）上 GPU 与 CPU 的差异。真实显卡上的数待实测。
     #[test]
     fn gpu_与_cpu_一致() {
@@ -379,7 +387,7 @@ mod tests {
             }
         };
         let pyramid = Pyramid::build(Arc::new(synth::checker())).unwrap();
-        let prep = prepare(&busy_doc(), &SourceColor::Rendered).unwrap();
+        let prep = busy_prepared(&pyramid);
         let view = View::fit(pyramid.source.width, pyramid.source.height, 4096);
         for space in [OutputSpace::Srgb, OutputSpace::DisplayP3] {
             let t = OutputTransform::builtin(space);
@@ -400,7 +408,7 @@ mod tests {
         };
         gpu.destroy_device_for_test();
         let pyramid = Pyramid::build(Arc::new(synth::ramps())).unwrap();
-        let prep = prepare(&busy_doc(), &SourceColor::Rendered).unwrap();
+        let prep = busy_prepared(&pyramid);
         let t = OutputTransform::builtin(OutputSpace::Srgb);
         let view = View::fit(384, 280, 200);
         let got = auto.render(&pyramid, &prep, view, &t).unwrap();

@@ -9,19 +9,21 @@ use std::sync::Arc;
 
 use anyhow::{Result, ensure};
 
-use crate::adjust::{FLAG_PIXELS, LayerUniform, NO_MASK, WbMode, adjust_pixel};
+use shimmer_contract::EditDocument;
+
+use crate::adjust::{FLAG_PIXELS, LayerUniform, NO_MASK, adjust_pixel};
 use crate::blend::{BlendMode, composite};
-use crate::doc::{EditDoc, LayerContent, hash_layer};
+use crate::doc::{Assets, Skipped};
 use crate::image::{Rgba8Image, parallel_rows};
 use crate::mask::MaskRaster;
 use crate::output::{OutputTransform, base_look};
-use crate::source::{Plane, Pyramid, Region, SourceColor};
+use crate::source::{Plane, Pyramid, Region, SourceImage};
 
 /// 渲染算法的版本。任何会改变输出的改动（算法、系数、表的尺寸）都要加一；
 /// 编辑文档记下渲染时的版本，金样也按它区分。
 pub const RENDER_VERSION: u32 = 1;
 
-/// 编译好的图层：系数、蒙版、像素，按从下到上的顺序。关闭的图层不在里面。
+/// 编译好的图层：系数、蒙版、像素，按从下到上的顺序（RAW 的自定义白平衡在最前）。关闭的图层不在里面。
 #[derive(Clone)]
 pub struct Prepared {
     pub layers: Vec<LayerUniform>,
@@ -31,44 +33,45 @@ pub struct Prepared {
     pub raw_look: bool,
     /// 每一层（含）以下的指纹，`prefix[i]` 对应 `layers[..=i]`
     pub prefix: Vec<u64>,
+    /// 文档里跳过的项（没有算法、不认识、缺资产）
+    pub skipped: Vec<Skipped>,
 }
 
-/// 把编辑文档编译成系数。蒙版在这里算好（羽化在蒙版分辨率上做）。
-pub fn prepare(doc: &EditDoc, source: &SourceColor) -> Result<Prepared> {
-    let raw = matches!(source, SourceColor::Raw(_));
-    let mut out =
-        Prepared { layers: Vec::new(), masks: Vec::new(), pixels: Vec::new(), raw_look: raw, prefix: Vec::new() };
+/// 把契约的编辑文档编译成系数（见 [`crate::doc`]）。`source` 给出照片的色彩来源和尺寸；
+/// `up_to_layer` 给出时只做到这一层（含）。
+pub fn prepare(
+    doc: &EditDocument,
+    source: &SourceImage,
+    assets: &Assets,
+    up_to_layer: Option<&str>,
+) -> Result<Prepared> {
+    let compiled = crate::doc::compile(doc, &source.color, (source.width, source.height), assets, up_to_layer)?;
+    let mut out = Prepared {
+        layers: Vec::new(),
+        masks: Vec::new(),
+        pixels: Vec::new(),
+        raw_look: source.is_raw(),
+        prefix: Vec::new(),
+        skipped: compiled.skipped,
+    };
     let mut h = DefaultHasher::new();
     h.write_u32(RENDER_VERSION);
-    for (i, layer) in doc.layers.iter().enumerate() {
-        if !layer.enabled {
-            continue;
-        }
-        hash_layer(layer, &mut h);
-        let mut u = LayerUniform::identity();
-        u.blend = layer.blend.code();
-        u.opacity = if layer.opacity.is_finite() { layer.opacity.clamp(0.0, 1.0) } else { 1.0 };
-        if let Some(mask) = &layer.mask {
+    for c in compiled.layers {
+        h.write_u64(c.hash);
+        let mut u = c.uniform;
+        if let Some(m) = c.mask {
             u.mask = out.masks.len() as u32;
-            out.masks.push(Arc::new(mask.rasterize()?));
+            out.masks.push(m);
         }
-        match &layer.content {
-            LayerContent::Adjust(a) => {
-                let mode = if i == 0 && raw { WbMode::Absolute } else { WbMode::Relative };
-                u.set_adjustments(a, mode, source);
-            }
-            LayerContent::Pixels(p) => {
-                u.flags |= FLAG_PIXELS;
-                u.pixels = out.pixels.len() as u32;
-                out.pixels.push(Arc::clone(p));
-            }
+        if let Some(p) = c.pixels {
+            u.pixels = out.pixels.len() as u32;
+            out.pixels.push(p);
         }
         out.layers.push(u);
         out.prefix.push(h.finish());
     }
     Ok(out)
 }
-
 /// 对一块像素做 `layers[from..]`。`region` 是这块在整张图上的归一化位置，蒙版和像素图层按它取样。
 pub fn apply_layers(prep: &Prepared, from: usize, plane: &mut Plane, region: Region) {
     let (w, h) = (plane.width as usize, plane.height);
@@ -101,7 +104,12 @@ pub fn layer_pixel(prep: &Prepared, l: &LayerUniform, below: [f32; 3], u: f32, v
         return below;
     }
     let top = if l.flags & FLAG_PIXELS != 0 {
-        let p = prep.pixels[l.pixels as usize].sample(u, v);
+        let [a, b] = l.place;
+        let (lu, lv) = (a[0] * u + a[1] * v + a[2], b[0] * u + b[1] * v + b[2]);
+        if !(0.0..=1.0).contains(&lu) || !(0.0..=1.0).contains(&lv) {
+            return below;
+        }
+        let p = prep.pixels[l.pixels as usize].sample(lu, lv);
         amount *= p[3].clamp(0.0, 1.0);
         [p[0], p[1], p[2]]
     } else {
@@ -341,10 +349,8 @@ pub fn render_tiles(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adjust::{Adjustments, Tone};
-    use crate::doc::Layer;
+    use crate::doc::build::{adjustment_layer, operation};
     use crate::output::OutputSpace;
-    use crate::source::SourceImage;
 
     fn pyramid() -> Pyramid {
         let (w, h) = (300u32, 200u32);
@@ -357,11 +363,19 @@ mod tests {
         Pyramid::build(Arc::new(SourceImage::from_rgba_f32(w, h, v).unwrap())).unwrap()
     }
 
-    fn doc(ev: f32, top: f32) -> EditDoc {
-        let tone = |e| Adjustments { tone: Some(Tone { exposure: e, ..Default::default() }), ..Default::default() };
-        EditDoc { layers: vec![Layer::adjust(0, tone(ev)), Layer::adjust(1, tone(0.5)), Layer::adjust(2, tone(top))] }
+    fn doc(ev: f64, top: f64) -> EditDocument {
+        let tone =
+            |id: &str, e| adjustment_layer(id, vec![operation(&format!("{id}t"), "adjust.tone", &[("exposure", e)])]);
+        let mut d = EditDocument::new();
+        d.layers[0] = tone("base", ev);
+        d.layers.push(tone("L1", 0.5));
+        d.layers.push(tone("L2", top));
+        d
     }
 
+    fn prep(p: &Pyramid, d: &EditDocument) -> Prepared {
+        prepare(d, &p.source, &Assets::new(), None).unwrap()
+    }
     #[test]
     fn 缓存命中与不用缓存结果相同() {
         let p = pyramid();
@@ -370,7 +384,7 @@ mod tests {
         let mut cached = CpuPipeline::default();
         let mut fresh = CpuPipeline { cache: LayerCache::new(0) };
         for top in [0.0, 0.3, -0.7] {
-            let prep = prepare(&doc(0.2, top), &SourceColor::Rendered).unwrap();
+            let prep = prep(&p, &doc(0.2, top));
             let a = cached.render(&p, &prep, view, &t).unwrap();
             let b = fresh.render(&p, &prep, view, &t).unwrap();
             assert_eq!(a, b);
@@ -386,7 +400,7 @@ mod tests {
         let t = OutputTransform::builtin(OutputSpace::Srgb);
         let mut pipe = CpuPipeline { cache: LayerCache::new(150 * 100 * 16 * 3) };
         for i in 0..20 {
-            let prep = prepare(&doc(i as f32 / 10.0, 0.0), &SourceColor::Rendered).unwrap();
+            let prep = prep(&p, &doc(i as f64 / 10.0, 0.0));
             pipe.render(&p, &prep, View::fit(300, 200, 150), &t).unwrap();
             assert!(pipe.cache.bytes() <= 150 * 100 * 16 * 3);
         }
@@ -396,7 +410,7 @@ mod tests {
     fn 分块出图与整张一致() {
         let p = pyramid();
         let t = OutputTransform::builtin(OutputSpace::Srgb);
-        let prep = prepare(&doc(0.3, -0.2), &SourceColor::Rendered).unwrap();
+        let prep = prep(&p, &doc(0.3, -0.2));
         let whole = CpuPipeline { cache: LayerCache::new(0) }.render(&p, &prep, View::fit(300, 200, 300), &t).unwrap();
         for (rows, margin) in [(7, 0), (64, 3), (1000, 0)] {
             let mut tiled = Vec::new();
@@ -414,11 +428,11 @@ mod tests {
         let p = pyramid();
         let t = OutputTransform::builtin(OutputSpace::Srgb);
         let mut d = doc(0.0, 1.0);
-        let on = prepare(&d, &SourceColor::Rendered).unwrap();
+        let on = prep(&p, &d);
         d.layers[2].enabled = false;
-        let off = prepare(&d, &SourceColor::Rendered).unwrap();
+        let off = prep(&p, &d);
         d.layers.pop();
-        let gone = prepare(&d, &SourceColor::Rendered).unwrap();
+        let gone = prep(&p, &d);
         let mut pipe = CpuPipeline { cache: LayerCache::new(0) };
         let v = View::fit(300, 200, 100);
         assert_ne!(pipe.render(&p, &on, v, &t).unwrap(), pipe.render(&p, &off, v, &t).unwrap());

@@ -46,7 +46,8 @@ pub struct Adjustments {
 
 /// 参数范围（含两端），超出范围的值先截到范围内再用。
 pub mod range {
-    pub const EXPOSURE: (f32, f32) = (-5.0, 5.0);
+    /// 契约的硬范围（建议范围是 −5～+5）
+    pub const EXPOSURE: (f32, f32) = (-10.0, 10.0);
     pub const SLIDER: (f32, f32) = (-100.0, 100.0);
     pub const KELVIN: (f32, f32) = (2000.0, 50000.0);
     pub const TINT: (f32, f32) = (-150.0, 150.0);
@@ -207,6 +208,9 @@ pub struct LayerUniform {
     /// 像素图层在像素表里的编号
     pub pixels: u32,
     pub _pad: u32,
+    /// 像素图层的摆放：原图归一化坐标 (u, v) → 图层图像的归一化坐标，
+    /// lu = place[0]·(u, v, 1)，lv = place[1]·(u, v, 1)；第四个分量不用。落在 0～1 之外的地方透明。
+    pub place: [[f32; 4]; 2],
 }
 
 pub const FLAG_WB: u32 = 1;
@@ -255,6 +259,7 @@ impl LayerUniform {
             mask: NO_MASK,
             pixels: 0,
             _pad: 0,
+            place: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]],
         }
     }
 

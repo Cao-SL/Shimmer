@@ -16,14 +16,21 @@ pub fn raw_vs_preview(words: &[u16], width: u32, height: u32, jpeg: &[u8], flip:
         Some(shimmer_core::color::luminance([r, g, b]))
     })?;
     let (pixels, pw, ph) = decode_preview(jpeg)?;
-    let preview = thumbnail(pw, ph, |x, y| {
-        let i = (y * pw + x) * 3;
+    // 有的相机（如徕卡的 DNG）在小预览上下加黑边，先去掉；去掉之后宽高比仍对不上（预览是裁过的）就不比较
+    let (x0, y0, cw, ch) = trim_black(&pixels, pw, ph)?;
+    let orientation = orient::from_libraw_flip(flip);
+    let (tw, th) = if orientation >= 5 { (ch, cw) } else { (cw, ch) };
+    let ratio = (width as f64 / height as f64) / (tw as f64 / th as f64);
+    if ratio.ln().abs() > 0.05 {
+        return None;
+    }
+    let preview = thumbnail(cw, ch, |x, y| {
+        let i = ((y0 + y) * pw + x0 + x) * 3;
         let p = pixels.get(i..i + 3)?;
         let [r, g, b] = [p[0], p[1], p[2]].map(|v| shimmer_core::color::srgb_decode(f32::from(v) / 255.0));
         Some(0.2126 * r + 0.7152 * g + 0.0722 * b)
     })?;
     // 预览按传感器方向存，解码结果已经转正
-    let orientation = orient::from_libraw_flip(flip);
     let mut turned = [0.0f32; GRID * GRID];
     for y in 0..GRID as u32 {
         for x in 0..GRID as u32 {
@@ -49,6 +56,30 @@ fn decode_preview(jpeg: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
     }
     let pixels = decoder.decode().ok()?;
     (pixels.len() >= w * h * 3).then_some((pixels, w, h))
+}
+
+/// 去掉四周整行、整列都接近纯黑的边（8 位值都不超过 8）。剩下的部分太小时返回 None。
+fn trim_black(rgb: &[u8], w: usize, h: usize) -> Option<(usize, usize, usize, usize)> {
+    let dark =
+        |x: usize, y: usize| rgb.get((y * w + x) * 3..(y * w + x) * 3 + 3).is_none_or(|p| p.iter().all(|&v| v <= 8));
+    let row_dark = |y: usize| (0..w).all(|x| dark(x, y));
+    let col_dark = |x: usize, y0: usize, y1: usize| (y0..y1).all(|y| dark(x, y));
+    let (mut y0, mut y1) = (0, h);
+    while y0 < y1 && row_dark(y0) {
+        y0 += 1;
+    }
+    while y1 > y0 && row_dark(y1 - 1) {
+        y1 -= 1;
+    }
+    let (mut x0, mut x1) = (0, w);
+    while x0 < x1 && col_dark(x0, y0, y1) {
+        x0 += 1;
+    }
+    while x1 > x0 && col_dark(x1 - 1, y0, y1) {
+        x1 -= 1;
+    }
+    let (cw, ch) = (x1 - x0, y1 - y0);
+    (cw >= GRID * 4 && ch >= GRID * 4).then_some((x0, y0, cw, ch))
 }
 
 /// 每格取约 32×32 个点的平均亮度，再取对数
@@ -107,5 +138,18 @@ mod tests {
         let c: Vec<f32> = a.iter().rev().copied().collect();
         assert!(correlation(&a, &c).unwrap() < 0.5);
         assert!(correlation(&a, &[1.0; 256]).is_none());
+    }
+
+    #[test]
+    fn 去掉上下黑边() {
+        let (w, h) = (100usize, 90usize);
+        let mut rgb = vec![0u8; w * h * 3];
+        for y in 10..85 {
+            for x in 0..w {
+                rgb[(y * w + x) * 3] = 200;
+            }
+        }
+        assert_eq!(trim_black(&rgb, w, h), Some((0, 10, 100, 75)));
+        assert_eq!(trim_black(&vec![0u8; w * h * 3], w, h), None);
     }
 }

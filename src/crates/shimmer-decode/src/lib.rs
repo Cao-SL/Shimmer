@@ -10,6 +10,7 @@ mod decoder;
 mod os;
 pub mod proto;
 mod shm;
+mod thumbnail;
 
 use std::sync::Arc;
 
@@ -20,6 +21,7 @@ pub use decoder::{CancelToken, Config, Decoded, Decoder, Failure, Stats};
 pub use os::{own_peak_memory, process_alive, quiet_crashes};
 pub use proto::{Format, Layout, Meta, Want};
 pub use shm::{Shm, unique_name};
+pub use thumbnail::{MAX_THUMBNAIL_EDGE, Thumbnail, orient_rgba8};
 
 /// 解码子进程的文件名（不含扩展名）。主程序和它放在同一目录。
 pub const WORKER_NAME: &str = "shimmer-decode-worker";

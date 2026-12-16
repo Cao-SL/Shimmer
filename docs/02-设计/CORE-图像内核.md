@@ -1,7 +1,7 @@
 # CORE 图像内核设计
 
 > 来源：`CORE-20261216-02`（图像内核 v1）。本文写当前有效的设计，给 N08（主界面）、N09（导出）和以后改内核的人看。
-> 状态：第一段（解码、色彩、调整、图层、金样）已实现；第二段（接契约的编辑文档、登记表、"看"类命令、空壳应用）未做。标"第二段"的内容会变。
+> 状态：第一段（解码、色彩、调整、图层、金样）和第二段的内核部分（接契约的编辑文档、登记表、"看"类命令、缩略图）已实现；空壳应用未做。
 
 ## 1. 模块划分
 
@@ -21,7 +21,7 @@
 ```
 
 1. **冲洗**（子进程）：RAW 经 LibRaw 去马赛克、按拍摄白平衡、相机矩阵转到 Rec.2020、线性 16 位；JPEG、PNG、TIFF 按文件的色彩配置经 Little CMS 2 转到工作空间、32 位浮点。方向（EXIF / LibRaw 的 flip）在这里转正，主进程拿到的都是正的图。
-2. **图层**：`EditDoc.layers` 从下到上。每层先算"本层结果"（调整图层：对下方结果做白平衡 → 影调 → 色彩；像素图层：本层像素），再按混合模式与下方合成，权重 = 不透明度 × 蒙版（× 像素图层的透明度）。关闭的图层不参与。
+2. **图层**：契约编辑文档（`shimmer_contract::EditDocument`）的 `layers` 从下到上，先由 `doc::compile` 编成内核的图层参数（见第 8 节）。每层先算"本层结果"（调整图层：对下方结果做白平衡 → 影调 → 色彩；像素图层：本层像素），再按混合模式与下方合成，权重 = 不透明度 × 蒙版（× 像素图层的透明度）。关闭的图层不参与。
 3. **输出**：RAW 加基础观感曲线 → 转到目标色彩空间并编码（0～1）。裁剪旋转的位置在观感之前，本版没有。
 
 与计划 3.1 的差异：计划把 RAW 的基础观感曲线放在冲洗段。实际放在输出段，原因是观感曲线会把高光压到 1 以内，放在冲洗段会让后面的"高光""白色""曝光"拿不到超过 1 的数据，减曝光救不回高光。放在输出段后，所有调整都作用在未压缩的线性数据上。
@@ -68,7 +68,8 @@
 
 - 九种混合模式：正常、变暗、变亮、颜色、明度在工作空间（线性）里算；正片叠底、滤色、叠加、柔光先用 sRGB 曲线编码再算、结果解码回线性（与其他修图软件的习惯一致）。滤色、叠加、柔光的编码值先截到 0～1；正片叠底不截。颜色和明度用 W3C 的 SetLum，亮度系数取工作空间的，只把负值拉回。
 - 合成：结果 = 下方 + (混合结果 − 下方) × 不透明度 × 蒙版。透明度通道保持下方的。
-- 蒙版：若干部分加（取大）或减（× (1 − 本部分)），每部分可反相、可羽化（半径占蒙版短边的比例，三次盒式模糊），整个蒙版可反相。先在蒙版自己的分辨率上算好，渲染时按原图归一化坐标双线性取样，所以与预览尺寸无关。本版只有位图部分。
+- 蒙版：从全不选（0）开始依次处理各部分。每部分的值 m 先羽化、再按需反相（1 − m），然后"加"取 max(已有, m)，"减"取 已有 × (1 − m)。羽化半径按原图长边的比例（契约的单位，0～0.5），换算成蒙版像素后做三次盒式模糊（近似高斯）。位图铺满整张原图；先在位图自己的分辨率上算好，渲染时按原图归一化坐标双线性取样，所以与预览尺寸无关。本版只有位图部分，其他形状（画笔、渐变、亮度和颜色范围）在 N11。
+- 像素图层：图按长边原大、以 `center`（原图归一化坐标）为中心、按 `scale` 缩放、按 `rotation`（度，顺时针）旋转摆放；摆放是一个 2×3 仿射（原图坐标 → 图层坐标），落在图层外的位置取下方结果。图层宽高比与原图不同时按长边对齐。
 
 ## 6. 内存和速度
 
@@ -89,40 +90,61 @@
 - **损坏文件的识别**：RAW 解完后把结果与内嵌 JPEG 预览各缩成 16×16 的对数亮度图算相关系数（`meta.preview_similarity`），低于 0.8 时在 `meta.warnings` 里提示"内容可能已损坏"。没有内嵌预览或预览太小时不做。
 - 错误码：−300001 不支持、−300002 损坏、−300003 太大、−300004 色彩配置；LibRaw 的错误码原样转发。
 
-## 8. 公共接口（给 N08、N09）
+## 8. 契约文档 → 内核（`doc::compile`）
 
-稳定程度：**稳定**＝第二段不改签名；**会变**＝第二段按契约改。
+渲染输入是契约的编辑文档（`shimmer_contract::EditDocument`，见 `docs\03-规范\契约\编辑文档.md`），内核里没有第二套文档结构。每次渲染前 `pipeline::prepare(&doc, &source, &assets, up_to_layer)` 把文档编成 `Prepared`（每层一组着色器参数，加蒙版、像素图层的图和各层前缀的指纹）。
 
-| 接口 | 用途 | 稳定程度 |
-|---|---|---|
-| `shimmer_decode::Decoder::decode_file(path, Want::Image, &cancel)` → `Decoded` | 打开照片 | 稳定 |
-| `Decoded::to_source()` → `SourceImage`；`Decoded.meta`（品牌、型号、方向、警告、相似度、耗时） | 交给内核；界面显示提示 | 稳定 |
-| `Decoder::decode_file(path, Want::JpegPreview, ..)` | 取 RAW 的内嵌预览（快速显示） | 稳定 |
-| `Failure` 及其 `Display` | "这张照片打不开"的原因 | 稳定 |
-| `shimmer_core::source::Pyramid::build(Arc<SourceImage>)` | 打开后建一次 | 稳定 |
-| `shimmer_core::doc::EditDoc`、`Layer`、`LayerContent`、`adjust::*` 的参数结构 | 内核内部的编辑文档 | **会变**：第二段换成契约（N05）的类型，这里只留"契约 → 内核"的转换 |
-| `pipeline::prepare(&doc, &source.color)` → `Prepared` | 每次编辑后编一次 | 稳定（参数类型随上一行变） |
-| `pipeline::CpuPipeline::render(&pyramid, &prep, View, &OutputTransform)`；`gpu_pipeline::AutoPipeline::render(..)` | 预览：`View::fit` 整图、或 `View { region, width, height }` 取一块 | 稳定 |
-| `pipeline::render_tiles(&pyramid, &prep, &transform, rows, 0, sink)` | 导出全尺寸（N09） | 稳定 |
-| `pipeline::to_rgba8`、`to_rgba16` | 量化 | 稳定 |
-| `output::OutputTransform::builtin(OutputSpace)`、`from_icc(bytes, name)`；`OutputSpace::icc()` | 显示和导出的色彩空间；导出时嵌入的配置文件 | 稳定 |
-| `measure::histogram`、`measure::stats` | 直方图、区域统计 | 稳定；第二段再包成"看"类命令 |
-| `adjust::as_shot_kelvin(&RawColor)` | RAW 色温滑块的初始位置 | 稳定 |
-| `RENDER_VERSION` | 写进导出记录 | 稳定 |
+| 文档里的 | 内核怎么做 |
+|---|---|
+| `develop.color.whiteBalance` 为 `custom`（只在 RAW 上） | 在所有图层之前加一层绝对白平衡（第 4 节）。`asShot` 不加；`custom` 用在非 RAW 上跳过（`rawOnly`）；`auto` 跳过（`notImplemented`） |
+| `develop.decode.highlights` ≠ `clip`、`develop.color.profile` ≠ `auto`、`develop.lens.enabled` | 跳过（`notImplemented`）：本版解码固定截断高光、用 LibRaw 的相机矩阵、不做镜头校正 |
+| 调整图层、修饰图层的操作 | 按顺序；`adjust.whiteBalance`（相对值）、`adjust.tone`、`adjust.color` 有算法（`doc::IMPLEMENTED`，登记表据此标 `implemented`）；其余操作跳过（`notImplemented`，内核编译时不查登记表，所以不认识的类型也记这个码；引擎另在 `unknown` 列表里标出）；有算法但版本不是 1 的跳过（`unknown`）。同一种调整在一层里只有一份（契约规则），万一有多份，后面的整份覆盖前面的；顺序固定为白平衡 → 影调 → 色彩 |
+| 像素图层 | 资产须已放进 `Assets`（PNG 字节经 `Assets::insert_png` 解码：8/16 位，灰度、RGB、带透明度；按 sRGB 转到工作空间）；缺资产跳过整层（`missingAsset`） |
+| 蒙版 | 只有位图部分（`bitmap`，资产须是灰度 PNG，彩色的跳过整层，记 `badAsset`；铺满整张原图，即契约说的画布，本版画布固定为整张原图）；有其他形状的部分时跳过整层（`notImplemented`），没有任何部分时什么都没选中，这一层不起作用 |
+| 不认识的图层种类、混合模式、蒙版形状 | 跳过整层（`unknown`） |
+| `geometry`（裁剪、旋转、翻转）、`canvas` | 跳过（`notImplemented`），按整张原图渲染 |
+| `upToLayer` | 只做到这一层（含）；编号不存在时报错 |
 
-## 9. 金样
+跳过的项列在 `Prepared.skipped`（图层编号、操作编号、原因代码、内容），渲染照常进行，不报错。蒙版的结果按（形状、资产、羽化、原图尺寸）缓存在 `Assets` 里，拖滑块时不重算。
 
-- 位置：`testdata/golden/<场景>/<用例>/case.json` + `reference.png`。`case.json` 写用例说明、渲染版本、尺寸、位深和容差。
+## 9. 公共接口（给 N07、N08、N09）
+
+| 接口 | 用途 |
+|---|---|
+| `shimmer_decode::Decoder::decode_file(path, Want::Image, &cancel)` → `Decoded`；`decode_bytes(bytes, hint, ..)` | 打开照片 |
+| `Decoded::to_source()` → `SourceImage`；`Decoded.meta`（品牌、型号、方向、警告、相似度、耗时） | 交给内核；界面显示提示 |
+| `Decoder::decode_file(path, Want::JpegPreview, ..)` | 取 RAW 的内嵌预览原样字节 |
+| `Decoder::thumbnail_bytes(bytes, hint, long_edge, &cancel)`、`thumbnail_reader(&mut (Read + Seek), hint, long_edge, max_bytes, &cancel)` → `Thumbnail`（sRGB RGBA 8 位） | 图库缩略图（N07 的缓存）：RAW 先用内嵌预览、按 RAW 方向转正，没有就整图解码；不依赖 `shimmer-io` |
+| `Failure` 及其 `Display` | "这张照片打不开"的原因 |
+| `shimmer_core::source::Pyramid::build(Arc<SourceImage>)` | 打开后建一次 |
+| `doc::Assets`（`insert_png`、`insert`） | 文档引用的资产（工程文件里的 PNG） |
+| `pipeline::prepare(&EditDocument, &source, &assets, up_to_layer)` → `Prepared` | 每次编辑后编一次 |
+| `pipeline::CpuPipeline::render(..)`；`gpu_pipeline::AutoPipeline::render(..)`、`name()`、`last_gpu_error` | 界面的实时预览（平台的 `PreviewPresenter` 用）：`View::fit` 整图、或 `View { region, width, height }` 取一块 |
+| `viewer::PhotoViewer`（实现契约的 `Viewer`）：`Engine::set_viewer(Box::new(viewer))`；`status()`、`on_status_change(..)`、`skipped()` | 测试和 AI 的 `renderPreview`、`measure`；渲染器状态（GPU / CPU 和原因）及变化通知 |
+| `viewer::registry()` | 契约内置登记表，标好内核已实现的操作 |
+| `pipeline::render_tiles(&pyramid, &prep, &transform, rows, 0, sink)` | 导出全尺寸（N09） |
+| `pipeline::to_rgba8`、`to_rgba16` | 量化 |
+| `output::OutputTransform::builtin(OutputSpace)`、`from_icc(bytes, name)`；`OutputSpace::icc()` | 显示和导出的色彩空间；导出时嵌入的配置文件 |
+| `measure::histogram`、`histogram_bins`、`stats` | 直方图（任意格数）、区域统计 |
+| `adjust::as_shot_kelvin(&RawColor)` | RAW 色温滑块的初始位置 |
+| `doc::build::*` | 在代码里搭编辑文档（测试、金样） |
+| `RENDER_VERSION` | 写进导出记录 |
+
+"看"类命令的口径（`viewer.rs`）：区域按原图归一化坐标（0～1），超出返回 `invalidValue`；预览 GPU 优先、出错改用 CPU，输出 sRGB 8 位；量数固定走 CPU、区域取样长边不超过 1024。直方图是 sRGB 编码值，第 i 格是 round(v × (格数 − 1)) == i 的像素数，亮度用编码值的 Rec.709 系数；平均颜色的 `linear` 是做完图层、加观感之前的工作空间线性值，`srgb8` 是它加观感后转 sRGB 的 8 位值；过曝是任一通道线性值 ≥ 1 的比例（观感之前），欠曝是三通道 sRGB 编码值都 ≤ 0.5/255 的比例。
+## 10. 金样
+
+- 位置：`testdata/golden/<场景>/<用例>/case.json` + `reference.png`（程序生成的用例另有 `document.json`，即所用的契约编辑文档，测试时逐字节核对）。`case.json` 写用例说明、渲染版本、尺寸、位深和容差。
 - 场景：`tone`、`white_balance`、`color`、`layers`、`blend`、`mask`、`color_management`（程序生成的图，长边 256、16 位）；`samples`（真实样张的默认观感，长边 1024、8 位，样张不入库）。
 - 指标：8 位下逐像素最大误差、平均 ΔE2000、SSIM。程序生成：2 / 0.2 / 0.995；样张：4 / 0.3 / 0.99。
 - 运行：`cargo test -p shimmer-core --test golden`；样张：设 `SHIMMER_SAMPLES_DIR`，`cargo test -p shimmer-decode --release --test samples -- --ignored`。
 - 对比页：设 `SHIMMER_GOLDEN_REPORT=<目录>`（放在 `.tmp\<ChangeId>\` 下），生成 `index.html`，每个用例并排参考图、新结果、差异热图。
 - 更新参考图：只能逐个列出，`SHIMMER_GOLDEN_UPDATE=scene/case,...`；`missing` 只补没有参考图的用例。没有"全部更新"。更新须按验证分级规范的受控流程，附新旧对比页给负责人看。
 
-## 10. 已知限制
+## 11. 已知限制
 
 - RAW 高光：LibRaw 用截断（`highlight = 0`），过曝区域没有重建，可能偏色；以后可改为混合或重建模式。
-- 基础观感曲线（`BASE_LOOK_EV`、`SHOULDER_START`）只是初值，要等负责人看了 V12 对比页再定。
+- 基础观感曲线（`BASE_LOOK_EV` = 1.1 档、`SHOULDER_START`）按 12 张样张与相机内嵌预览的平均亮度差（中位数约 0.6 档）从 0.5 调到 1.1，仍是初值，要等负责人看了 V12 对比页再定。
+- 跳过的项（第 8 节）只在 `Prepared.skipped` 和 `PhotoViewer::skipped` 里；契约的 `renderPreview`、`measure` 回复里没有放跳过清单的位置。
 - 有损 DNG、deflate 压缩 DNG、JPEG XL DNG、Sigma X3F：LibRaw 编译时没有开相应的库，打不开。
 - macOS：LibRaw 没有 OpenMP（苹果的 clang 不带），解码单线程；子进程的内存上限没有实现。**macOS 未验证**。
 - GPU：只在软件渲染（WARP）上验证过，真显卡**待实测**。
