@@ -9,6 +9,8 @@
 //! 共享目录的防崩溃规则（`IO-20261216-01` 5.4）：所有访问都在后台、有超时、可取消；不做内存映射；
 //! 错误分类（[`ErrorKind`]）；任何文件错误都不会让程序退出。
 //!
+//! 项目包（[project]）：文件夹 → 项目、自动保存、多种修法、版本；文件格式来自契约（shimmer-contract）。
+//!
 //! 平台无关：平台的系统错误码表由 `shimmer-platform` 提供，应用启动时通过 [`FsConfig::os_error_classifier`] 装上。
 pub mod backend;
 mod error;
@@ -19,6 +21,7 @@ mod location;
 pub mod lock;
 mod pathtag;
 mod pool;
+pub mod project;
 pub mod scan;
 mod task;
 pub mod thumbcache;
@@ -31,6 +34,9 @@ pub use ids::random_id;
 pub use location::{ExportDir, ExportPath, Readable, RootKind, SourcePath, WritablePath, WritableRoot};
 pub use lock::{LockInfo, LockOutcome, ProjectLock};
 pub use pathtag::PathTag;
+pub use project::{
+    Library, LibraryConfig, PhotoStatus, PhotoView, Project, ProjectEvent, ProjectScanEvent, ProjectSummary,
+};
 pub use scan::{EntryKind, Scan, ScanControl, ScanEntry, ScanEvent, ScanOptions};
 pub use task::{CancelToken, Ctx, IoTask};
 pub use thumbcache::{SourceReader, ThumbCache, ThumbFormat, Thumbnail, ThumbnailDecoder};

@@ -135,7 +135,18 @@ struct Control {
 #[derive(Clone)]
 pub struct ScanControl(Arc<Control>);
 
+impl Default for ScanControl {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ScanControl {
+    /// 新的控制柄（没有暂停、没有取消）。一个控制柄可以管几段先后进行的工作（见 [`Fs::scan_folder_with`]）。
+    pub fn new() -> Self {
+        Self(Arc::new(Control { paused: Mutex::new(false), cv: Condvar::new(), cancelled: AtomicBool::new(false) }))
+    }
+
     pub fn pause(&self) {
         *self.0.paused.lock().unwrap_or_else(|e| e.into_inner()) = true;
     }
@@ -154,7 +165,7 @@ impl ScanControl {
         self.0.cancelled.load(Ordering::SeqCst)
     }
     /// 暂停时在这里等；返回 false 表示已取消。
-    fn checkpoint(&self) -> bool {
+    pub(crate) fn checkpoint(&self) -> bool {
         let mut p = self.0.paused.lock().unwrap_or_else(|e| e.into_inner());
         while *p && !self.is_cancelled() {
             p = self.0.cv.wait_timeout(p, Duration::from_millis(200)).unwrap_or_else(|e| e.into_inner()).0;
@@ -242,13 +253,13 @@ impl Scan {
 impl Fs {
     /// 扫描一个照片文件夹（只这一层）。扫描在单独的后台线程里进行，结果分批送出。
     pub fn scan_folder(&self, dir: &SourcePath, opts: ScanOptions) -> Scan {
+        self.scan_folder_with(dir, opts, ScanControl::new())
+    }
+
+    /// 同 [`Fs::scan_folder`]，用调用方给的控制柄（暂停、取消对它也起作用）。
+    pub fn scan_folder_with(&self, dir: &SourcePath, opts: ScanOptions, control: ScanControl) -> Scan {
         self.protect_source(dir);
         let (tx, rx) = mpsc::channel();
-        let control = ScanControl(Arc::new(Control {
-            paused: Mutex::new(false),
-            cv: Condvar::new(),
-            cancelled: AtomicBool::new(false),
-        }));
         let path = dir.as_path().to_path_buf();
         let scan = Scan {
             rx,
