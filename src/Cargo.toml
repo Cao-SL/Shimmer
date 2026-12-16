@@ -43,6 +43,11 @@ webview2-com = "0.39"
 windows = "0.62"
 windows-sys = "0.61"
 
+# IO-20261216-02 新增（文件访问层与项目包）。合并时整块保留
+shimmer-io = { path = "crates/shimmer-io" }
+# 照片指纹和缩略图缓存的键用 XXH3-128：纯 Rust、无依赖、不联网；许可证 BSL-1.0
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 
