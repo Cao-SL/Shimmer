@@ -96,19 +96,27 @@ export type Command = {
   cmd: "getHistory";
 } | {
   cmd: "addLayer";
+  /** 合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。 */
+  coalesce?: string | null;
   /** 放在第几层（从下往上数，0 是基础调整，所以最小是 1）；省略表示放在最上面。 */
   index?: number | null;
   layer: NewLayer;
 } | {
   cmd: "removeLayer";
+  /** 合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。 */
+  coalesce?: string | null;
   layerId: string;
 } | {
   cmd: "moveLayer";
+  /** 合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。 */
+  coalesce?: string | null;
   index: number;
   layerId: string;
 } | {
   blendMode?: BlendMode | null;
   cmd: "setLayer";
+  /** 合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。 */
+  coalesce?: string | null;
   enabled?: boolean | null;
   layerId: string;
   name?: string | null;
@@ -117,10 +125,14 @@ export type Command = {
   pixel?: PixelContent | null;
 } | {
   cmd: "setMask";
+  /** 合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。 */
+  coalesce?: string | null;
   layerId: string;
   mask?: Mask | null;
 } | {
   cmd: "setOperation";
+  /** 合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。 */
+  coalesce?: string | null;
   enabled?: boolean | null;
   layerId: string;
   opId?: string | null;
@@ -133,17 +145,25 @@ export type Command = {
   type: string;
 } | {
   cmd: "removeOperation";
+  /** 合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。 */
+  coalesce?: string | null;
   layerId: string;
   opId?: string | null;
   type?: string | null;
 } | {
   cmd: "setDevelop";
+  /** 合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。 */
+  coalesce?: string | null;
   develop: DevelopSettings;
 } | {
   cmd: "setGeometry";
+  /** 合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。 */
+  coalesce?: string | null;
   geometry: OutputGeometry;
 } | {
   cmd: "batch";
+  /** 合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。 */
+  coalesce?: string | null;
   /** 至少一条；只能是修改命令，不能再放 batch。 */
   commands: Command[];
   /** 历史里显示的名字；省略时用默认名字。 */
@@ -244,14 +264,23 @@ export interface EditDocument {
 
 /** 修改、撤销、重做的结果。 */
 export interface EditResult {
+  /**
+   * 能不能修改。修改成功时总是可修改；放在这里是为了让界面每次都拿到同一组状态。
+   * 只读时修改、撤销、重做都会失败，错误码 `readOnly`，`args.reason` 是原因。
+   */
+  access: Access;
   canRedo: boolean;
   canUndo: boolean;
   /** 文档有没有变化。设成和原来一样的值时为 false，也不进历史。 */
   changed: boolean;
+  /** 这次修改并进了历史最上面那一步（见命令的 `coalesce`），没有新开一步。 */
+  coalesced?: boolean;
   /** 这条命令新建的图层和操作的编号，按建立顺序。 */
   createdIds?: string[];
   /** 文档的修订号：每次文档变化（含撤销、重做）加 1。 */
   revision: number;
+  /** 执行后文档里不认识的内容（原样保留，渲染时跳过），与 `getDocument` 的 `unknown` 相同。 */
+  unknown?: UnknownContent[];
   /** 提示（例如超出建议范围）。 */
   warnings?: Warning[];
 }
@@ -740,7 +769,7 @@ export interface RadialGradient {
 }
 
 /** 只读的原因。 */
-export type ReadOnlyReason = "newerVersion" | "invalidDocument";
+export type ReadOnlyReason = "newerVersion" | "invalidDocument" | "projectLocked";
 
 /** 原图坐标里的矩形（左上角 + 宽高）。 */
 export interface Rect {

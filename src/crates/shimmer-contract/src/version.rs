@@ -95,10 +95,11 @@ pub enum Compat {
 }
 
 /// 打开后能不能改。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "mode", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Access {
     /// 可以修改和保存。
+    #[default]
     Editable,
     /// 只读：不能修改，也不能写回文件。
     ReadOnly {
@@ -123,6 +124,9 @@ pub enum ReadOnlyReason {
     NewerVersion,
     /// 文件内容违反了契约里的规则（例如缺少基础调整图层），不能安全地修改。
     InvalidDocument,
+    /// 项目正被另一个窗口或程序打开。由打开项目的一方（N07）判断后调用
+    /// [`crate::Engine::set_read_only`] 设置，本包不检查文件锁。
+    ProjectLocked,
 }
 
 /// 一步升级：把 `from` 版本的 JSON 对象原地改成 `to` 版本。

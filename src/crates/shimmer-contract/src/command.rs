@@ -46,15 +46,24 @@ pub enum Command {
         /// 放在第几层（从下往上数，0 是基础调整，所以最小是 1）；省略表示放在最上面。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         index: Option<usize>,
+        /// 合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coalesce: Option<String>,
     },
     /// 删除一个图层。基础调整图层不能删。
     RemoveLayer {
         layer_id: String,
+        /// 合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coalesce: Option<String>,
     },
     /// 把图层移到第几层（从下往上数，最小是 1）。基础调整图层不能移动。
     MoveLayer {
         layer_id: String,
         index: usize,
+        /// 合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coalesce: Option<String>,
     },
     /// 改图层属性。省略的字段不变。
     SetLayer {
@@ -70,11 +79,17 @@ pub enum Command {
         /// 只用于像素图层：替换图像和位置。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pixel: Option<PixelContent>,
+        /// 合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coalesce: Option<String>,
     },
     /// 设置蒙版；`mask` 为 null 表示去掉蒙版。
     SetMask {
         layer_id: String,
         mask: Option<Mask>,
+        /// 合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coalesce: Option<String>,
     },
     /// 设置一步操作。
     ///
@@ -99,6 +114,9 @@ pub enum Command {
         /// 目标；给出时整体替换原来的目标。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<Target>,
+        /// 合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coalesce: Option<String>,
     },
     /// 删除一步操作：给 `opId`，或者（调整图层里）给 `type`。
     RemoveOperation {
@@ -107,14 +125,23 @@ pub enum Command {
         op_id: Option<String>,
         #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
         op_type: Option<String>,
+        /// 合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coalesce: Option<String>,
     },
     /// 整体替换冲洗设置。
     SetDevelop {
         develop: DevelopSettings,
+        /// 合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coalesce: Option<String>,
     },
     /// 整体替换输出几何。
     SetGeometry {
         geometry: OutputGeometry,
+        /// 合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coalesce: Option<String>,
     },
     /// 把几条修改命令合成一步：全部成功才生效，历史里只占一步。
     Batch {
@@ -124,6 +151,9 @@ pub enum Command {
         /// 至少一条；只能是修改命令，不能再放 batch。
         #[schemars(length(min = 1))]
         commands: Vec<Command>,
+        /// 合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        coalesce: Option<String>,
     },
 
     // ---------------------------------------------------------- 撤销、重做
@@ -175,6 +205,29 @@ impl Command {
             Command::Redo => "redo",
             Command::RenderPreview { .. } => "renderPreview",
             Command::Measure { .. } => "measure",
+        }
+    }
+
+    /// 修改命令的合并键。
+    ///
+    /// 拖动滑块时，界面每动一下都发一条带同一个键的修改，让文档跟着变；历史里只算一步。规则：
+    /// 历史最上面一步带着相同的键，而且这之后没有成功执行过别的修改命令、撤销或重做时，
+    /// 这次修改并进那一步（那一步的"之前"不变，"之后"换成新状态，修订号照常加一）；
+    /// 键不同或没有键就新开一步。合并后等于那一步之前的状态时，把那一步从历史里拿掉。
+    /// 键由调用方生成（例如一次拖动一个随机值），引擎不解释内容。`batch` 里的命令不能带键。
+    pub fn coalesce(&self) -> Option<&str> {
+        match self {
+            Command::AddLayer { coalesce, .. }
+            | Command::RemoveLayer { coalesce, .. }
+            | Command::MoveLayer { coalesce, .. }
+            | Command::SetLayer { coalesce, .. }
+            | Command::SetMask { coalesce, .. }
+            | Command::SetOperation { coalesce, .. }
+            | Command::RemoveOperation { coalesce, .. }
+            | Command::SetDevelop { coalesce, .. }
+            | Command::SetGeometry { coalesce, .. }
+            | Command::Batch { coalesce, .. } => coalesce.as_deref(),
+            _ => None,
         }
     }
 
@@ -332,11 +385,20 @@ pub struct EditResult {
     pub revision: u64,
     /// 文档有没有变化。设成和原来一样的值时为 false，也不进历史。
     pub changed: bool,
+    /// 这次修改并进了历史最上面那一步（见命令的 `coalesce`），没有新开一步。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub coalesced: bool,
     pub can_undo: bool,
     pub can_redo: bool,
+    /// 能不能修改。修改成功时总是可修改；放在这里是为了让界面每次都拿到同一组状态。
+    /// 只读时修改、撤销、重做都会失败，错误码 `readOnly`，`args.reason` 是原因。
+    pub access: Access,
     /// 这条命令新建的图层和操作的编号，按建立顺序。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub created_ids: Vec<String>,
+    /// 执行后文档里不认识的内容（原样保留，渲染时跳过），与 `getDocument` 的 `unknown` 相同。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unknown: Vec<UnknownContent>,
     /// 提示（例如超出建议范围）。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<Warning>,

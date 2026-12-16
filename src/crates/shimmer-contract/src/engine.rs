@@ -24,6 +24,8 @@ use std::sync::Arc;
 
 /// 历史最多保留的步数。
 pub const HISTORY_LIMIT: usize = 10_000;
+/// 合并键的最大长度（字符）。
+pub const MAX_COALESCE_LEN: usize = 128;
 /// 预览图的最大边长。
 pub const MAX_PREVIEW_EDGE: u32 = 16_384;
 /// 直方图最多的格数。
@@ -222,6 +224,16 @@ impl Engine {
 
     fn edit(&mut self, cmd: &Command) -> Result<EditResult, CommandError> {
         self.ensure_editable()?;
+        let key = cmd.coalesce();
+        if let Some(k) = key
+            && (k.is_empty() || k.chars().count() > MAX_COALESCE_LEN)
+        {
+            return Err(CommandError::new(
+                ErrorCode::InvalidValue,
+                format!("coalesce 应为 1～{MAX_COALESCE_LEN} 个字符"),
+            )
+            .with_field("coalesce"));
+        }
         let mut work = self.doc.clone();
         let mut ctx = EditCtx::default();
         apply(&self.registry, &mut work, cmd, &mut ctx)?;
@@ -230,20 +242,34 @@ impl Engine {
             return Err(problem);
         }
         let changed = work != self.doc;
+        let coalesced = changed && key.is_some() && self.history.open_key() == key;
         if changed {
             self.doc = work;
             self.report = DocumentReport { problems: Vec::new(), unknown: report.unknown };
-            self.history.push(&self.doc, HistoryEntry { command: cmd.name().to_owned(), label: label_of(cmd) });
+            if coalesced {
+                self.history.amend(&self.doc);
+            } else {
+                let entry = HistoryEntry { command: cmd.name().to_owned(), label: label_of(cmd) };
+                self.history.push(&self.doc, entry, key);
+            }
             self.revision += 1;
+        } else if key.is_none() || self.history.open_key() != key {
+            // 成功执行的别的修改（哪怕没有改变文档）也算"中间有别的命令"，之后同键不再合并。
+            self.history.close();
         }
-        Ok(EditResult {
+        Ok(EditResult { changed, coalesced, created_ids: ctx.created, warnings: ctx.warnings, ..self.state() })
+    }
+
+    /// 修改、撤销、重做之后的共同状态。
+    fn state(&self) -> EditResult {
+        EditResult {
             revision: self.revision,
-            changed,
             can_undo: self.history.can_undo(),
             can_redo: self.history.can_redo(),
-            created_ids: ctx.created,
-            warnings: ctx.warnings,
-        })
+            access: self.access.clone(),
+            unknown: self.report.unknown.clone(),
+            ..EditResult::default()
+        }
     }
 
     fn step_history(&mut self, undo: bool) -> Result<Outcome, CommandError> {
@@ -256,14 +282,28 @@ impl Engine {
         self.doc = doc;
         self.report = check_document(&self.registry, &self.doc);
         self.revision += 1;
-        Ok(Outcome::Edited(EditResult {
-            revision: self.revision,
-            changed: true,
-            can_undo: self.history.can_undo(),
-            can_redo: self.history.can_redo(),
-            created_ids: Vec::new(),
-            warnings: Vec::new(),
-        }))
+        Ok(Outcome::Edited(EditResult { changed: true, ..self.state() }))
+    }
+
+    /// 设为只读。打开项目的一方（N07）发现项目被别的窗口占用时用 [`ReadOnlyReason::ProjectLocked`]；
+    /// 之后修改、撤销、重做都返回 `readOnly`，`getDocument` 的 `access` 说明原因。
+    /// 已经因为别的原因只读时保持原来的原因。
+    pub fn set_read_only(&mut self, reason: ReadOnlyReason, message: impl Into<String>) {
+        if !self.access.is_read_only() {
+            self.access = Access::ReadOnly { reason, message: message.into() };
+        }
+    }
+
+    /// 解除 [`ReadOnlyReason::ProjectLocked`]（占用的窗口关了）。别的原因的只读不能解除，返回 false。
+    pub fn release_project_lock(&mut self) -> bool {
+        match &self.access {
+            Access::ReadOnly { reason: ReadOnlyReason::ProjectLocked, .. } => {
+                self.access = Access::Editable;
+                true
+            }
+            Access::ReadOnly { .. } => false,
+            Access::Editable => true,
+        }
     }
 
     /// 历史占用的统计（诊断和测试用）。
@@ -286,7 +326,7 @@ fn label_of(cmd: &Command) -> String {
         Command::SetOperation { op_type, .. } => format!("setOperation {op_type}"),
         Command::RemoveOperation { op_type: Some(t), .. } => format!("removeOperation {t}"),
         Command::AddLayer { layer, .. } => format!("addLayer {}", layer.kind),
-        Command::RemoveLayer { layer_id }
+        Command::RemoveLayer { layer_id, .. }
         | Command::MoveLayer { layer_id, .. }
         | Command::SetLayer { layer_id, .. }
         | Command::SetMask { layer_id, .. } => format!("{} {layer_id}", cmd.name()),
@@ -327,8 +367,8 @@ fn base_locked(what: &str) -> CommandError {
 /// 在 `doc` 上执行一条修改命令。失败时 `doc` 可能改了一半，由调用方丢弃。
 fn apply(reg: &Registry, doc: &mut EditDocument, cmd: &Command, ctx: &mut EditCtx) -> Result<(), CommandError> {
     match cmd {
-        Command::AddLayer { layer, index } => add_layer(reg, doc, layer, *index, ctx),
-        Command::RemoveLayer { layer_id } => {
+        Command::AddLayer { layer, index, .. } => add_layer(reg, doc, layer, *index, ctx),
+        Command::RemoveLayer { layer_id, .. } => {
             if layer_id == BASE_LAYER_ID {
                 return Err(base_locked("删除"));
             }
@@ -336,7 +376,7 @@ fn apply(reg: &Registry, doc: &mut EditDocument, cmd: &Command, ctx: &mut EditCt
             doc.layers.remove(i);
             Ok(())
         }
-        Command::MoveLayer { layer_id, index } => {
+        Command::MoveLayer { layer_id, index, .. } => {
             if layer_id == BASE_LAYER_ID {
                 return Err(base_locked("移动"));
             }
@@ -352,7 +392,7 @@ fn apply(reg: &Registry, doc: &mut EditDocument, cmd: &Command, ctx: &mut EditCt
             doc.layers.insert(*index, layer);
             Ok(())
         }
-        Command::SetLayer { layer_id, name, enabled, opacity, blend_mode, pixel } => {
+        Command::SetLayer { layer_id, name, enabled, opacity, blend_mode, pixel, .. } => {
             let is_base = layer_id == BASE_LAYER_ID;
             if is_base && (opacity.is_some() || blend_mode.is_some()) {
                 return Err(base_locked("改不透明度和混合模式"));
@@ -386,7 +426,7 @@ fn apply(reg: &Registry, doc: &mut EditDocument, cmd: &Command, ctx: &mut EditCt
             }
             Ok(())
         }
-        Command::SetMask { layer_id, mask } => {
+        Command::SetMask { layer_id, mask, .. } => {
             if layer_id == BASE_LAYER_ID {
                 return Err(base_locked("加蒙版"));
             }
@@ -398,13 +438,13 @@ fn apply(reg: &Registry, doc: &mut EditDocument, cmd: &Command, ctx: &mut EditCt
             layer.mask = mask.clone();
             Ok(())
         }
-        Command::SetOperation { layer_id, op_id, op_type, params, enabled, source, target } => set_operation(
+        Command::SetOperation { layer_id, op_id, op_type, params, enabled, source, target, .. } => set_operation(
             reg,
             doc,
             SetOp { layer_id, op_id: op_id.as_deref(), op_type, params, enabled: *enabled, source, target },
             ctx,
         ),
-        Command::RemoveOperation { layer_id, op_id, op_type } => {
+        Command::RemoveOperation { layer_id, op_id, op_type, .. } => {
             let layer = layer_mut(doc, layer_id)?;
             let is_adjustment = matches!(layer.content.known(), Some(LayerContent::Adjustment(_)));
             let ops = layer.operations_mut().ok_or_else(|| {
@@ -430,12 +470,12 @@ fn apply(reg: &Registry, doc: &mut EditDocument, cmd: &Command, ctx: &mut EditCt
             ops.remove(pos);
             Ok(())
         }
-        Command::SetDevelop { develop } => {
+        Command::SetDevelop { develop, .. } => {
             check_develop(develop)?;
             doc.develop = develop.clone();
             Ok(())
         }
-        Command::SetGeometry { geometry } => {
+        Command::SetGeometry { geometry, .. } => {
             check_geometry(geometry)?;
             doc.geometry = geometry.clone();
             Ok(())
@@ -457,6 +497,14 @@ fn apply(reg: &Registry, doc: &mut EditDocument, cmd: &Command, ctx: &mut EditCt
                 if !sub.is_edit() {
                     return Err(CommandError::new(ErrorCode::NotEditCommand, format!("{} 不能放进 batch", sub.name()))
                         .with_field(field));
+                }
+                // 合并只看整条命令；batch 里的单条命令带键没有意义，拒绝以免调用方以为它起了作用。
+                if sub.coalesce().is_some() {
+                    return Err(CommandError::new(
+                        ErrorCode::InvalidCommand,
+                        "batch 里的命令不能带 coalesce，写在 batch 上",
+                    )
+                    .with_field(format!("{field}.coalesce")));
                 }
                 let mut sub_ctx = EditCtx::default();
                 apply(reg, doc, sub, &mut sub_ctx).map_err(|e| e.in_field(&field))?;
@@ -714,21 +762,49 @@ struct History {
     /// 当前状态是 `snaps[pos]`。
     pos: usize,
     limit: usize,
+    /// 最上面一步的合并键；有值时它就是当前状态的上一步，之后同键的修改并进这一步。
+    /// 新开一步、撤销、重做、别的修改都会清掉它。
+    open: Option<String>,
 }
 
 impl History {
     fn new(doc: &EditDocument, limit: usize) -> Self {
-        Self { snaps: VecDeque::from([Snap::capture(doc, None)]), labels: VecDeque::new(), pos: 0, limit }
+        Self { snaps: VecDeque::from([Snap::capture(doc, None)]), labels: VecDeque::new(), pos: 0, limit, open: None }
     }
 
-    fn push(&mut self, doc: &EditDocument, entry: HistoryEntry) {
+    fn push(&mut self, doc: &EditDocument, entry: HistoryEntry, key: Option<&str>) {
         self.snaps.truncate(self.pos + 1);
         self.labels.truncate(self.pos);
         let snap = Snap::capture(doc, self.snaps.back());
         self.snaps.push_back(snap);
         self.labels.push_back(entry);
         self.pos += 1;
+        self.open = key.map(str::to_owned);
         self.trim();
+    }
+
+    fn open_key(&self) -> Option<&str> {
+        self.open.as_deref()
+    }
+
+    fn close(&mut self) {
+        self.open = None;
+    }
+
+    /// 把 `doc` 并进最上面一步：那一步的"之前"不变，"之后"换成 `doc`。
+    /// 结果等于"之前"时把这一步拿掉。只在 `open` 有值时调用（此时当前状态就是最上面一步）。
+    fn amend(&mut self, doc: &EditDocument) {
+        debug_assert!(self.open.is_some() && self.pos > 0 && self.pos == self.labels.len());
+        let before = &self.snaps[self.pos - 1];
+        if before.restore() == *doc {
+            self.snaps.pop_back();
+            self.labels.pop_back();
+            self.pos -= 1;
+            self.open = None;
+        } else {
+            let snap = Snap::capture(doc, Some(before));
+            self.snaps[self.pos] = snap;
+        }
     }
 
     fn trim(&mut self) {
@@ -751,6 +827,7 @@ impl History {
         if !self.can_undo() {
             return None;
         }
+        self.open = None;
         self.pos -= 1;
         Some(self.snaps[self.pos].restore())
     }
@@ -759,6 +836,7 @@ impl History {
         if !self.can_redo() {
             return None;
         }
+        self.open = None;
         self.pos += 1;
         Some(self.snaps[self.pos].restore())
     }

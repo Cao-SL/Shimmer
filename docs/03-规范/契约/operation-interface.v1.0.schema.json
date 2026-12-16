@@ -301,6 +301,13 @@
               "const": "addLayer",
               "type": "string"
             },
+            "coalesce": {
+              "description": "合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "index": {
               "description": "放在第几层（从下往上数，0 是基础调整，所以最小是 1）；省略表示放在最上面。",
               "format": "uint",
@@ -328,6 +335,13 @@
               "const": "removeLayer",
               "type": "string"
             },
+            "coalesce": {
+              "description": "合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "layerId": {
               "type": "string"
             }
@@ -345,6 +359,13 @@
             "cmd": {
               "const": "moveLayer",
               "type": "string"
+            },
+            "coalesce": {
+              "description": "合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "index": {
               "format": "uint",
@@ -379,6 +400,13 @@
             "cmd": {
               "const": "setLayer",
               "type": "string"
+            },
+            "coalesce": {
+              "description": "合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "enabled": {
               "type": [
@@ -428,6 +456,13 @@
               "const": "setMask",
               "type": "string"
             },
+            "coalesce": {
+              "description": "合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "layerId": {
               "type": "string"
             },
@@ -455,6 +490,13 @@
             "cmd": {
               "const": "setOperation",
               "type": "string"
+            },
+            "coalesce": {
+              "description": "合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "enabled": {
               "type": [
@@ -517,6 +559,13 @@
               "const": "removeOperation",
               "type": "string"
             },
+            "coalesce": {
+              "description": "合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "layerId": {
               "type": "string"
             },
@@ -547,6 +596,13 @@
               "const": "setDevelop",
               "type": "string"
             },
+            "coalesce": {
+              "description": "合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "develop": {
               "$ref": "#/$defs/DevelopSettings"
             }
@@ -565,6 +621,13 @@
               "const": "setGeometry",
               "type": "string"
             },
+            "coalesce": {
+              "description": "合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "geometry": {
               "$ref": "#/$defs/OutputGeometry"
             }
@@ -582,6 +645,13 @@
             "cmd": {
               "const": "batch",
               "type": "string"
+            },
+            "coalesce": {
+              "description": "合并键（可选）：历史最上面一步带着同一个键、之后没有别的修改和撤销重做时，这次修改并进那一步（拖动滑块时用）。",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "commands": {
               "description": "至少一条；只能是修改命令，不能再放 batch。",
@@ -930,6 +1000,10 @@
     "EditResult": {
       "description": "修改、撤销、重做的结果。",
       "properties": {
+        "access": {
+          "$ref": "#/$defs/Access",
+          "description": "能不能修改。修改成功时总是可修改；放在这里是为了让界面每次都拿到同一组状态。\n只读时修改、撤销、重做都会失败，错误码 `readOnly`，`args.reason` 是原因。"
+        },
         "canRedo": {
           "type": "boolean"
         },
@@ -938,6 +1012,10 @@
         },
         "changed": {
           "description": "文档有没有变化。设成和原来一样的值时为 false，也不进历史。",
+          "type": "boolean"
+        },
+        "coalesced": {
+          "description": "这次修改并进了历史最上面那一步（见命令的 `coalesce`），没有新开一步。",
           "type": "boolean"
         },
         "createdIds": {
@@ -953,6 +1031,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "unknown": {
+          "description": "执行后文档里不认识的内容（原样保留，渲染时跳过），与 `getDocument` 的 `unknown` 相同。",
+          "items": {
+            "$ref": "#/$defs/UnknownContent"
+          },
+          "type": "array"
+        },
         "warnings": {
           "description": "提示（例如超出建议范围）。",
           "items": {
@@ -965,7 +1050,8 @@
         "revision",
         "changed",
         "canUndo",
-        "canRedo"
+        "canRedo",
+        "access"
       ],
       "type": "object"
     },
@@ -2507,6 +2593,11 @@
         {
           "const": "invalidDocument",
           "description": "文件内容违反了契约里的规则（例如缺少基础调整图层），不能安全地修改。",
+          "type": "string"
+        },
+        {
+          "const": "projectLocked",
+          "description": "项目正被另一个窗口或程序打开。由打开项目的一方（N07）判断后调用\n[`crate::Engine::set_read_only`] 设置，本包不检查文件锁。",
           "type": "string"
         }
       ]
