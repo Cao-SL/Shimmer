@@ -1,14 +1,25 @@
 [package]
 name = "shimmer-contract"
-description = "契约的唯一模型模块：编辑操作登记表和通用调用接口（N05 填内容）"
+description = "契约的唯一模型模块：编辑文档、操作登记表、通用操作接口、工程文件，以及不含图像处理的文档引擎"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license-file.workspace = true
 
-# 平台无关：不得有 [target.*] 依赖，不得引用平台专用的包（tools/dev/check-platform-independence.ps1 检查）
+# 平台无关：不得有 [target.*] 依赖，不得引用平台专用的包（tools/dev/check-platform-independence.ps1 检查）。
+# 不得依赖任何网络库和大模型相关的库，也不依赖其他 shimmer 包（tests/contract/v10_dependencies.rs 按 Cargo.lock 检查）。
+# 不加 dev-dependencies：测试用的随机数等自己写，保持依赖清单最小。
 [dependencies]
+schemars.workspace = true
+serde.workspace = true
+# float_roundtrip：读小数时精确到最后一位。默认的快速算法偶尔差最后一位，文档读入写出就不再逐字节相同
+# （tests/contract/v2_roundtrip.rs 的"小数原样往返"）。不引入新的包。
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+
+[[bin]]
+name = "contract-gen"
+path = "src/bin/contract-gen.rs"
 
 [lints]
 workspace = true

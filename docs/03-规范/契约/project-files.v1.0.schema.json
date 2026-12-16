@@ -1,0 +1,1562 @@
+{
+  "$comment": "由 shimmer-contract 的 contract-gen 从 Rust 类型生成，不要手改。",
+  "$defs": {
+    "AssetRef": {
+      "additionalProperties": true,
+      "description": "资产引用。资产用内容的 SHA-256 命名，单独存放（见工程文件契约），文档里只放引用。",
+      "properties": {
+        "hash": {
+          "description": "`sha256:` 加 64 位小写十六进制。",
+          "type": "string"
+        },
+        "height": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mediaType": {
+          "description": "`image/png` 或 `application/json`。",
+          "type": "string"
+        },
+        "width": {
+          "description": "图像资产的像素尺寸。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "hash",
+        "mediaType"
+      ],
+      "type": "object"
+    },
+    "BitmapShape": {
+      "additionalProperties": true,
+      "properties": {
+        "asset": {
+          "$ref": "#/$defs/AssetRef",
+          "description": "灰度图像资产（PNG）。按画布范围铺满。"
+        }
+      },
+      "required": [
+        "asset"
+      ],
+      "type": "object"
+    },
+    "BlendMode": {
+      "description": "混合模式。公式和计算所用的编码在内核设计（N06）里定，由金样固定。",
+      "enum": [
+        "normal",
+        "multiply",
+        "screen",
+        "overlay",
+        "softLight",
+        "darken",
+        "lighten",
+        "color",
+        "luminosity"
+      ],
+      "type": "string"
+    },
+    "BrushShape": {
+      "additionalProperties": true,
+      "description": "画笔笔画的集合。",
+      "properties": {
+        "strokes": {
+          "items": {
+            "$ref": "#/$defs/BrushStroke"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "strokes"
+      ],
+      "type": "object"
+    },
+    "BrushStroke": {
+      "additionalProperties": true,
+      "description": "一笔。",
+      "properties": {
+        "erase": {
+          "description": "擦除笔画。",
+          "type": "boolean"
+        },
+        "flow": {
+          "default": 1.0,
+          "description": "流量 0～1。",
+          "format": "double",
+          "type": "number"
+        },
+        "hardness": {
+          "default": 1.0,
+          "description": "硬度 0～1。",
+          "format": "double",
+          "type": "number"
+        },
+        "points": {
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        "radius": {
+          "description": "笔刷半径，按原图长边归一化。",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "points",
+        "radius"
+      ],
+      "type": "object"
+    },
+    "ColorRange": {
+      "additionalProperties": true,
+      "description": "颜色范围：色相 `hue`（度，0～360）前后 `hueWidth`（度，0～180）内、饱和度不低于\n`minSaturation`（0～1）的颜色，`softness`（0～1）控制过渡。",
+      "properties": {
+        "hue": {
+          "format": "double",
+          "type": "number"
+        },
+        "hueWidth": {
+          "format": "double",
+          "type": "number"
+        },
+        "minSaturation": {
+          "default": 0.0,
+          "format": "double",
+          "type": "number"
+        },
+        "softness": {
+          "default": 0.0,
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "hue",
+        "hueWidth"
+      ],
+      "type": "object"
+    },
+    "ColorSettings": {
+      "additionalProperties": true,
+      "description": "相机色彩。",
+      "properties": {
+        "profile": {
+          "default": "auto",
+          "description": "相机色彩配置的名称；`\"auto\"` 表示按文件自动选择。",
+          "type": "string"
+        },
+        "whiteBalance": {
+          "$ref": "#/$defs/WhiteBalanceSetting",
+          "default": {
+            "mode": "asShot"
+          },
+          "description": "RAW 的白平衡（绝对值）。已经成像的图（JPEG 等）忽略这一项，用调整图层里的相对白平衡。"
+        }
+      },
+      "type": "object"
+    },
+    "Contour": {
+      "additionalProperties": true,
+      "description": "快照里的一条轮廓。",
+      "properties": {
+        "closed": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "points": {
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "points"
+      ],
+      "type": "object"
+    },
+    "Crop": {
+      "additionalProperties": true,
+      "description": "裁剪框：中心点（原图坐标）、宽高（分别占原图宽、高的比例，沿裁剪框自己的方向量）、\n拉直角度（度，顺时针为正，−45～45）。",
+      "properties": {
+        "angle": {
+          "default": 0.0,
+          "format": "double",
+          "type": "number"
+        },
+        "center": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "center",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "DecodeSettings": {
+      "additionalProperties": true,
+      "description": "解码选项。",
+      "properties": {
+        "highlights": {
+          "$ref": "#/$defs/HighlightMode",
+          "default": "clip",
+          "description": "RAW 高光的处理方式。"
+        }
+      },
+      "type": "object"
+    },
+    "DevelopSettings": {
+      "additionalProperties": true,
+      "description": "冲洗设置：解码选项、相机色彩、镜头校正。默认值等于\"按相机拍摄时的设置，不做额外校正\"。",
+      "properties": {
+        "color": {
+          "$ref": "#/$defs/ColorSettings",
+          "default": {
+            "profile": "auto",
+            "whiteBalance": {
+              "mode": "asShot"
+            }
+          }
+        },
+        "decode": {
+          "$ref": "#/$defs/DecodeSettings",
+          "default": {
+            "highlights": "clip"
+          }
+        },
+        "lens": {
+          "$ref": "#/$defs/LensSettings",
+          "default": {
+            "chromaticAberration": true,
+            "distortion": true,
+            "enabled": false,
+            "vignetting": true
+          }
+        }
+      },
+      "type": "object"
+    },
+    "EditDocument": {
+      "additionalProperties": true,
+      "description": "编辑文档。",
+      "properties": {
+        "canvas": {
+          "$ref": "#/$defs/Rect",
+          "default": {
+            "height": 1.0,
+            "width": 1.0,
+            "x": 0.0,
+            "y": 0.0
+          },
+          "description": "画布范围（原图坐标）。不扩图时是 `{x:0, y:0, width:1, height:1}`。"
+        },
+        "develop": {
+          "$ref": "#/$defs/DevelopSettings",
+          "default": {
+            "color": {
+              "profile": "auto",
+              "whiteBalance": {
+                "mode": "asShot"
+              }
+            },
+            "decode": {
+              "highlights": "clip"
+            },
+            "lens": {
+              "chromaticAberration": true,
+              "distortion": true,
+              "enabled": false,
+              "vignetting": true
+            }
+          },
+          "description": "冲洗设置：最先做的事，一份文档只有一组。"
+        },
+        "format": {
+          "description": "固定为 `\"shimmer.edit\"`。",
+          "type": "string"
+        },
+        "formatVersion": {
+          "$ref": "#/$defs/FormatVersion",
+          "description": "格式版本。"
+        },
+        "geometry": {
+          "$ref": "#/$defs/OutputGeometry",
+          "default": {
+            "quarterTurns": 0
+          },
+          "description": "输出几何：最后做的事，一份文档只有一组。"
+        },
+        "layers": {
+          "description": "图层列表，从下到上。第一个固定是基础调整图层。",
+          "items": {
+            "$ref": "#/$defs/Layer"
+          },
+          "type": "array"
+        },
+        "nextId": {
+          "default": 1,
+          "description": "下一个自动编号。命令没有给编号时，按这个计数器依次生成 `L<n>`（图层）、`op<n>`（操作），\n保证同一段命令重放时编号相同。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "upgradedFrom": {
+          "description": "升级记录：这份文档是从哪些旧版本升上来的，按升级顺序。没有升级过时省略。",
+          "items": {
+            "$ref": "#/$defs/FormatVersion"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "format",
+        "formatVersion",
+        "layers"
+      ],
+      "type": "object"
+    },
+    "ExportFileFormat": {
+      "description": "导出的文件格式。",
+      "enum": [
+        "jpeg",
+        "png",
+        "tiff"
+      ],
+      "type": "string"
+    },
+    "ExportLogFile": {
+      "additionalProperties": true,
+      "description": "导出记录 `exports.json`。",
+      "properties": {
+        "format": {
+          "description": "固定为 `\"shimmer.exports\"`。",
+          "type": "string"
+        },
+        "formatVersion": {
+          "$ref": "#/$defs/FormatVersion"
+        },
+        "records": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ExportRecord"
+          },
+          "type": "array"
+        },
+        "upgradedFrom": {
+          "items": {
+            "$ref": "#/$defs/FormatVersion"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "format",
+        "formatVersion"
+      ],
+      "type": "object"
+    },
+    "ExportRecord": {
+      "additionalProperties": true,
+      "description": "一次导出。",
+      "properties": {
+        "bitDepth": {
+          "description": "每通道位数：8 或 16。",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "colorSpace": {
+          "description": "输出色彩空间名称，如 `sRGB`。",
+          "type": "string"
+        },
+        "documentHash": {
+          "description": "导出时编辑文档的 SHA-256（`sha256:` 加十六进制），用来判断导出之后有没有再改过。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exportedAt": {
+          "description": "导出时间，RFC 3339（UTC）。",
+          "type": "string"
+        },
+        "fileFormat": {
+          "$ref": "#/$defs/ExportFileFormat"
+        },
+        "id": {
+          "type": "string"
+        },
+        "longEdge": {
+          "description": "长边像素；省略表示原尺寸。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "导出文件的绝对路径。",
+          "type": "string"
+        },
+        "photoId": {
+          "type": "string"
+        },
+        "quality": {
+          "description": "JPEG 质量 1～100。",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "renderVersion": {
+          "description": "内核的渲染版本号（N06）：算法改动让结果变化时升级。",
+          "type": "string"
+        },
+        "variantId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "photoId",
+        "variantId",
+        "exportedAt",
+        "path",
+        "fileFormat",
+        "colorSpace",
+        "bitDepth",
+        "renderVersion"
+      ],
+      "type": "object"
+    },
+    "Fingerprint": {
+      "additionalProperties": true,
+      "description": "照片指纹（`IO-20261216-01` 5.3）。各项的算法在 N07 定。",
+      "properties": {
+        "camera": {
+          "description": "机型。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "captureTime": {
+          "description": "拍摄时间（照片元数据，原样）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fullHash": {
+          "description": "完整哈希（后台计算，算完之前省略）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "height": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "modifiedAt": {
+          "description": "文件修改时间，RFC 3339。",
+          "type": "string"
+        },
+        "quickHash": {
+          "description": "快速哈希（文件头尾各取一段）。",
+          "type": "string"
+        },
+        "size": {
+          "description": "文件大小（字节）。",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "width": {
+          "description": "摆正后的像素宽高。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "size",
+        "modifiedAt",
+        "quickHash"
+      ],
+      "type": "object"
+    },
+    "FormatVersion": {
+      "description": "格式版本，写成\"主.次\"，如 \"1.0\"。",
+      "pattern": "^[0-9]{1,9}\\.[0-9]{1,9}$",
+      "type": "string"
+    },
+    "GeometrySnapshot": {
+      "additionalProperties": true,
+      "description": "几何快照：点、轮廓、控制点，全部是原图坐标。大的数据放资产。",
+      "properties": {
+        "analysis": {
+          "description": "生成这份快照时所用的分析结果的版本（不解释）。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "asset": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "放不进文档的大数据（如液化的笔画）。"
+        },
+        "contours": {
+          "description": "轮廓，如身体的边缘。",
+          "items": {
+            "$ref": "#/$defs/Contour"
+          },
+          "type": "array"
+        },
+        "controlPoints": {
+          "additionalProperties": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "description": "命名的控制点，如脸部关键点 `jawLeft`。",
+          "type": "object"
+        },
+        "points": {
+          "description": "点，如修复画笔的斑点。",
+          "items": {
+            "$ref": "#/$defs/SnapshotPoint"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "HighlightMode": {
+      "description": "RAW 高光的处理方式：clip 截断，blend 混合，reconstruct 重建。",
+      "enum": [
+        "clip",
+        "blend",
+        "reconstruct"
+      ],
+      "type": "string"
+    },
+    "Layer": {
+      "additionalProperties": true,
+      "description": "一个图层。种类相关的内容在 `content` 里。",
+      "properties": {
+        "blendMode": {
+          "$ref": "#/$defs/BlendMode",
+          "default": "normal"
+        },
+        "content": {
+          "$ref": "#/$defs/LayerContent",
+          "description": "种类相关的内容。"
+        },
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "id": {
+          "description": "文档内唯一的编号。基础调整图层固定为 `\"base\"`。",
+          "type": "string"
+        },
+        "mask": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Mask"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "蒙版；省略表示整张图都受影响。"
+        },
+        "name": {
+          "default": "",
+          "description": "显示名称。",
+          "type": "string"
+        },
+        "opacity": {
+          "default": 1.0,
+          "description": "不透明度 0～1。",
+          "format": "double",
+          "type": "number"
+        },
+        "source": {
+          "$ref": "#/$defs/Source",
+          "default": {
+            "by": "user"
+          },
+          "description": "这个图层是谁加的。"
+        }
+      },
+      "required": [
+        "id",
+        "content"
+      ],
+      "type": "object"
+    },
+    "LayerContent": {
+      "description": "图层的内容，按 `kind` 区分。",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/OperationList",
+          "description": "调整图层：一组调整。同一种调整只有一份，处理顺序由登记表规定。",
+          "properties": {
+            "kind": {
+              "const": "adjustment",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/OperationList",
+          "description": "修复图层：修复画笔、液化等。",
+          "properties": {
+            "kind": {
+              "const": "retouch",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/PixelContent",
+          "description": "像素图层：引用一份图像资产。",
+          "properties": {
+            "kind": {
+              "const": "pixel",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "LensSettings": {
+      "additionalProperties": true,
+      "description": "镜头校正。默认关闭。",
+      "properties": {
+        "chromaticAberration": {
+          "default": true,
+          "type": "boolean"
+        },
+        "distortion": {
+          "default": true,
+          "type": "boolean"
+        },
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "profile": {
+          "description": "镜头配置名称；省略表示按文件自动识别。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "vignetting": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "LinearGradient": {
+      "additionalProperties": true,
+      "properties": {
+        "end": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "start": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        }
+      },
+      "required": [
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "LuminanceRange": {
+      "additionalProperties": true,
+      "description": "亮度范围：`low`～`high` 之间完全选中，向外 `softness` 内过渡。取值都在 0～1。",
+      "properties": {
+        "high": {
+          "format": "double",
+          "type": "number"
+        },
+        "low": {
+          "format": "double",
+          "type": "number"
+        },
+        "softness": {
+          "default": 0.0,
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "low",
+        "high"
+      ],
+      "type": "object"
+    },
+    "Mask": {
+      "additionalProperties": true,
+      "description": "蒙版：若干部分按顺序加减组合。没有任何部分时等于\"什么都不选\"。",
+      "properties": {
+        "parts": {
+          "items": {
+            "$ref": "#/$defs/MaskPart"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "parts"
+      ],
+      "type": "object"
+    },
+    "MaskMode": {
+      "description": "蒙版部分的组合方式：add 加上，subtract 减去。",
+      "enum": [
+        "add",
+        "subtract"
+      ],
+      "type": "string"
+    },
+    "MaskPart": {
+      "additionalProperties": true,
+      "description": "蒙版的一部分。",
+      "properties": {
+        "feather": {
+          "default": 0.0,
+          "description": "羽化半径，按原图长边归一化，0～0.5。",
+          "format": "double",
+          "type": "number"
+        },
+        "invert": {
+          "type": "boolean"
+        },
+        "mode": {
+          "$ref": "#/$defs/MaskMode",
+          "default": "add"
+        },
+        "shape": {
+          "$ref": "#/$defs/MaskShape",
+          "description": "形状，按 `kind` 区分。"
+        }
+      },
+      "required": [
+        "shape"
+      ],
+      "type": "object"
+    },
+    "MaskShape": {
+      "description": "蒙版形状。",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/BrushShape",
+          "description": "画笔笔画。",
+          "properties": {
+            "kind": {
+              "const": "brush",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/LinearGradient",
+          "description": "线性渐变：从 `start`（完全选中）到 `end`（完全不选）。",
+          "properties": {
+            "kind": {
+              "const": "linearGradient",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/RadialGradient",
+          "description": "径向渐变：椭圆内完全选中，向外过渡。",
+          "properties": {
+            "kind": {
+              "const": "radialGradient",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/LuminanceRange",
+          "description": "亮度范围。",
+          "properties": {
+            "kind": {
+              "const": "luminanceRange",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ColorRange",
+          "description": "颜色范围。",
+          "properties": {
+            "kind": {
+              "const": "colorRange",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/BitmapShape",
+          "description": "位图：引用一份灰度图像资产。",
+          "properties": {
+            "kind": {
+              "const": "bitmap",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Operation": {
+      "additionalProperties": true,
+      "description": "一步编辑操作。类型和参数由操作登记表规定。",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "type": "boolean"
+        },
+        "id": {
+          "description": "文档内唯一的编号。",
+          "type": "string"
+        },
+        "opVersion": {
+          "default": 1,
+          "description": "操作版本：算法或参数含义改变时由登记表升级。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "params": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ParamValue"
+          },
+          "default": {},
+          "description": "参数。键是登记表里的参数名。",
+          "type": "object"
+        },
+        "source": {
+          "$ref": "#/$defs/Source",
+          "default": {
+            "by": "user"
+          },
+          "description": "这一步是谁做的。"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Target"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "需要定位的操作的目标（修复画笔的点、液化的关键点等）。"
+        },
+        "type": {
+          "description": "操作类型，\"种类.名称\"，如 `adjust.tone`。",
+          "type": "string"
+        },
+        "userModified": {
+          "description": "由别的来源（预设、同步、AI）建立之后，用户手动改过。之后非用户来源的修改会得到提示。",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "type"
+      ],
+      "type": "object"
+    },
+    "OperationList": {
+      "additionalProperties": true,
+      "description": "调整图层和修复图层的操作列表。",
+      "properties": {
+        "operations": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Operation"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "OutputGeometry": {
+      "additionalProperties": true,
+      "description": "输出几何：裁剪（含拉直角度）→ 90° 旋转 → 翻转，按这个顺序。默认不改变画面。",
+      "properties": {
+        "crop": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Crop"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "裁剪；省略表示不裁剪。"
+        },
+        "flipHorizontal": {
+          "type": "boolean"
+        },
+        "flipVertical": {
+          "type": "boolean"
+        },
+        "quarterTurns": {
+          "default": 0,
+          "description": "顺时针转几个 90°，0～3。",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "ParamValue": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "items": {
+            "items": {
+              "format": "double",
+              "type": "number"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "type": "array"
+          },
+          "type": "array"
+        },
+        {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        {
+          "$ref": "#/$defs/AssetRef"
+        }
+      ],
+      "description": "参数取值：null、布尔、数字、选项字符串、点列表、点或资产引用，由登记表规定用哪一种。"
+    },
+    "PhotoEditsFile": {
+      "additionalProperties": true,
+      "description": "一张照片的编辑文件 `photos/<编号>/edit.json`：当前修法和其他修法（虚拟副本）。",
+      "properties": {
+        "activeVariant": {
+          "description": "当前显示的修法的编号。",
+          "type": "string"
+        },
+        "format": {
+          "description": "固定为 `\"shimmer.photoEdits\"`。",
+          "type": "string"
+        },
+        "formatVersion": {
+          "$ref": "#/$defs/FormatVersion"
+        },
+        "photoId": {
+          "type": "string"
+        },
+        "upgradedFrom": {
+          "items": {
+            "$ref": "#/$defs/FormatVersion"
+          },
+          "type": "array"
+        },
+        "variants": {
+          "description": "全部修法，至少一种。",
+          "items": {
+            "$ref": "#/$defs/Variant"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "format",
+        "formatVersion",
+        "photoId",
+        "activeVariant",
+        "variants"
+      ],
+      "type": "object"
+    },
+    "PhotoEntry": {
+      "additionalProperties": true,
+      "description": "项目里的一张照片。",
+      "properties": {
+        "companion": {
+          "description": "同时拍出的配对文件（RAW + JPEG 中的另一个）的绝对路径。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "fingerprint": {
+          "$ref": "#/$defs/Fingerprint",
+          "description": "指纹：找不到文件或文件被替换时靠它重新关联。"
+        },
+        "flag": {
+          "$ref": "#/$defs/PhotoFlag"
+        },
+        "id": {
+          "description": "照片编号（加入项目时随机分配，与路径无关），也是 `photos/<编号>/` 的目录名。",
+          "type": "string"
+        },
+        "path": {
+          "description": "原图的绝对路径（最后一次找到它的位置）。",
+          "type": "string"
+        },
+        "rating": {
+          "default": 0,
+          "description": "星级 0～5。",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "path",
+        "fingerprint"
+      ],
+      "type": "object"
+    },
+    "PhotoFlag": {
+      "description": "旗标：none 无，pick 选用，reject 排除。",
+      "enum": [
+        "none",
+        "pick",
+        "reject"
+      ],
+      "type": "string"
+    },
+    "PhotoSource": {
+      "additionalProperties": true,
+      "description": "照片来源。",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/PhotoSourceKind"
+        },
+        "path": {
+          "description": "绝对路径（本机路径、映射盘符或 `\\\\` 网络路径）。",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "path"
+      ],
+      "type": "object"
+    },
+    "PhotoSourceKind": {
+      "description": "照片来源的种类：folder 文件夹，files 单张照片。",
+      "enum": [
+        "folder",
+        "files"
+      ],
+      "type": "string"
+    },
+    "PixelContent": {
+      "additionalProperties": true,
+      "description": "像素图层的内容：一份图像资产，以及它放在哪里。",
+      "properties": {
+        "asset": {
+          "$ref": "#/$defs/AssetRef",
+          "description": "图像资产（无损格式）。"
+        },
+        "center": {
+          "default": [
+            0.5,
+            0.5
+          ],
+          "description": "图像中心在原图坐标里的位置。",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "rotation": {
+          "default": 0.0,
+          "description": "旋转角度（度，顺时针为正）。",
+          "format": "double",
+          "type": "number"
+        },
+        "scale": {
+          "default": 1.0,
+          "description": "缩放：1 表示图像的长边等于原图的长边。",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "asset"
+      ],
+      "type": "object"
+    },
+    "ProjectFile": {
+      "additionalProperties": true,
+      "description": "项目描述 `project.json`。",
+      "properties": {
+        "createdAt": {
+          "description": "建立时间，RFC 3339（UTC），如 `2026-12-16T08:00:00Z`。",
+          "type": "string"
+        },
+        "format": {
+          "description": "固定为 `\"shimmer.project\"`。",
+          "type": "string"
+        },
+        "formatVersion": {
+          "$ref": "#/$defs/FormatVersion"
+        },
+        "id": {
+          "description": "项目编号（建立时随机生成，与路径无关）。",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "photos": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PhotoEntry"
+          },
+          "type": "array"
+        },
+        "settings": {
+          "$ref": "#/$defs/ProjectSettings",
+          "default": {},
+          "description": "项目设置（各需求按需增加字段）。"
+        },
+        "sources": {
+          "default": [],
+          "description": "照片来源：打开的文件夹或单张照片。",
+          "items": {
+            "$ref": "#/$defs/PhotoSource"
+          },
+          "type": "array"
+        },
+        "upgradedFrom": {
+          "items": {
+            "$ref": "#/$defs/FormatVersion"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "format",
+        "formatVersion",
+        "id",
+        "name",
+        "createdAt"
+      ],
+      "type": "object"
+    },
+    "ProjectSettings": {
+      "additionalProperties": true,
+      "description": "项目设置。",
+      "type": "object"
+    },
+    "RadialGradient": {
+      "additionalProperties": true,
+      "properties": {
+        "angle": {
+          "default": 0.0,
+          "description": "旋转角度（度）。",
+          "format": "double",
+          "type": "number"
+        },
+        "center": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "radiusX": {
+          "description": "水平半径，按原图长边归一化。",
+          "format": "double",
+          "type": "number"
+        },
+        "radiusY": {
+          "description": "垂直半径，按原图长边归一化。",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "center",
+        "radiusX",
+        "radiusY"
+      ],
+      "type": "object"
+    },
+    "Rect": {
+      "description": "原图坐标里的矩形（左上角 + 宽高）。",
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
+    "SemanticRef": {
+      "additionalProperties": true,
+      "description": "语义引用：一个不解释的实体编号和部位名（留给 N16）。",
+      "properties": {
+        "entity": {
+          "type": "string"
+        },
+        "part": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "entity"
+      ],
+      "type": "object"
+    },
+    "SnapshotPoint": {
+      "additionalProperties": true,
+      "description": "快照里的一个点。",
+      "properties": {
+        "center": {
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
+        },
+        "enabled": {
+          "description": "每个点可以单独开关。",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "点的编号（如分析结果里的斑点编号），可省略。",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "radius": {
+          "description": "半径，按原图长边归一化。",
+          "format": "double",
+          "type": "number"
+        },
+        "sample": {
+          "description": "修复时取样的位置；省略表示由内核自动选。",
+          "items": {
+            "format": "double",
+            "type": "number"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "center",
+        "radius"
+      ],
+      "type": "object"
+    },
+    "Source": {
+      "additionalProperties": true,
+      "description": "来源：谁做的这一步，可带一个引用（预设编号、同步来源照片、对话意图编号等，不解释）。",
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/SourceKind"
+        },
+        "ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "by"
+      ],
+      "type": "object"
+    },
+    "SourceKind": {
+      "description": "来源：user 用户，preset 预设，sync 从别的照片同步，ai 大模型。",
+      "enum": [
+        "user",
+        "preset",
+        "sync",
+        "ai"
+      ],
+      "type": "string"
+    },
+    "Target": {
+      "additionalProperties": true,
+      "description": "需要定位的操作的目标：几何快照必有，语义引用可选。",
+      "properties": {
+        "semantic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SemanticRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "语义引用（留给图像理解 N16），只保存、不解释。"
+        },
+        "snapshot": {
+          "$ref": "#/$defs/GeometrySnapshot",
+          "description": "渲染真正使用的几何数据。"
+        }
+      },
+      "required": [
+        "snapshot"
+      ],
+      "type": "object"
+    },
+    "Variant": {
+      "additionalProperties": true,
+      "description": "一种修法。",
+      "properties": {
+        "document": {
+          "$ref": "#/$defs/EditDocument",
+          "description": "编辑文档（带自己的格式版本）。"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "document"
+      ],
+      "type": "object"
+    },
+    "WhiteBalanceMode": {
+      "description": "RAW 白平衡模式：asShot 拍摄时，auto 自动，custom 自定义。",
+      "enum": [
+        "asShot",
+        "auto",
+        "custom"
+      ],
+      "type": "string"
+    },
+    "WhiteBalanceSetting": {
+      "additionalProperties": true,
+      "description": "RAW 白平衡。`asShot` 是拍摄时的设置（默认，不改变画面）；`custom` 时用 `temperature`（K，\n2000～50000）和 `tint`（−150～150）。",
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/WhiteBalanceMode",
+          "default": "asShot"
+        },
+        "temperature": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "tint": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/ProjectFile"
+    },
+    {
+      "$ref": "#/$defs/PhotoEditsFile"
+    },
+    {
+      "$ref": "#/$defs/ExportLogFile"
+    }
+  ],
+  "description": "只用于生成 schema：工程文件的三种文件。",
+  "title": "浮光 工程文件 v1.0（project.json、photos/<编号>/edit.json、exports.json）"
+}
