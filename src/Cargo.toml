@@ -43,6 +43,10 @@ webview2-com = "0.39"
 windows = "0.62"
 windows-sys = "0.61"
 
+# CORE-20261216-01 新增：契约的唯一模型模块，以及由 Rust 类型生成 JSON Schema 的库
+shimmer-contract = { path = "crates/shimmer-contract" }
+schemars = { version = "1", default-features = false, features = ["derive", "std"] }
+
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 

@@ -161,6 +161,12 @@ Add-Step 'tokens' @('src/app/ui/tokens', 'src/app/src-tauri/src/tokens.rs') {
     param($log) Invoke-Logged $log 'node' @((Join-Path $ui 'tokens\build-tokens.mjs'), '--check')
 }
 
+# 契约的 schema、登记表导出、示例回放结果和界面用的 TypeScript 类型都由 Rust 类型生成，这里核对它们是最新的
+# （CORE-20261216-01）。不一致时运行 cargo run -p shimmer-contract --bin contract-gen -- --write
+Add-Step 'contract-gen' (@('src/crates/shimmer-contract', 'docs/03-规范/契约', 'src/app/ui/src/contract/shimmer-contract.ts') + $rustCommon) {
+    param($log) Invoke-Logged $log 'cargo' @('run', '--manifest-path', $manifest, '--locked', '-p', 'shimmer-contract', '--bin', 'contract-gen', '--', '--check')
+}
+
 Add-Step 'color-literals' @('src/app/ui/src', 'src/app/ui/index.html', 'tools/dev/check-color-literals.ps1') {
     param($log)
     $ps = if ($isWindows) { 'powershell' } else { 'pwsh' }

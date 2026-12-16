@@ -1,0 +1,42 @@
+{
+  "format": "shimmer.project",
+  "formatVersion": "1.0",
+  "id": "prj-3f9a2c71",
+  "name": "2026-12 旅行",
+  "createdAt": "2026-12-16T08:00:00Z",
+  "sources": [
+    {
+      "kind": "folder",
+      "path": "D:\\照片\\2026-12 旅行"
+    }
+  ],
+  "photos": [
+    {
+      "id": "p1",
+      "path": "D:\\照片\\2026-12 旅行\\DSC01234.ARW",
+      "fingerprint": {
+        "size": 24576000,
+        "modifiedAt": "2026-12-10T09:31:12Z",
+        "quickHash": "xxh3:5d1f0c9e2a7b4c11",
+        "captureTime": "2026:12:10 17:31:12",
+        "camera": "示例相机",
+        "width": 6000,
+        "height": 4000
+      },
+      "companion": "D:\\照片\\2026-12 旅行\\DSC01234.JPG",
+      "rating": 4,
+      "flag": "pick"
+    },
+    {
+      "id": "p2",
+      "path": "D:\\照片\\2026-12 旅行\\DSC01235.JPG",
+      "fingerprint": {
+        "size": 8123456,
+        "modifiedAt": "2026-12-10T09:32:40Z",
+        "quickHash": "xxh3:0a1b2c3d4e5f6071"
+      },
+      "rating": 0
+    }
+  ],
+  "settings": {}
+}

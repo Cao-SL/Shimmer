@@ -1,0 +1,154 @@
+{
+  "format": "shimmer.edit",
+  "formatVersion": "1.0",
+  "canvas": {
+    "x": 0.0,
+    "y": 0.0,
+    "width": 1.0,
+    "height": 1.0
+  },
+  "develop": {
+    "decode": {
+      "highlights": "clip"
+    },
+    "color": {
+      "profile": "auto",
+      "whiteBalance": {
+        "mode": "asShot"
+      },
+      "futureColorField": 1
+    },
+    "lens": {
+      "enabled": false,
+      "distortion": true,
+      "vignetting": true,
+      "chromaticAberration": true
+    },
+    "futureDevelopField": true
+  },
+  "layers": [
+    {
+      "id": "base",
+      "name": "基础调整",
+      "enabled": true,
+      "opacity": 1.0,
+      "blendMode": "normal",
+      "source": {
+        "by": "user"
+      },
+      "content": {
+        "kind": "adjustment",
+        "operations": [
+          {
+            "id": "op1",
+            "type": "adjust.tone",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "exposure": 1.0
+            },
+            "source": {
+              "by": "user"
+            },
+            "futureOpField": {
+              "x": 1
+            }
+          },
+          {
+            "id": "op2",
+            "type": "adjust.futureGlow",
+            "opVersion": 3,
+            "enabled": true,
+            "params": {
+              "glow": 40.0,
+              "shape": {
+                "a": [
+                  1,
+                  2
+                ]
+              }
+            },
+            "source": {
+              "by": "user"
+            }
+          }
+        ],
+        "futureContentField": [
+          1,
+          2,
+          3
+        ]
+      },
+      "futureLayerField": "keep me"
+    },
+    {
+      "id": "L3",
+      "name": "新蒙版种类",
+      "enabled": true,
+      "opacity": 1.0,
+      "blendMode": "normal",
+      "mask": {
+        "parts": [
+          {
+            "mode": "add",
+            "feather": 0.0,
+            "shape": {
+              "confidence": 0.9,
+              "kind": "subjectSelect",
+              "subject": "person"
+            }
+          },
+          {
+            "mode": "add",
+            "feather": 0.0,
+            "shape": {
+              "kind": "linearGradient",
+              "start": [
+                0.0,
+                0.0
+              ],
+              "end": [
+                0.0,
+                1.0
+              ],
+              "futureShapeField": "keep"
+            },
+            "futurePartField": 2
+          }
+        ]
+      },
+      "source": {
+        "by": "user"
+      },
+      "content": {
+        "kind": "adjustment",
+        "operations": []
+      }
+    },
+    {
+      "id": "L4",
+      "name": "新图层种类",
+      "enabled": true,
+      "opacity": 1.0,
+      "blendMode": "hardMix",
+      "source": {
+        "by": "user"
+      },
+      "content": {
+        "font": {
+          "family": "serif",
+          "size": 0.05
+        },
+        "kind": "text",
+        "text": "浮光"
+      }
+    }
+  ],
+  "geometry": {
+    "quarterTurns": 0
+  },
+  "nextId": 5,
+  "futureTopLevel": {
+    "note": "更新版本加的字段，本程序原样保留"
+  }
+}
