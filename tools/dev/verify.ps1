@@ -169,6 +169,14 @@ Add-Step 'color-literals' @('src/app/ui/src', 'src/app/ui/index.html', 'tools/de
     Invoke-Logged $log $ps @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script)
 }
 
+# 字号、间距、圆角、时长不写死；token 对比度；界面不绕过统一数据接口（UI-20261216-02）
+Add-Step 'ui-rules' @('src/app/ui/src', 'src/app/ui/tokens/tokens.json', 'tools/dev/check-ui-rules.mjs') {
+    param($log)
+    $script = Join-Path $PSScriptRoot 'check-ui-rules.mjs'
+    Invoke-Logged $log 'node' @($script, '--self-test')
+    Invoke-Logged $log 'node' @($script)
+}
+
 Add-Step 'ui-check' $uiAll {
     param($log)
     Invoke-Logged $log 'pnpm' @('--dir', $ui, 'run', 'typecheck')

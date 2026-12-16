@@ -54,7 +54,8 @@ export function gridLayout(width: number, thumb: number, gap: number, infoHeight
 export function visibleRows(scrollTop: number, viewport: number, rowHeight: number, rows: number, overscan = 2): { first: number; last: number } {
   if (rows === 0 || rowHeight <= 0) return { first: 0, last: -1 }
   const first = Math.max(0, Math.floor(scrollTop / rowHeight) - overscan)
-  const last = Math.min(rows - 1, Math.ceil((scrollTop + viewport) / rowHeight) + overscan)
+  // 窗口下边缘所在的那一行（露出一部分）就是最后一行可见行
+  const last = Math.min(rows - 1, Math.floor((scrollTop + viewport) / rowHeight) + overscan)
   return { first, last }
 }
 

@@ -1,0 +1,471 @@
+// 界面状态（src/model/）和快捷键表的测试，以及 V10：每一种错误注入到每一个数据接口后，都有提示，界面还能接着用。
+// 这里只测不依赖 React 的部分；页面上的显示由 tools/dev/ui-browser.mjs 截图和走查。
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { FakeBackend, FAULT_TARGETS } from '../src/backend/fake/index.ts'
+import { CORE_ERROR_CODES, IO_ERROR_CODES } from '../src/contract/errors.ts'
+import { AppModel } from '../src/model/app.ts'
+import { EditorModel } from '../src/model/editor.ts'
+import { filterSort, gridLayout, moveIndex, visibleRows } from '../src/model/grid.ts'
+import { clampParam, formatParam, parseParam, panelSpecs } from '../src/model/params.ts'
+import { DEFAULT_SETTINGS, RECENT_LIMIT, parseSettings, serializeSettings, touchRecent } from '../src/model/settings.ts'
+import { ThumbLoader } from '../src/model/thumbs.ts'
+import { SHORTCUTS, matchShortcut, shortcutText } from '../src/shortcuts.ts'
+import { FAKE_REGISTRY } from '../src/backend/fake/registry.ts'
+
+const ALL_CODES = [...IO_ERROR_CODES, ...CORE_ERROR_CODES]
+const tick = () => new Promise((r) => setTimeout(r, 0))
+async function waitFor(pred, what = '条件') {
+  for (let i = 0; i < 400; i++) {
+    if (pred()) return
+    await tick()
+  }
+  assert.fail(`等不到：${what}`)
+}
+
+async function setup(opts = {}) {
+  const backend = new FakeBackend({ latency: 0, ...opts })
+  const app = new AppModel(backend)
+  await app.init()
+  return { backend, app }
+}
+
+async function openWeekend(app) {
+  await app.openProject('p-weekend')
+  await waitFor(() => app.state.project?.scan === 'done', '扫描完成')
+}
+
+// ---------- 设置 ----------
+
+test('设置：没有文件时用默认值，可以写', () => {
+  const l = parseSettings(null)
+  assert.deepEqual(l.settings, DEFAULT_SETTINGS)
+  assert.equal(l.readOnly, false)
+  assert.equal(l.problem, null)
+})
+
+test('设置：新版本写的文件只读、不覆盖，并说明版本', () => {
+  const l = parseSettings({ version: 9, language: 'en' })
+  assert.equal(l.readOnly, true)
+  assert.deepEqual(l.problem, { kind: 'newer', version: 9 })
+})
+
+test('设置：内容坏了只读', () => {
+  for (const raw of ['x', [], { version: 'a' }, { version: 0 }]) assert.equal(parseSettings(raw).readOnly, true)
+})
+
+test('设置：不认识的字段和不合法的原值写回时保留，合法的照常读', () => {
+  const raw = { version: 1, language: 'en', appearance: 'purple', future: { a: 1 } }
+  const l = parseSettings(raw)
+  assert.equal(l.settings.language, 'en')
+  assert.equal(l.settings.appearance, DEFAULT_SETTINGS.appearance)
+  assert.deepEqual(l.problem, { kind: 'invalid-fields', fields: ['appearance'] })
+  const out = serializeSettings(l, { ...l.settings, language: 'zh-CN' })
+  assert.equal(out.appearance, 'purple')
+  assert.deepEqual(out.future, { a: 1 })
+  assert.equal(out.language, 'zh-CN')
+})
+
+test('最近项目放最前、去重、有上限', () => {
+  let r = []
+  for (let i = 0; i < RECENT_LIMIT + 3; i++) r = touchRecent(r, `p${i}`, `t${i}`)
+  r = touchRecent(r, 'p5', 'again')
+  assert.equal(r.length, RECENT_LIMIT)
+  assert.deepEqual(r[0], { id: 'p5', openedAt: 'again' })
+  assert.equal(r.filter((x) => x.id === 'p5').length, 1)
+})
+
+// ---------- 网格 ----------
+
+const entry = (id, o = {}) => ({ id, fileName: `${id}.jpg`, kind: 'photo', rating: 0, flag: 'none', captureTime: null, ...o })
+const prefs = (o = {}) => ({ ...DEFAULT_SETTINGS.grid, ...o })
+
+test('网格：按星级和旗标筛选，视频等只在不筛选时显示', () => {
+  const list = [entry('a', { rating: 3, flag: 'pick' }), entry('b', { rating: 1, flag: 'reject' }), entry('c', { kind: 'video' })]
+  assert.deepEqual(filterSort(list, prefs({ minRating: 2 })).map((p) => p.id), ['a'])
+  assert.deepEqual(filterSort(list, prefs({ flag: 'reject' })).map((p) => p.id), ['b'])
+  assert.deepEqual(filterSort(list, prefs({ flag: 'not-reject', showOther: true })).map((p) => p.id), ['a', 'c'])
+  assert.deepEqual(filterSort(list, prefs({ showOther: false })).map((p) => p.id), ['a', 'b'])
+})
+
+test('网格：文件名按数字顺序排，拍摄时间缺的排最后', () => {
+  const list = [entry('x', { fileName: 'IMG_10.jpg', captureTime: '2026-01-02' }), entry('y', { fileName: 'IMG_9.jpg' }), entry('z', { fileName: 'IMG_2.jpg', captureTime: '2026-01-01' })]
+  assert.deepEqual(filterSort(list, prefs({ sort: 'name' })).map((p) => p.id), ['z', 'y', 'x'])
+  assert.deepEqual(filterSort(list, prefs({ sort: 'time' })).map((p) => p.id), ['z', 'x', 'y'])
+})
+
+test('网格：一万张时只画看得见的几行', () => {
+  const g = gridLayout(1000, 180, 16, 28, 10000)
+  assert.equal(g.columns, 5)
+  assert.equal(g.rows, 2000)
+  const v = visibleRows(50000, 800, g.rowHeight, g.rows)
+  // 看得见的最多 ceil(800 / 行高) + 1 行（上下各露一部分），再加上下各 2 行预备
+  assert.ok(v.last - v.first + 1 <= Math.ceil(800 / g.rowHeight) + 1 + 4)
+  assert.deepEqual(visibleRows(0, 800, 100, 0), { first: 0, last: -1 })
+})
+
+test('网格：方向键移动不越界', () => {
+  assert.equal(moveIndex(-1, 'ArrowRight', 5, 12, 3), 0)
+  assert.equal(moveIndex(3, 'ArrowDown', 5, 12, 3), 8)
+  assert.equal(moveIndex(8, 'ArrowDown', 5, 12, 3), 11)
+  assert.equal(moveIndex(2, 'ArrowUp', 5, 12, 3), 0)
+  assert.equal(moveIndex(4, 'End', 5, 12, 3), 11)
+  assert.equal(moveIndex(0, 'ArrowLeft', 5, 0, 3), -1)
+})
+
+// ---------- 参数 ----------
+
+const exposure = { name: 'exposure', type: 'number', unit: 'ev', hard: [-10, 10], soft: [-5, 5], default: 0, step: 0.01, label: { 'zh-CN': '曝光', en: 'Exposure' } }
+
+test('参数：显示带正负号，输入框接受各种减号和逗号', () => {
+  assert.equal(formatParam(0.35, exposure), '+0.35')
+  assert.equal(formatParam(-0.6, exposure), '−0.60')
+  assert.equal(formatParam(0, exposure), '0.00')
+  assert.equal(parseParam('−0,5', exposure), -0.5)
+  assert.equal(parseParam(' +1.234 ', exposure), 1.23)
+  assert.equal(parseParam('abc', exposure), null)
+  assert.equal(clampParam(12, exposure), 10)
+})
+
+test('调整面板只放有算法、能用在调整图层、全是数值参数的操作，按登记顺序', () => {
+  const specs = panelSpecs(FAKE_REGISTRY)
+  assert.ok(specs.length > 0)
+  for (const s of specs) assert.ok(s.implemented && s.layerKinds.includes('adjustment'))
+  assert.deepEqual(specs.map((s) => s.order), [...specs.map((s) => s.order)].sort((a, b) => a - b))
+})
+
+// ---------- 快捷键 ----------
+
+const key = (k, o = {}) => ({ key: k, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...o })
+
+test('快捷键：撤销重做分得清，Mac 用 ⌘', () => {
+  assert.equal(matchShortcut(key('z', { ctrlKey: true }), 'editor', false, false), 'undo')
+  assert.equal(matchShortcut(key('Z', { ctrlKey: true, shiftKey: true }), 'editor', false, false), 'redo')
+  assert.equal(matchShortcut(key('z', { metaKey: true }), 'editor', true, false), 'undo')
+  assert.equal(matchShortcut(key('z', { ctrlKey: true }), 'editor', true, false), null)
+  assert.equal(shortcutText(SHORTCUTS.find((s) => s.id === 'redo'), false), 'Ctrl+Shift+Z')
+  assert.equal(shortcutText(SHORTCUTS.find((s) => s.id === 'redo'), true), '⌘⇧Z')
+})
+
+test('快捷键：输入框里打字不触发单键快捷键，页面范围生效', () => {
+  assert.equal(matchShortcut(key('4'), 'grid', false, true), null)
+  assert.equal(matchShortcut(key('4'), 'grid', false, false), 'rate4')
+  assert.equal(matchShortcut(key('\\'), 'grid', false, false), null)
+  assert.equal(matchShortcut(key('o', { ctrlKey: true }), 'other', false, true), 'open')
+})
+
+test('快捷键表里没有重复的按键组合', () => {
+  const seen = new Map()
+  for (const s of SHORTCUTS) {
+    for (const scope of s.scope) {
+      const k = `${scope}|${s.mod ? 'm' : ''}${s.shift ? 's' : ''}|${s.key.toLowerCase()}`
+      assert.ok(!seen.has(k), `${s.id} 和 ${seen.get(k)} 重复`)
+      seen.set(k, s.id)
+    }
+  }
+})
+
+// ---------- 缩略图队列 ----------
+
+test('缩略图：同时请求数有上限，缓存有上限，失败的下次重新取', async () => {
+  let active = 0
+  let peak = 0
+  let calls = 0
+  let fail = true
+  const api = {
+    thumbnail: async (p, id) => {
+      calls++
+      active++
+      peak = Math.max(peak, active)
+      await tick()
+      active--
+      if (id === 'bad' && fail) throw new Error('x')
+      return { width: 1, height: 1, pixels: new Uint8ClampedArray(4), renderMs: 0 }
+    },
+  }
+  const loader = new ThumbLoader(api, 2, 5)
+  const req = (id) => ({ projectId: 'p', photoId: id, variantId: null, edge: 64, version: 0 })
+  await Promise.all(Array.from({ length: 10 }, (_, i) => loader.load(req(`a${i}`)).promise))
+  assert.ok(peak <= 2)
+  assert.equal(loader.size, 5)
+  await assert.rejects(loader.load(req('bad')).promise)
+  fail = false
+  await loader.load(req('bad')).promise
+  const before = calls
+  await loader.load(req('bad')).promise
+  assert.equal(calls, before, '缓存里有的不再请求')
+})
+
+test('缩略图：滚出去取消的请求不再发', async () => {
+  const seen = []
+  let release
+  const gate = new Promise((r) => (release = r))
+  const api = {
+    thumbnail: async (p, id) => {
+      seen.push(id)
+      await gate
+      return { width: 1, height: 1, pixels: new Uint8ClampedArray(4), renderMs: 0 }
+    },
+  }
+  const loader = new ThumbLoader(api, 1, 10)
+  const req = (id) => ({ projectId: 'p', photoId: id, variantId: null, edge: 64, version: 0 })
+  const first = loader.load(req('first'))
+  const gone = loader.load(req('gone'))
+  gone.cancel()
+  const last = loader.load(req('last'))
+  release()
+  await first.promise
+  await last.promise
+  assert.deepEqual(seen, ['first', 'last'])
+})
+
+// ---------- 应用和编辑页的正常流程 ----------
+
+test('打开项目、打星、标旗，最近项目更新', async () => {
+  const { app } = await setup()
+  await openWeekend(app)
+  assert.equal(app.state.route.name, 'grid')
+  assert.equal(app.state.project.photos.length, 17)
+  await app.setRating('w1', 4)
+  await app.setFlag('w1', 'pick')
+  assert.equal(app.photo('w1').rating, 4)
+  assert.equal(app.photo('w1').flag, 'pick')
+  assert.equal(app.state.settings.recent[0].id, 'p-weekend')
+  app.dispose()
+})
+
+test('编辑页：一次拖动合成一步撤销，撤销重做后状态和后端一致', async () => {
+  const { app } = await setup()
+  await openWeekend(app)
+  const ed = new EditorModel(app)
+  await ed.open('p-weekend', 'w3', 'v1')
+  assert.equal(ed.state.status, 'ready')
+  const depth0 = ed.state.doc.history.undoDepth
+  for (const v of [0.1, 0.2, 0.3, 0.4]) ed.setParams('base', 'adjust.tone', { exposure: v }, 'drag-1')
+  await ed.idle()
+  assert.equal(ed.state.doc.history.undoDepth, depth0 + 1)
+  const tone = () => ed.state.doc.document.layers[0].ops.find((o) => o.type === 'adjust.tone')
+  assert.equal(tone().params.exposure, 0.4)
+  ed.undo()
+  await ed.idle()
+  assert.equal(tone()?.params.exposure ?? 0, 0)
+  ed.redo()
+  await ed.idle()
+  assert.equal(tone().params.exposure, 0.4)
+  assert.equal(app.photo('w3').edited, true)
+  app.dispose()
+})
+
+test('编辑页：只读文档不发修改，给提示', async () => {
+  const { app } = await setup()
+  await openWeekend(app)
+  const ed = new EditorModel(app)
+  await ed.open('p-weekend', 'w4', 'v1')
+  assert.ok(ed.state.doc.readOnly)
+  const rev = ed.state.doc.revision
+  ed.setParams('base', 'adjust.tone', { exposure: 1 })
+  await ed.idle()
+  assert.equal(ed.state.doc.revision, rev)
+  assert.ok(app.state.notices.some((n) => n.key === 'notice.documentReadOnly'))
+  app.dispose()
+})
+
+// ---------- V10：每种错误注入每个接口 ----------
+
+// 每个接口：怎样触发、触发后界面上应该看到什么、清掉错误后再做一次能成功
+const FLOWS = {
+  'core.document': {
+    async run({ app, ed }) {
+      await ed.open('p-weekend', 'w1', 'v1')
+    },
+    seen: ({ ed }, code) => ed.state.status === 'failed' && ed.state.error.code === code,
+    async recover({ ed }) {
+      ed.retry()
+      await waitFor(() => ed.state.status === 'ready', '重新打开文档')
+    },
+  },
+  'core.modify': {
+    async before({ ed }) {
+      await ed.open('p-weekend', 'w1', 'v1')
+    },
+    async run({ ed }) {
+      ed.setParams('base', 'adjust.tone', { exposure: 1 })
+      await ed.idle()
+    },
+    seen: ({ app, ed }, code) => app.state.notices.some((n) => n.key === 'notice.editFailed' && n.error.code === code) && ed.state.status === 'ready',
+    async recover({ ed }) {
+      ed.setParams('base', 'adjust.tone', { exposure: 1 })
+      await ed.idle()
+      assert.equal(ed.state.doc.document.layers[0].ops.find((o) => o.type === 'adjust.tone').params.exposure, 1)
+    },
+  },
+  'core.preview': {
+    async before({ ed }) {
+      await ed.open('p-weekend', 'w1', 'v1')
+    },
+    async run(ctx) {
+      ctx.err = await ed(ctx).preview({ x: 0, y: 0, w: 1, h: 1 }, 30, 20, 'all').catch((e) => e)
+    },
+    seen: (ctx, code) => ctx.err?.error?.code === code,
+    async recover(ctx) {
+      const f = await ed(ctx).preview({ x: 0, y: 0, w: 1, h: 1 }, 30, 20, 'all')
+      assert.equal(f.width, 30)
+    },
+  },
+  'core.measure': {
+    async before({ ed }) {
+      await ed.open('p-weekend', 'w1', 'v1')
+    },
+    async run(ctx) {
+      ctx.err = await ed(ctx).histogram('all').catch((e) => e)
+    },
+    seen: (ctx, code) => ctx.err?.error?.code === code,
+    async recover(ctx) {
+      const h = await ed(ctx).histogram('all')
+      assert.equal(h.luma.length, 256)
+    },
+  },
+  'project.pick': {
+    async run({ app }) {
+      await app.openFolder()
+    },
+    seen: ({ app }, code) => app.state.notices.some((n) => n.key === 'notice.pickFailed' && n.error.code === code) && !app.state.opening,
+    async recover({ app }) {
+      await app.openFolder()
+      await waitFor(() => app.state.project?.scan === 'done', '打开文件夹')
+    },
+  },
+  'project.open': {
+    async run({ app }) {
+      await app.openProject('p-weekend')
+    },
+    seen: ({ app }, code) => {
+      const n = app.state.notices.find((x) => x.key === 'notice.openFailed' && x.error.code === code)
+      return !!n && !!n.action && app.state.route.name === 'home' && !app.state.opening
+    },
+    async recover({ app }) {
+      app.state.notices.find((x) => x.key === 'notice.openFailed').action.run()
+      await waitFor(() => app.state.project?.scan === 'done', '重试打开')
+    },
+  },
+  'project.describe': {
+    async run({ app }) {
+      await app.refreshRecent()
+    },
+    seen: ({ app }, code) => app.state.recent.status === 'failed' && app.state.notices.some((n) => n.key === 'notice.recentFailed' && n.error.code === code),
+    async recover({ app }) {
+      await app.refreshRecent()
+      assert.equal(app.state.recent.status, 'ready')
+    },
+  },
+  'project.scan': {
+    async run({ app }) {
+      await app.openProject('p-weekend')
+      await waitFor(() => app.state.project?.scan !== 'scanning', '扫描结束')
+    },
+    // 用户取消的不弹提示，但网格要停在"没扫完"的状态，能重新扫
+    seen: ({ app }, code) =>
+      app.state.project.scan === 'failed' && app.state.project.scanError.code === code && (code === 'cancelled' || app.state.notices.some((n) => n.key === 'notice.scanFailed')),
+    async recover({ app }) {
+      app.rescan()
+      await waitFor(() => app.state.project.scan === 'done', '重新扫描')
+      assert.equal(app.state.project.photos.length, 17)
+    },
+  },
+  'project.mark': {
+    async before({ app }) {
+      await openWeekend(app)
+    },
+    async run({ app }) {
+      await app.setRating('w1', 5)
+    },
+    seen: ({ app }, code) => app.photo('w1').rating !== 5 && app.state.notices.some((n) => n.key === 'notice.markFailed' && n.error.code === code),
+    async recover({ app }) {
+      await app.setRating('w1', 5)
+      assert.equal(app.photo('w1').rating, 5)
+    },
+  },
+  'project.variant': {
+    async before({ app }) {
+      await openWeekend(app)
+    },
+    async run(ctx) {
+      ctx.result = await ctx.app.createVariant('w1')
+    },
+    seen: (ctx, code) => ctx.result === null && ctx.app.state.notices.some((n) => n.key === 'notice.variantFailed' && n.error.code === code),
+    async recover({ app }) {
+      const e = await app.createVariant('w1')
+      assert.ok(e.variants.length >= 2)
+    },
+  },
+  'project.thumbnail': {
+    async before({ app }) {
+      await openWeekend(app)
+    },
+    async run(ctx) {
+      ctx.loader = new ThumbLoader(ctx.backend.project)
+      ctx.err = await ctx.loader.load({ projectId: 'p-weekend', photoId: 'w1', variantId: null, edge: 64, version: 0 }).promise.catch((e) => e)
+    },
+    seen: (ctx, code) => ctx.err?.error?.code === code,
+    async recover(ctx) {
+      const f = await ctx.loader.load({ projectId: 'p-weekend', photoId: 'w1', variantId: null, edge: 64, version: 0 }).promise
+      assert.ok(f.width > 0)
+    },
+  },
+  'app.settings': {
+    // 读设置出错：用默认设置、只读、提示；用户恢复默认后可以写
+    fresh: true,
+    async run(ctx) {
+      ctx.app = new AppModel(ctx.backend)
+      await ctx.app.init()
+    },
+    seen: ({ app }, code) => app.state.ready && app.state.settingsReadOnly && app.state.notices.some((n) => n.key === 'notice.settingsLoadFailed' && n.error.code === code),
+    async recover({ app }) {
+      app.resetSettings()
+      app.updateSettings({ language: 'en' })
+      await app.saveNow()
+      assert.ok(!app.state.notices.some((n) => n.key === 'notice.settingsSaveFailed'))
+    },
+  },
+  'app.cache': {
+    async run({ app }) {
+      await app.clearCache()
+    },
+    seen: ({ app }, code) => !app.state.cache.clearing && app.state.notices.some((n) => n.key === 'notice.cacheFailed' && n.error.code === code),
+    async recover({ app }) {
+      await app.clearCache()
+      assert.equal(app.state.cache.bytes, 0)
+    },
+  },
+}
+const ed = (ctx) => ctx.ed
+
+test('V10：每一种错误注入每一个接口，都有提示，清掉后能接着用', async () => {
+  const unused = FAULT_TARGETS.filter((t) => !FLOWS[t])
+  // history.get 现在界面不用（撤销重做的状态随每次修改的结果一起回来）
+  assert.deepEqual(unused, ['core.history'])
+  let cases = 0
+  for (const target of Object.keys(FLOWS)) {
+    const flow = FLOWS[target]
+    for (const code of ALL_CODES) {
+      const backend = new FakeBackend({ latency: 0 })
+      const ctx = { backend, app: null, ed: null }
+      if (!flow.fresh) {
+        ctx.app = new AppModel(backend)
+        await ctx.app.init()
+        ctx.ed = new EditorModel(ctx.app)
+        if (target.startsWith('core.')) await openWeekend(ctx.app)
+      }
+      if (flow.before) await flow.before(ctx)
+      backend.injectFault(target, code)
+      await flow.run(ctx)
+      await tick()
+      assert.ok(flow.seen(ctx, code), `${target} × ${code}：没有看到提示或界面状态不对`)
+      backend.clearFaults()
+      await flow.recover(ctx)
+      ctx.app.dispose()
+      cases++
+    }
+  }
+  assert.equal(cases, (FAULT_TARGETS.length - 1) * ALL_CODES.length)
+})
