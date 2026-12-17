@@ -793,3 +793,51 @@ fn 项目目录本身不能当照片文件夹打开() {
     a.set_rating(&id, 1).unwrap();
     a.flush().expect("其他项目照常保存");
 }
+
+/// 变更单 1：应用外壳的 `edit_command` 经 `Project::engine` 共用引擎，改完调用 `mark_edited`（拿着引擎锁时调用），
+/// 由后台自动保存；只读实例拿不到引擎。
+#[test]
+fn 共用的引擎_标记后后台保存_只读实例拿不到() {
+    let dir = TempDir::new("shared-engine");
+    let photos = dir.path().join("photos");
+    std::fs::create_dir_all(&photos).unwrap();
+    make_photo_folder(&photos);
+    let projects = dir.path().join("projects");
+    let p1 = library(&projects).open_folder(&SourcePath::new(&photos)).unwrap();
+    scan_all(&p1);
+    let id = id_of(&p1, "IMG_0001.JPG");
+
+    let engine = p1.engine(&id, "v1").unwrap();
+    {
+        let mut g = engine.lock().unwrap();
+        assert!(reply_ok(&g.handle_json(&tone(1.5))));
+        // 拿着引擎锁时记号，不会与自动保存线程互等
+        p1.mark_edited(&id);
+    }
+    assert_eq!(exposure(&p1, &id, Some("v1")), Some(1.5), "与 Project::edit 是同一个引擎");
+    assert_eq!(p1.engine(&id, "v9").unwrap_err().code, ProjectErrorCode::UnknownVariant);
+    assert_eq!(p1.engine("ffffffffffffffff", "v1").unwrap_err().code, ProjectErrorCode::UnknownPhoto);
+    assert!(p1.has_photo(&id) && !p1.has_photo("ffffffffffffffff"));
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while p1.has_unsaved() {
+        assert!(Instant::now() < deadline, "10 秒内没有自动保存");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let text = std::fs::read_to_string(edit_file(&p1, &id)).unwrap();
+    let saved = load_photo_edits(&text).unwrap().value;
+    assert_eq!(saved.variants[0].document, p1.document(&id, Some("v1")).unwrap(), "不关项目，后台已写盘");
+
+    let pkg_before = package_snapshot(p1.package());
+    let p2 = library(&projects).open_folder(&SourcePath::new(&photos)).unwrap();
+    assert_eq!(p2.read_only().map(|r| r.reason), Some(ReadOnlyKind::Locked));
+    assert_eq!(p2.engine(&id, "v1").unwrap_err().code, ProjectErrorCode::ReadOnly);
+    p2.mark_edited(&id);
+    assert!(!p2.has_unsaved(), "只读实例不记改动");
+    p2.close();
+    drop(p2);
+    assert_eq!(package_snapshot(p1.package()), pkg_before, "只读实例不写任何文件");
+
+    p1.close();
+    assert_eq!(p1.engine(&id, "v1").unwrap_err().code, ProjectErrorCode::ReadOnly, "关闭后不再给引擎");
+}

@@ -26,6 +26,9 @@ shimmer-contract.workspace = true
 shimmer-core.workspace = true
 shimmer-platform.workspace = true
 tauri.workspace = true
+# IO-20261216-02：项目与照片的命令（project_cmd.rs）
+shimmer-io.workspace = true
+tauri-plugin-dialog.workspace = true
 
 [lints]
 workspace = true

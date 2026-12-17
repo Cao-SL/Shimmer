@@ -3,6 +3,10 @@
 //! 一张照片的编辑文件 `photos/<编号>/edit.json` 第一次用到时才读入；每种修法一个文档引擎。
 //! 编辑文件来自更新版本时整张照片的编辑只读（契约：任何一份文档来自更新版本，整个文件只读），
 //! 读不懂（损坏、读不懂的更新版本）时也只读且不覆盖；其他照片照常。
+//!
+//! 引擎放在 `Arc<Mutex<_>>` 里，应用外壳的通用操作接口（`edit_command` 的 `DocumentStore`）直接拿去用。
+//! 锁的顺序：项目状态（`Shared::state`）→ 引擎。拿着引擎锁时不得再拿项目状态的锁，
+//! 所以外部改完文档后用 `Shared::mark_photo_external` 记一笔（只碰一个不再拿别的锁的小锁）。
 use super::{MAX_JSON_BYTES, ProjectError, ProjectErrorCode, Shared, State, lock};
 use crate::{ErrorKind, Opts};
 use serde::Serialize;
@@ -10,7 +14,10 @@ use shimmer_contract::{
     Access, Command, CommandError, EditDocument, Engine, ErrorCode, Reply,
     project::{self as pf, PhotoEditsFile, Variant, layout},
 };
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 /// 修法名称的最大长度（字符）。
 pub const MAX_VARIANT_NAME: usize = 100;
@@ -26,16 +33,19 @@ pub(crate) struct PhotoEdits {
     file: PhotoEditsFile,
     /// 文件整体能不能改
     access: Access,
-    engines: BTreeMap<String, Engine>,
+    engines: BTreeMap<String, SharedEngine>,
+}
+
+/// 一种修法的文档引擎；可以交给应用外壳的通用操作接口共用。
+pub type SharedEngine = Arc<Mutex<Engine>>;
+
+fn new_engine(sh: &Shared, doc: EditDocument) -> SharedEngine {
+    Arc::new(Mutex::new(Engine::from_document(sh.lib.cfg.registry.clone(), doc)))
 }
 
 impl PhotoEdits {
     fn new(sh: &Shared, file: PhotoEditsFile, access: Access) -> Self {
-        let engines = file
-            .variants
-            .iter()
-            .map(|v| (v.id.clone(), Engine::from_document(sh.lib.cfg.registry.clone(), v.document.clone())))
-            .collect();
+        let engines = file.variants.iter().map(|v| (v.id.clone(), new_engine(sh, v.document.clone()))).collect();
         Self { file, access, engines }
     }
 
@@ -44,14 +54,14 @@ impl PhotoEdits {
         let mut f = self.file.clone();
         for v in &mut f.variants {
             if let Some(e) = self.engines.get(&v.id) {
-                v.document = e.document().clone();
+                v.document = lock(e).document().clone();
             }
         }
         Ok(f)
     }
 
     fn is_edited(&self, id: &str) -> bool {
-        self.engines.get(id).is_some_and(|e| *e.document() != EditDocument::new())
+        self.engines.get(id).is_some_and(|e| *lock(e).document() != EditDocument::new())
     }
 }
 
@@ -212,7 +222,7 @@ pub(crate) fn create_variant(
     let mut st = lock(&sh.state);
     let pe = writable(sh, &mut st, photo)?;
     let doc = match from {
-        Some(f) => pe.engines.get(f).ok_or_else(|| unknown_variant(f))?.document().clone(),
+        Some(f) => lock(pe.engines.get(f).ok_or_else(|| unknown_variant(f))?).document().clone(),
         None => EditDocument::new(),
     };
     let n = (1..).find(|n| !pe.engines.contains_key(&format!("v{n}"))).unwrap_or(1);
@@ -224,7 +234,7 @@ pub(crate) fn create_variant(
         document: doc.clone(),
         extra: Default::default(),
     });
-    pe.engines.insert(id.clone(), Engine::from_document(sh.lib.cfg.registry.clone(), doc));
+    pe.engines.insert(id.clone(), new_engine(sh, doc));
     pe.file.active_variant = id.clone();
     let edited = pe.is_edited(&id);
     sh.mark_photo(&mut st, photo);
@@ -283,7 +293,7 @@ pub(crate) fn document(sh: &Shared, photo: &str, variant: Option<&str>) -> Resul
     match st.edits.get(photo) {
         Some(EditsSlot::Loaded(pe)) => {
             let v = variant.unwrap_or(&pe.file.active_variant);
-            pe.engines.get(v).map(|e| e.document().clone()).ok_or_else(|| unknown_variant(v))
+            pe.engines.get(v).map(|e| lock(e).document().clone()).ok_or_else(|| unknown_variant(v))
         }
         Some(EditsSlot::Broken(m)) => Err(ProjectError::new(ProjectErrorCode::EditsUnreadable, m.clone())),
         None => Err(ProjectError::unknown_photo(photo)),
@@ -321,7 +331,7 @@ pub(crate) fn handle(sh: &Shared, photo: &str, variant: Option<&str>, request: &
             Access::ReadOnly { message, .. } => Some(message.clone()),
             Access::Editable => None,
         };
-        let engine = pe.engines.get_mut(&v).ok_or_else(|| unknown_variant(&v))?;
+        let mut engine = lock(pe.engines.get(&v).ok_or_else(|| unknown_variant(&v))?);
         if let Some(m) = locked.or(file_ro)
             && is_mutating(request)
         {
@@ -336,4 +346,16 @@ pub(crate) fn handle(sh: &Shared, photo: &str, variant: Option<&str>, request: &
         sh.mark_photo(&mut st, photo);
     }
     Ok(reply)
+}
+
+/// 给外部（应用外壳的通用操作接口）用的引擎。只读（项目被另一个实例占用、编辑文件只读）或编辑文件读不懂时
+/// 返回错误：拿到引擎的一方直接执行命令，不再经过这里，没有别的办法拦住修改。
+pub(crate) fn shared_engine(sh: &Shared, photo: &str, variant: &str) -> Result<SharedEngine, ProjectError> {
+    ensure_loaded(sh, photo)?;
+    let mut st = lock(&sh.state);
+    if st.closing {
+        return Err(ProjectError::new(ProjectErrorCode::ReadOnly, "项目已经关闭，改动不会再保存"));
+    }
+    let pe = writable(sh, &mut st, photo)?;
+    pe.engines.get(variant).cloned().ok_or_else(|| unknown_variant(variant))
 }

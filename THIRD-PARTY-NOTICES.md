@@ -40,6 +40,7 @@
 | `anyhow` | 各包 | 错误信息 | 不联网 |
 | `log` | 各包 | 日志接口（日志写到本机文件，不上传） | 不联网 |
 | `twox-hash` | 文件访问层 | 照片指纹和缩略图缓存的键（XXH3）；只开 `std`、`xxhash3_64`、`xxhash3_128`，不带默认的随机数依赖 | 不联网 |
+| `tauri-plugin-dialog` | 应用外壳（`IO-20261216-02` 变更单 1 引入） | 系统的"选择文件夹 / 选择照片"对话框（Windows 系统文件对话框，macOS NSOpenPanel）；只在 Rust 里调用，没有给网页开权限（不加 capabilities），不初始化 `tauri-plugin-fs`。连带 `rfd`（MIT）、`tauri-plugin-fs`、`tauri-plugin`（MIT OR Apache-2.0） | 不联网 |
 | `webview2-com` | 平台层（Windows） | 创建 WebView2 环境、共享内存预览通道 | 不联网 |
 | `windows` | 平台层（Windows） | Windows 系统接口 | 不联网 |
 | `windows-version` | 平台层（Windows） | 读系统版本写进日志 | 不联网 |
@@ -54,7 +55,7 @@
 
 <!-- deps-inventory:begin 由 tools/dev/deps-inventory.mjs 生成，不要手改 -->
 
-### Rust 依赖（290 个，含编译工具和测试用的包）
+### Rust 依赖（297 个，含编译工具和测试用的包）
 
 | 包 | 版本 | 许可证 | 平台 |
 |---|---|---|---|
@@ -140,6 +141,7 @@
 | glob | 0.3.4 | MIT OR Apache-2.0 | Windows、macOS |
 | gpu-allocator | 0.28.0 | MIT OR Apache-2.0 | Windows、macOS |
 | half | 2.7.1 | MIT OR Apache-2.0 | Windows、macOS |
+| hashbrown | 0.12.3 | MIT OR Apache-2.0 | Windows、macOS |
 | hashbrown | 0.16.1 | MIT OR Apache-2.0 | Windows、macOS |
 | hashbrown | 0.17.2 | MIT OR Apache-2.0 | Windows、macOS |
 | heck | 0.5.0 | MIT OR Apache-2.0 | Windows、macOS |
@@ -157,6 +159,7 @@
 | ident_case | 1.0.1 | MIT/Apache-2.0 | Windows、macOS |
 | idna | 1.1.0 | MIT OR Apache-2.0 | Windows、macOS |
 | idna_adapter | 1.2.2 | Apache-2.0 OR MIT | Windows、macOS |
+| indexmap | 1.9.3 | Apache-2.0 OR MIT | Windows、macOS |
 | indexmap | 2.15.0 | Apache-2.0 OR MIT | Windows、macOS |
 | infer | 0.22.0 | MIT | Windows、macOS |
 | itoa | 1.0.19 | MIT OR Apache-2.0 | Windows、macOS |
@@ -194,6 +197,7 @@
 | objc2-io-surface | 0.3.2 | Zlib OR Apache-2.0 OR MIT | macOS |
 | objc2-metal | 0.3.2 | Zlib OR Apache-2.0 OR MIT | macOS |
 | objc2-quartz-core | 0.3.2 | Zlib OR Apache-2.0 OR MIT | macOS |
+| objc2-uniform-type-identifiers | 0.3.2 | Zlib OR Apache-2.0 OR MIT | macOS |
 | objc2-web-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | macOS |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 | Windows、macOS |
 | option-ext | 0.2.0 | MPL-2.0 | Windows、macOS |
@@ -228,6 +232,7 @@
 | regex-automata | 0.4.19 | MIT OR Apache-2.0 | Windows、macOS |
 | regex-syntax | 0.8.12 | MIT OR Apache-2.0 | Windows、macOS |
 | renderdoc-sys | 1.1.0 | MIT OR Apache-2.0 | Windows、macOS |
+| rfd | 0.18.0 | MIT | Windows、macOS |
 | rustc-hash | 1.1.0 | Apache-2.0/MIT | Windows、macOS |
 | rustc-hash | 2.1.5 | Apache-2.0 OR MIT | Windows、macOS |
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 | Windows、macOS |
@@ -274,6 +279,9 @@
 | tauri-build | 2.8.1 | Apache-2.0 OR MIT | Windows、macOS |
 | tauri-codegen | 2.8.1 | Apache-2.0 OR MIT | Windows、macOS |
 | tauri-macros | 2.8.1 | Apache-2.0 OR MIT | Windows、macOS |
+| tauri-plugin | 2.8.1 | Apache-2.0 OR MIT | Windows、macOS |
+| tauri-plugin-dialog | 2.9.0 | Apache-2.0 OR MIT | Windows、macOS |
+| tauri-plugin-fs | 2.8.0 | Apache-2.0 OR MIT | Windows、macOS |
 | tauri-runtime | 2.13.1 | Apache-2.0 OR MIT | Windows、macOS |
 | tauri-runtime-wry | 2.14.0 | Apache-2.0 OR MIT | Windows、macOS |
 | tauri-utils | 2.11.1 | Apache-2.0 OR MIT | Windows、macOS |

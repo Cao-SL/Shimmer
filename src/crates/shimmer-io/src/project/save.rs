@@ -53,6 +53,7 @@ pub(super) fn save_due(sh: &Shared, force: bool) -> Result<usize, IoError> {
     let due = |t: Instant| force || now.duration_since(t) >= delay;
     let jobs = {
         let mut st = lock(&sh.state);
+        sh.take_external_marks(&mut st);
         if !force && st.retry_after.is_some_and(|t| now < t) {
             return Ok(0);
         }

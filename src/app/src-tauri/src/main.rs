@@ -8,6 +8,7 @@
 //! - `--bench-drag <结果.json> [--repeats N] [--seconds S]`：只在用 `bench` 功能编译时有效，测完拖动延迟后退出。
 mod edit; // CORE-20261216-01：通用操作接口
 mod engine;
+mod project_cmd; // IO-20261216-02
 mod tokens;
 
 use edit::EditSession; // CORE-20261216-01
@@ -165,6 +166,27 @@ fn main() {
         edit::edit_command, // CORE-20261216-01
         window_ready,
         log_error,
+        // IO-20261216-02：项目与照片（编辑走上面的 edit_command）
+        project_cmd::project_pick_folder,
+        project_cmd::project_pick_photos,
+        project_cmd::project_open_folder,
+        project_cmd::project_open_photos,
+        project_cmd::project_open_project,
+        project_cmd::project_close,
+        project_cmd::project_subscribe,
+        project_cmd::project_describe,
+        project_cmd::project_scan,
+        project_cmd::project_scan_control,
+        project_cmd::project_set_rating,
+        project_cmd::project_set_flag,
+        project_cmd::project_accept_replacement,
+        project_cmd::project_relink,
+        project_cmd::project_thumbnail,
+        project_cmd::project_variants,
+        project_cmd::project_create_variant,
+        project_cmd::project_delete_variant,
+        project_cmd::project_set_active_variant,
+        project_cmd::project_rename_variant,
         bench_save
     ]);
     #[cfg(not(feature = "bench"))]
@@ -175,9 +197,31 @@ fn main() {
         preview_ack,
         edit::edit_command, // CORE-20261216-01
         window_ready,
+        // IO-20261216-02：项目与照片（编辑走上面的 edit_command）
+        project_cmd::project_pick_folder,
+        project_cmd::project_pick_photos,
+        project_cmd::project_open_folder,
+        project_cmd::project_open_photos,
+        project_cmd::project_open_project,
+        project_cmd::project_close,
+        project_cmd::project_subscribe,
+        project_cmd::project_describe,
+        project_cmd::project_scan,
+        project_cmd::project_scan_control,
+        project_cmd::project_set_rating,
+        project_cmd::project_set_flag,
+        project_cmd::project_accept_replacement,
+        project_cmd::project_relink,
+        project_cmd::project_thumbnail,
+        project_cmd::project_variants,
+        project_cmd::project_create_variant,
+        project_cmd::project_delete_variant,
+        project_cmd::project_set_active_variant,
+        project_cmd::project_rename_variant,
         log_error
     ]);
 
+    let builder = builder.plugin(tauri_plugin_dialog::init()).on_window_event(project_cmd::on_window_event); // IO-20261216-02
     let result = builder
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -212,6 +256,7 @@ fn main() {
             log::info!("预览通道：{:?}", presenter.kind());
             let engine = Engine::start(presenter.clone(), renderer);
             app.manage(Shell { engine, presenter, lang: args.lang.clone(), bench: args.bench.clone() });
+            project_cmd::manage(app, &data, args.data_dir.is_some())?; // IO-20261216-02：项目库，并给 edit_command 装上按照片和修法找文档
 
             // 网页出错没能调用 window_ready 时，也要让用户看到窗口
             std::thread::spawn(move || {

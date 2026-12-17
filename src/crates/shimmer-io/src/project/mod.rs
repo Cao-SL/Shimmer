@@ -13,7 +13,7 @@ mod edits;
 mod save;
 mod sync;
 
-pub use edits::{PhotoVariants, VariantView};
+pub use edits::{PhotoVariants, SharedEngine, VariantView};
 pub use sync::{FolderItem, OtherItem, ProjectScanEvent};
 
 use crate::{
@@ -653,6 +653,9 @@ pub(crate) struct Shared {
     pub(crate) wake: Condvar,
     /// 保存一次只做一份，按顺序写
     pub(crate) save_lock: Mutex<()>,
+    /// 外部经共用的引擎改了文档、还没并进 `State::dirty_photos` 的照片（第一次改动的时刻）。
+    /// 这把锁里面不再拿任何锁，所以拿着引擎锁时也可以记（见 `edits` 模块说明的锁顺序）。
+    pub(crate) external_marks: Mutex<HashMap<String, Instant>>,
     listener: RwLock<Option<Listener>>,
     lock: Mutex<Option<ProjectLock>>,
     project_id: String,
@@ -680,6 +683,22 @@ impl Shared {
     pub(crate) fn mark_photo(&self, st: &mut State, id: &str) {
         if !self.locked_out() && !st.dirty_photos.contains_key(id) {
             st.dirty_photos.insert(id.to_owned(), Instant::now());
+        }
+    }
+
+    /// 外部改了这张照片的文档：只记下来，由自动保存线程（或 `flush`、`close`）并进 `dirty_photos`。
+    /// 不拿项目状态的锁，可以在拿着引擎锁时调用。
+    pub(crate) fn mark_photo_external(&self, id: &str) {
+        if !self.locked_out() {
+            lock(&self.external_marks).entry(id.to_owned()).or_insert_with(Instant::now);
+        }
+    }
+
+    /// 把外部记下的改动并进 `dirty_photos`（保留更早的时刻）。调用方拿着项目状态的锁。
+    pub(crate) fn take_external_marks(&self, st: &mut State) {
+        for (id, t) in lock(&self.external_marks).drain() {
+            let e = st.dirty_photos.entry(id).or_insert(t);
+            *e = (*e).min(t);
         }
     }
 
@@ -759,6 +778,7 @@ impl Project {
             state: Mutex::new(st),
             wake: Condvar::new(),
             save_lock: Mutex::new(()),
+            external_marks: Mutex::default(),
             listener: RwLock::new(None),
             lock: Mutex::new(lock),
         });
@@ -1018,6 +1038,26 @@ impl Project {
         edits::handle(&self.shared, photo, variant, request)
     }
 
+    /// 一种修法的文档引擎，给应用外壳的通用操作接口（`edit_command`）共用；与 [`Project::edit`] 是同一个引擎。
+    ///
+    /// 用法：锁住引擎执行命令，文档变了（`changed`）之后调用 [`Project::mark_edited`]，由自动保存在后台写盘。
+    /// 只读（项目被另一个实例占用、这张照片的编辑文件来自更新版本）时返回 `readOnly`，
+    /// 编辑文件读不懂时返回 `editsUnreadable`：拿到引擎的一方直接执行命令，这里拦不住修改，所以连查看也不给。
+    pub fn engine(&self, photo: &str, variant: &str) -> Result<edits::SharedEngine, ProjectError> {
+        edits::shared_engine(&self.shared, photo, variant)
+    }
+
+    /// 经 [`Project::engine`] 拿到的引擎改了文档之后调用：约 [`AUTOSAVE_DELAY`] 后由后台写盘。
+    /// 不拿项目的锁、不写盘，可以在拿着引擎锁时调用。项目被另一个实例占用时什么都不做。
+    pub fn mark_edited(&self, photo: &str) {
+        self.shared.mark_photo_external(photo);
+    }
+
+    /// 项目里有没有这张照片。
+    pub fn has_photo(&self, photo: &str) -> bool {
+        self.with_state(|st| st.file.photos.iter().any(|p| p.id == photo))
+    }
+
     /// 一种修法的编辑文档（副本）。
     pub fn document(&self, photo: &str, variant: Option<&str>) -> Result<shimmer_contract::EditDocument, ProjectError> {
         edits::document(&self.shared, photo, variant)
@@ -1084,7 +1124,10 @@ impl Project {
 
     /// 有没有还没写盘的改动。
     pub fn has_unsaved(&self) -> bool {
-        self.with_state(|st| st.dirty_project.is_some() || !st.dirty_photos.is_empty())
+        self.with_state(|st| {
+            self.shared.take_external_marks(st);
+            st.dirty_project.is_some() || !st.dirty_photos.is_empty()
+        })
     }
 
     /// 关闭：写完未保存的改动、停掉自动保存、释放锁。之后这个项目（和它的克隆）不再写盘。

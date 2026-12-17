@@ -2,7 +2,7 @@
 
 > 对应需求：`IO-20261216-02`（N07）；方案来源：`IO-20261216-01`<br>
 > 代码：`src/crates/shimmer-io/`<br>
-> 状态：第一段（文件访问层）、第二段（项目包、命令行检查工具）已实现；给界面的命令层未入库（见 2.9 节）；项目文件的类型来自契约 v1（`shimmer_contract::project`）
+> 状态：第一段（文件访问层）、第二段（项目包、命令行检查工具）、给界面的命令层（变更单 1，见 2.9 节）已实现；项目文件的类型来自契约 v1（`shimmer_contract::project`）
 
 本文写给要调用文件访问层的模块：内核（N06）、主界面（N08）、导出（N09）、共享目录（N10）。
 每节标明接口是否**已稳定**（以后只加不改）、**可能会变**（N08 接上界面、N06 接上解码器时可能调整）。
@@ -163,7 +163,8 @@
 | `scan(opts, sink) -> ScanControl` | 见下 |
 | `set_rating(0..=5)`、`set_flag(none/pick/reject)` | |
 | `variants`、`create_variant(照片, 复制自, 名字)`、`delete_variant`、`set_active_variant`、`rename_variant` | 新修法编号是下一个空闲的 `v<n>`，默认名"修法 n"，成为当前修法；不能删最后一种 |
-| `edit(照片, 修法, 请求 JSON) -> 回复 JSON` | 通用操作接口（`docs/03-规范/契约/通用操作接口.md`），每种修法一个 `Engine`，撤销历史各自独立、不保存。只读时编辑类命令回 `readOnly` |
+| `edit(照片, 修法, 请求 JSON) -> 回复 JSON` | 通用操作接口（`docs/03-规范/契约/通用操作接口.md`），每种修法一个 `Engine`，撤销历史各自独立、不保存。只读时编辑类命令回 `readOnly`。应用里不用它（编辑走 `edit_command`，见 2.9 节），命令行检查工具和测试用 |
+| `engine(照片, 修法) -> Arc<Mutex<Engine>>`、`mark_edited(照片)`、`has_photo(照片)` | 给应用外壳的 `edit_command` 共用引擎（与 `edit` 是同一个）。拿到引擎的一方锁住它执行命令，文档变了之后调 `mark_edited`，约 1 秒后由自动保存线程写盘。项目被另一个实例占用、编辑文件只读时回 `readOnly`，读不懂时回 `editsUnreadable`，项目已关闭时回 `readOnly`——**连查看也不给**：拿到引擎后的命令不再经过项目层，拦不住修改（见 2.9 节"已知缺口"） |
 | `document(照片, 修法)` | 当前文档 |
 | `relink(照片, 新位置) -> Identity` | 用户给出移走或改名后的位置；`same`、`likely` 时改过去，`different` 时不改 |
 | `accept_replacement(照片)` | 用户确认被替换的文件还是这张，保留编辑 |
@@ -180,16 +181,41 @@
 项目描述、每张改过的照片各一个文件，都用原子写。写失败时改动留着，2 秒后重试，并发 `saveFailed`；重试成功发 `saveRecovered`。
 强制结束时丢失的最多是最后约 1 秒加一次写盘的时间（测试的门槛是 2 秒，见第 4 节）。
 
-### 2.9 给界面的命令（未入库：等负责人决定）
+### 2.9 给界面的命令（可能会变：N08 接界面时可能调整）
 
-应用外壳里的命令层（`src/app/src-tauri/src/project_cmd.rs`，21 个 `project_*` 命令，界面只拿不透明的路径令牌）
-已有草稿，但**没有提交**：它用 `tauri-plugin-dialog`（连带 `rfd`、`tauri-plugin-fs` 等 7 个包）弹系统的"选择文件夹 / 选择照片"对话框，
-而需求计划 3.3 列的可能新增依赖只有"异步运行时、哈希、文件通知"，第 4 节的工作区边界也不含应用外壳和界面，
-按范围变更处理，等负责人决定（见计划执行记录 2026-12-17）。草稿的完整改动留存在
-`.tmp/IO-20261216-02/20261217-handover/uncommitted-at-ace35f6.patch`（本机，不入库）。
+应用外壳 `src/app/src-tauri/src/project_cmd.rs`（计划变更单 1）。逻辑在不依赖 tauri 的 `Hub` 里，命令只是转发；启动时 `manage`
+建文件访问层（装上平台的系统错误码表，第 3 节）、项目库（项目放"文档/浮光/项目"，命令行给了 `--data-dir` 时放 `<数据目录>/projects`）、
+缩略图缓存（`<数据目录>/cache`），并用 `EditSession::set_store` 把 `Hub` 装到 `edit_command` 上。
 
-在那之前：界面（N08）要用的项目操作都已经在 `Library` / `Project` 上（2.8 节），命令层只是把它们包成 Tauri 命令；
-应用外壳还没有建 `Library`，也还没有装上平台的系统错误码表（第 3 节）。
+- **路径令牌**：界面不接触路径。选文件夹、选照片（`project_pick_folder` / `project_pick_photos`，用 `tauri-plugin-dialog` 弹系统对话框，只在 Rust 里调用，
+  不给网页开插件权限，不初始化 `tauri-plugin-fs`）和扫描结果里的子文件夹得到的是随机令牌，打开时交回来；同一路径同一个令牌；
+  不认识的令牌回 `unknownToken`；最多记 10 万个，超过时清掉最早的一半（界面再选一次即可）。
+- **项目**：`project_open_folder` / `project_open_photos` / `project_open_project`（返回 `ProjectSummary`，带只读原因）、`project_close`、
+  `project_subscribe`（照片状态、保存失败事件，Channel）、`project_describe`、`project_scan`（事件走 Channel，返回扫描编号）、`project_scan_control`、
+  `project_set_rating`、`project_set_flag`、`project_accept_replacement`、`project_relink`、`project_thumbnail`（二进制）、
+  修法 `project_variants` / `project_create_variant` / `project_delete_variant` / `project_set_active_variant` / `project_rename_variant`，共 20 个。
+  错误是 `{code, message}`，与 `ProjectError` / `OpenError` 相同；另有 `unknownProject`、`unknownToken`、`unknownScan`、`invalidValue`。
+- **编辑只走 `edit_command`**（CORE-20261216-01 的通用操作接口，界面、测试、AI 同一个入口），不另开项目编辑命令。
+  `Hub` 实现 `DocumentStore`：`DocRef { photoId, variantId }` 不带项目编号（照片编号是随机的 64 位，跨项目唯一），
+  在打开的项目里按照片编号找到唯一的项目，再用 `Project::engine` 取那种修法的引擎。错误换成通用接口的错误码，`args.projectError` 带项目层原来的错误码：
+
+  | 情况 | `code` | `field` |
+  |---|---|---|
+  | 没有打开的项目里有这张照片（含项目没打开、已关闭） | `unknownDocument` | `doc.photoId` |
+  | 几个打开的项目里都有这个编号（碰撞，几乎不会发生；不猜） | `invalidValue` | `doc.photoId` |
+  | 没有这种修法 | `unknownDocument` | `doc.variantId` |
+  | 项目被另一个实例占用、编辑文件只读、项目正在关闭 | `readOnly` | `doc` |
+  | 编辑文件读不懂 | `invalidDocument` | `doc` |
+  | 读编辑文件出错（`args.io` 带细节） | `unknownDocument` | `doc` |
+
+  `changed`（文档变了）时只调 `Project::mark_edited` 做记号，写盘由自动保存线程在后台做。`changed` 被调用时还拿着引擎锁，
+  而自动保存是"先拿项目状态的锁、再读引擎"，所以 `changed` 不能去问项目：照片属于哪个项目在 `engine` 时记进一张只查表的小表，
+  `mark_edited` 也只写一把里面不再拿锁的小锁（`Shared::external_marks`），由保存线程（和 `flush`、`close`、`has_unsaved`）并进待保存的列表。
+- **窗口关闭**（`CloseRequested` / `Destroyed`）：取消扫描，逐个 `close` 项目（写完改动、释放锁）。
+- **已知缺口（要 CORE 决定）**：只读项目连 `getDocument`、`renderPreview` 这类"看"的命令也拿不到引擎（回 `readOnly`）。
+  原因是 `DocumentStore::engine` 不知道是什么命令，拿到引擎后的命令也不再经过项目层；引擎自己能拒绝修改的只读原因只有
+  `newerVersion` / `invalidDocument`（由文档内容决定），"项目被占用"的只读按 CORE 的决定不进引擎。要让只读项目能看不能改，
+  需要 CORE 在 `DocumentStore` 或 `Engine` 上补一个口子（例如 `engine` 带上命令是否修改，或引擎可由外部设为只读）。
 
 ### 2.10 命令行检查工具
 
@@ -224,8 +250,8 @@
   "锁冲突"（33）和多数网络错误码，所以 Windows 上必须装上平台的表，否则它们会被分成"其他"。
   平台的表是 `shimmer_platform::fs_errors::classify_os_error`（Windows：2/3 不存在，5/19 无权限，32/33 被占用，
   15/21/51/53/54/55/59/64/67/1006/1222/1231/1232/1236 离线，121/1460 超时，39/112/1295 磁盘满，23 内容损坏；
-  macOS：ENXIO、EHOSTDOWN 离线，EBUSY 被占用，EDQUOT 磁盘满）。**应用外壳还没有装上它**（装表的命令层草稿未入库，见 2.9 节），
-  在那之前 Windows 上真实的"被占用"会报成"其他"。命令行检查工具也没有装（`shimmer-io` 不依赖平台包）。
+  macOS：ENXIO、EHOSTDOWN 离线，EBUSY 被占用，EDQUOT 磁盘满）。应用外壳启动时在 `project_cmd::manage` 里装上（2.9 节）。
+  命令行检查工具没有装（`shimmer-io` 不依赖平台包），所以它在 Windows 上会把真实的"被占用"报成"其他"。
 
 ## 4. 原子写和崩溃安全
 
@@ -248,7 +274,7 @@
 - 线程池可伸缩：有活而没有空闲线程时补一个，上限 32；空闲 30 秒的多余线程退出。
 - 看门狗：全局一个线程，按期限结束超时的操作。
 - 扫描：每次扫描一个线程（项目的扫描核对也是）。项目锁的心跳：每个锁一个线程。每个可写的项目一个自动保存线程。
-- 项目的状态在一把锁里；写盘在锁外（先收集要写的内容）。事件回调在状态锁里调用，回调里不能再调项目的方法（会死锁），只转发。
+- 项目的状态在一把锁里；写盘在锁外（先收集要写的内容）。锁的顺序是"项目状态 → 引擎"；拿着引擎锁时（`edit_command` 的 `changed`）只能调 `mark_edited`。事件回调在状态锁里调用，回调里不能再调项目的方法（会死锁），只转发。
 
 ## 6. 平台差异
 
