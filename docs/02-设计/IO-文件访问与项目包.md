@@ -164,7 +164,7 @@
 | `set_rating(0..=5)`、`set_flag(none/pick/reject)` | |
 | `variants`、`create_variant(照片, 复制自, 名字)`、`delete_variant`、`set_active_variant`、`rename_variant` | 新修法编号是下一个空闲的 `v<n>`，默认名"修法 n"，成为当前修法；不能删最后一种 |
 | `edit(照片, 修法, 请求 JSON) -> 回复 JSON` | 通用操作接口（`docs/03-规范/契约/通用操作接口.md`），每种修法一个 `Engine`，撤销历史各自独立、不保存。只读时编辑类命令回 `readOnly`。应用里不用它（编辑走 `edit_command`，见 2.9 节），命令行检查工具和测试用 |
-| `engine(照片, 修法) -> Arc<Mutex<Engine>>`、`mark_edited(照片)`、`has_photo(照片)` | 给应用外壳的 `edit_command` 共用引擎（与 `edit` 是同一个）。拿到引擎的一方锁住它执行命令，文档变了之后调 `mark_edited`，约 1 秒后由自动保存线程写盘。项目被另一个实例占用、编辑文件只读时回 `readOnly`，读不懂时回 `editsUnreadable`，项目已关闭时回 `readOnly`——**连查看也不给**：拿到引擎后的命令不再经过项目层，拦不住修改（见 2.9 节"已知缺口"） |
+| `engine(照片, 修法, 要改) -> Arc<Mutex<Engine>>`、`mark_edited(照片)`、`has_photo(照片)` | 给应用外壳的 `edit_command` 共用引擎（与 `edit` 是同一个）。拿到引擎的一方锁住它执行命令，文档变了之后调 `mark_edited`，约 1 秒后由自动保存线程写盘。拿到引擎后的命令不再经过项目层，所以调用方要说明用途：**要改**（修改、撤销、重做）时，项目被另一个实例占用、编辑文件只读回 `readOnly`；**只看**时照样给（只读项目能看不能改）。读不懂时回 `editsUnreadable`，项目已关闭时都回 `readOnly`。被占用的项目 `mark_edited` 什么也不做 |
 | `document(照片, 修法)` | 当前文档 |
 | `relink(照片, 新位置) -> Identity` | 用户给出移走或改名后的位置；`same`、`likely` 时改过去，`different` 时不改 |
 | `accept_replacement(照片)` | 用户确认被替换的文件还是这张，保留编辑 |
@@ -197,14 +197,15 @@
   错误是 `{code, message}`，与 `ProjectError` / `OpenError` 相同；另有 `unknownProject`、`unknownToken`、`unknownScan`、`invalidValue`。
 - **编辑只走 `edit_command`**（CORE-20261216-01 的通用操作接口，界面、测试、AI 同一个入口），不另开项目编辑命令。
   `Hub` 实现 `DocumentStore`：`DocRef { photoId, variantId }` 不带项目编号（照片编号是随机的 64 位，跨项目唯一），
-  在打开的项目里按照片编号找到唯一的项目，再用 `Project::engine` 取那种修法的引擎。错误换成通用接口的错误码，`args.projectError` 带项目层原来的错误码：
+  在打开的项目里按照片编号找到唯一的项目，再用 `Project::engine` 取那种修法的引擎；外壳传来的用途 `Purpose::Edit`（修改含 `batch`、撤销、重做）对应"要改"，`Purpose::View`（其余）对应"只看"。错误换成通用接口的错误码，`args.projectError` 带项目层原来的错误码：
 
   | 情况 | `code` | `field` |
   |---|---|---|
   | 没有打开的项目里有这张照片（含项目没打开、已关闭） | `unknownDocument` | `doc.photoId` |
   | 几个打开的项目里都有这个编号（碰撞，几乎不会发生；不猜） | `invalidValue` | `doc.photoId` |
   | 没有这种修法 | `unknownDocument` | `doc.variantId` |
-  | 项目被另一个实例占用、编辑文件只读、项目正在关闭 | `readOnly` | `doc` |
+  | 要改，但项目被另一个实例占用或编辑文件只读（只看时照样给引擎） | `readOnly` | `doc` |
+  | 项目正在关闭或已关闭（看和改都不给） | `readOnly` | `doc` |
   | 编辑文件读不懂 | `invalidDocument` | `doc` |
   | 读编辑文件出错（`args.io` 带细节） | `unknownDocument` | `doc` |
 
@@ -212,10 +213,9 @@
   而自动保存是"先拿项目状态的锁、再读引擎"，所以 `changed` 不能去问项目：照片属于哪个项目在 `engine` 时记进一张只查表的小表，
   `mark_edited` 也只写一把里面不再拿锁的小锁（`Shared::external_marks`），由保存线程（和 `flush`、`close`、`has_unsaved`）并进待保存的列表。
 - **窗口关闭**（`CloseRequested` / `Destroyed`）：取消扫描，逐个 `close` 项目（写完改动、释放锁）。
-- **已知缺口（要 CORE 决定）**：只读项目连 `getDocument`、`renderPreview` 这类"看"的命令也拿不到引擎（回 `readOnly`）。
-  原因是 `DocumentStore::engine` 不知道是什么命令，拿到引擎后的命令也不再经过项目层；引擎自己能拒绝修改的只读原因只有
-  `newerVersion` / `invalidDocument`（由文档内容决定），"项目被占用"的只读按 CORE 的决定不进引擎。要让只读项目能看不能改，
-  需要 CORE 在 `DocumentStore` 或 `Engine` 上补一个口子（例如 `engine` 带上命令是否修改，或引擎可由外部设为只读）。
+- **只读项目能看不能改**：CORE-20261216-01 在 `DocumentStore::engine` 上加了用途 `Purpose`（外壳先解析命令再决定），
+  项目层据此对"只看"给引擎、对"要改"回 `readOnly`。只读项目的引擎不会写盘：`changed` 只在"改"成功之后调用，而"改"拿不到引擎；
+  即使有人调用 `mark_edited`，被占用的项目也不记改动；编辑文件只读（来自更新版本）的照片，引擎自己也拒绝修改。
 
 ### 2.10 命令行检查工具
 

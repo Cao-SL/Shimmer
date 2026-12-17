@@ -475,8 +475,19 @@ fn v8_更新版本的编辑文件只读_其他照片照常_不认识的文件保
     assert!(!reply_ok(&r) && r.contains("readOnly"), "{r}");
     assert!(reply_ok(&p.edit(&a, None, r#"{"cmd":"getDocument"}"#).unwrap()));
     assert_eq!(p.create_variant(&a, None, None).unwrap_err().code, ProjectErrorCode::ReadOnly);
+    // 共用引擎：看给，改不给。文件级的只读不在引擎里（文档本身可改），所以假设拿"看"的引擎违规改了
+    // 又记了号，也不能写这个文件（最后的快照对比会查）
+    assert_eq!(p.engine(&a, "v1", true).unwrap_err().code, ProjectErrorCode::ReadOnly);
+    let view = p.engine(&a, "v1", false).expect("只读的编辑文件也能看");
+    assert!(reply_ok(&view.lock().unwrap().handle_json(&tone(2.0))));
+    p.mark_edited(&a);
+    p.flush().unwrap();
+    assert!(!p.has_unsaved(), "只读的编辑文件不进待保存列表");
     // c：读不懂
     assert_eq!(p.edit(&c, None, &tone(2.0)).unwrap_err().code, ProjectErrorCode::EditsUnreadable);
+    for for_edit in [true, false] {
+        assert_eq!(p.engine(&c, "v1", for_edit).unwrap_err().code, ProjectErrorCode::EditsUnreadable);
+    }
     // b 和星级照常
     assert!(reply_ok(&p.edit(&b, None, &tone(0.7)).unwrap()));
     p.set_rating(&b, 5).unwrap();
@@ -795,9 +806,9 @@ fn 项目目录本身不能当照片文件夹打开() {
 }
 
 /// 变更单 1：应用外壳的 `edit_command` 经 `Project::engine` 共用引擎，改完调用 `mark_edited`（拿着引擎锁时调用），
-/// 由后台自动保存；只读实例拿不到引擎。
+/// 由后台自动保存；只读实例只能拿到"看"用的引擎，拿不到"改"用的。
 #[test]
-fn 共用的引擎_标记后后台保存_只读实例拿不到() {
+fn 共用的引擎_标记后后台保存_只读实例只能看() {
     let dir = TempDir::new("shared-engine");
     let photos = dir.path().join("photos");
     std::fs::create_dir_all(&photos).unwrap();
@@ -807,7 +818,7 @@ fn 共用的引擎_标记后后台保存_只读实例拿不到() {
     scan_all(&p1);
     let id = id_of(&p1, "IMG_0001.JPG");
 
-    let engine = p1.engine(&id, "v1").unwrap();
+    let engine = p1.engine(&id, "v1", true).unwrap();
     {
         let mut g = engine.lock().unwrap();
         assert!(reply_ok(&g.handle_json(&tone(1.5))));
@@ -815,23 +826,34 @@ fn 共用的引擎_标记后后台保存_只读实例拿不到() {
         p1.mark_edited(&id);
     }
     assert_eq!(exposure(&p1, &id, Some("v1")), Some(1.5), "与 Project::edit 是同一个引擎");
-    assert_eq!(p1.engine(&id, "v9").unwrap_err().code, ProjectErrorCode::UnknownVariant);
-    assert_eq!(p1.engine("ffffffffffffffff", "v1").unwrap_err().code, ProjectErrorCode::UnknownPhoto);
+    for for_edit in [true, false] {
+        assert_eq!(p1.engine(&id, "v9", for_edit).unwrap_err().code, ProjectErrorCode::UnknownVariant);
+        assert_eq!(p1.engine("ffffffffffffffff", "v1", for_edit).unwrap_err().code, ProjectErrorCode::UnknownPhoto);
+    }
+    assert!(Arc::ptr_eq(&engine, &p1.engine(&id, "v1", false).unwrap()), "看和改拿到同一个引擎");
     assert!(p1.has_photo(&id) && !p1.has_photo("ffffffffffffffff"));
 
+    // 等后台写完：has_unsaved 在写盘开始时就变成 false，所以看文件本身（不关项目、不调 flush）
+    let want = p1.document(&id, Some("v1")).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while p1.has_unsaved() {
+    let saved = loop {
+        let on_disk = std::fs::read_to_string(edit_file(&p1, &id)).ok().and_then(|t| load_photo_edits(&t).ok());
+        if let Some(f) = on_disk.map(|l| l.value)
+            && f.variants[0].document == want
+        {
+            break f;
+        }
         assert!(Instant::now() < deadline, "10 秒内没有自动保存");
         std::thread::sleep(Duration::from_millis(50));
-    }
-    let text = std::fs::read_to_string(edit_file(&p1, &id)).unwrap();
-    let saved = load_photo_edits(&text).unwrap().value;
-    assert_eq!(saved.variants[0].document, p1.document(&id, Some("v1")).unwrap(), "不关项目，后台已写盘");
+    };
+    assert!(!p1.has_unsaved());
 
     let pkg_before = package_snapshot(p1.package());
     let p2 = library(&projects).open_folder(&SourcePath::new(&photos)).unwrap();
     assert_eq!(p2.read_only().map(|r| r.reason), Some(ReadOnlyKind::Locked));
-    assert_eq!(p2.engine(&id, "v1").unwrap_err().code, ProjectErrorCode::ReadOnly);
+    assert_eq!(p2.engine(&id, "v1", true).unwrap_err().code, ProjectErrorCode::ReadOnly);
+    let view = p2.engine(&id, "v1", false).expect("只读实例也能看");
+    assert_eq!(*view.lock().unwrap().document(), saved.variants[0].document, "看到的是磁盘上的编辑");
     p2.mark_edited(&id);
     assert!(!p2.has_unsaved(), "只读实例不记改动");
     p2.close();
@@ -839,5 +861,7 @@ fn 共用的引擎_标记后后台保存_只读实例拿不到() {
     assert_eq!(package_snapshot(p1.package()), pkg_before, "只读实例不写任何文件");
 
     p1.close();
-    assert_eq!(p1.engine(&id, "v1").unwrap_err().code, ProjectErrorCode::ReadOnly, "关闭后不再给引擎");
+    for for_edit in [true, false] {
+        assert_eq!(p1.engine(&id, "v1", for_edit).unwrap_err().code, ProjectErrorCode::ReadOnly, "关闭后不再给引擎");
+    }
 }

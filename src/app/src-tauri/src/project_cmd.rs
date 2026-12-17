@@ -8,7 +8,7 @@
 //!
 //! 所有文件读写都经过 `shimmer-io`；平台的系统错误码表（`shimmer_platform::fs_errors`）在 [`manage`] 里装上。
 //! 逻辑都在不依赖 tauri 的 [`Hub`] 里，命令只是薄薄一层转发，便于单元测试。
-use crate::edit::{DocRef, DocumentStore, EditSession};
+use crate::edit::{DocRef, DocumentStore, EditSession, Purpose};
 use serde::Serialize;
 use serde_json::Value;
 use shimmer_contract::{CommandError, Engine, ErrorCode};
@@ -294,9 +294,11 @@ fn doc_error(e: ProjectError) -> CommandError {
 }
 
 impl DocumentStore for Hub {
-    fn engine(&self, doc: &DocRef) -> Result<Arc<Mutex<Engine>>, CommandError> {
+    /// 只读的项目（被另一个实例占用、编辑文件只读）：看照样给引擎，改返回 `readOnly`。
+    /// `changed` 只在"改"成功之后才会被调用，所以只读项目的引擎不会触发写盘（被占用的项目本来也不写）。
+    fn engine(&self, doc: &DocRef, purpose: Purpose) -> Result<Arc<Mutex<Engine>>, CommandError> {
         let project = self.project_of_photo(&doc.photo_id)?;
-        let engine = project.engine(&doc.photo_id, &doc.variant_id).map_err(doc_error)?;
+        let engine = project.engine(&doc.photo_id, &doc.variant_id, purpose == Purpose::Edit).map_err(doc_error)?;
         lock(&self.doc_owner).insert(doc.photo_id.clone(), project);
         Ok(engine)
     }
@@ -752,14 +754,13 @@ mod tests {
             serde_json::from_value(r["result"]["document"].clone()).unwrap()
         });
 
-        // 不关项目，自动保存在后台写盘
+        // 不关项目，自动保存在后台写盘（has_unsaved 在写盘开始时就变成 false，所以等文件本身）
+        let edit_file = |id: &str| p.package().join("photos").join(id).join("edit.json");
         let deadline = Instant::now() + Duration::from_secs(10);
-        while p.has_unsaved() {
-            assert!(Instant::now() < deadline, "10 秒内没有自动保存");
+        while p.has_unsaved() || !(edit_file(&a).is_file() && edit_file(&b).is_file()) {
+            assert!(Instant::now() < deadline, "10 秒内没有自动保存，改过的两张照片都应写了编辑文件");
             std::thread::sleep(Duration::from_millis(50));
         }
-        let edit_file = |id: &str| p.package().join("photos").join(id).join("edit.json");
-        assert!(edit_file(&a).is_file() && edit_file(&b).is_file(), "改过的两张照片都写了编辑文件");
 
         // 关闭（写完、释放锁），另一个库重新打开，读到改动
         drop(p);
@@ -779,7 +780,7 @@ mod tests {
     }
 
     #[test]
-    fn 只读项目拒绝修改_什么都不写() {
+    fn 只读项目能看不能改_什么都不写() {
         let dir = TempDir::new("cmd-ro");
         let projects = dir.0.join("projects");
         let files = fake_photos(&dir.0);
@@ -800,12 +801,23 @@ mod tests {
         let sum2 = h2.open_photos(&t2).unwrap();
         assert_eq!(sum2.id, sum1.id);
         assert!(sum2.read_only.is_some(), "应当只读");
-        for cmd in [tone(2.0), json!({"cmd": "undo"}), json!({"cmd": "getDocument"})] {
+        // 看：拿得到，内容是第一个实例保存下来的
+        assert_eq!(exposure(&s2, &doc(&a, "v1")), Some(1.0));
+        for view in [json!({"cmd": "getHistory"}), json!({"cmd": "listOperations"})] {
+            assert_eq!(call(&s2, &doc(&a, "v1"), &view)["ok"], true, "{view}");
+        }
+        // 改：修改、合成一步、撤销、重做都被拒绝
+        let batch = json!({"cmd": "batch", "commands": [tone(2.0)]});
+        for cmd in [tone(2.0), batch, json!({"cmd": "undo"}), json!({"cmd": "redo"})] {
             let r = call(&s2, &doc(&a, "v1"), &cmd);
             assert_eq!(r["ok"], false, "{cmd}");
             assert_eq!(r["error"]["code"], "readOnly", "{cmd}");
             assert_eq!(r["error"]["args"]["projectError"], "readOnly");
         }
+        assert_eq!(exposure(&s2, &doc(&a, "v1")), Some(1.0), "被拒绝的修改没有进内存");
+        let p2 = h2.project(&sum2.id).unwrap();
+        assert!(!p2.has_unsaved(), "只读实例没有待保存的改动");
+        drop(p2);
         h2.close_all();
         assert_eq!(snapshot(p1.package()), pkg_before, "只读实例不写任何文件");
         // 第一个实例照常

@@ -49,6 +49,11 @@ impl PhotoEdits {
         Self { file, access, engines }
     }
 
+    /// 这张照片的编辑文件能不能写（不是来自更新版本这类只读）。
+    pub(crate) fn editable(&self) -> bool {
+        matches!(self.access, Access::Editable)
+    }
+
     /// 写盘用的完整内容。
     pub(crate) fn to_file(&self) -> Result<PhotoEditsFile, CommandError> {
         let mut f = self.file.clone();
@@ -348,14 +353,27 @@ pub(crate) fn handle(sh: &Shared, photo: &str, variant: Option<&str>, request: &
     Ok(reply)
 }
 
-/// 给外部（应用外壳的通用操作接口）用的引擎。只读（项目被另一个实例占用、编辑文件只读）或编辑文件读不懂时
-/// 返回错误：拿到引擎的一方直接执行命令，不再经过这里，没有别的办法拦住修改。
-pub(crate) fn shared_engine(sh: &Shared, photo: &str, variant: &str) -> Result<SharedEngine, ProjectError> {
+/// 给外部（应用外壳的通用操作接口）用的引擎。拿到引擎的一方直接执行命令，不再经过这里，
+/// 所以由调用方说明要做什么：`for_edit` 为真（修改、撤销、重做）时，只读（项目被另一个实例占用、编辑文件只读）返回
+/// `readOnly`；只看时照样给。编辑文件读不懂时没有引擎（`editsUnreadable`），项目已关闭时都不给。
+pub(crate) fn shared_engine(
+    sh: &Shared,
+    photo: &str,
+    variant: &str,
+    for_edit: bool,
+) -> Result<SharedEngine, ProjectError> {
     ensure_loaded(sh, photo)?;
     let mut st = lock(&sh.state);
     if st.closing {
         return Err(ProjectError::new(ProjectErrorCode::ReadOnly, "项目已经关闭，改动不会再保存"));
     }
-    let pe = writable(sh, &mut st, photo)?;
-    pe.engines.get(variant).cloned().ok_or_else(|| unknown_variant(variant))
+    if for_edit {
+        let pe = writable(sh, &mut st, photo)?;
+        return pe.engines.get(variant).cloned().ok_or_else(|| unknown_variant(variant));
+    }
+    match st.edits.get(photo) {
+        Some(EditsSlot::Loaded(pe)) => pe.engines.get(variant).cloned().ok_or_else(|| unknown_variant(variant)),
+        Some(EditsSlot::Broken(m)) => Err(ProjectError::new(ProjectErrorCode::EditsUnreadable, m.clone())),
+        None => Err(ProjectError::unknown_photo(photo)),
+    }
 }
