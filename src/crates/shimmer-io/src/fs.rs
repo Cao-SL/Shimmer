@@ -634,9 +634,12 @@ mod tests {
         assert!(!fs3.is_protected(&own.join("x.shimmer")));
     }
 
-    #[cfg(windows)]
     #[test]
     fn 照片文件夹换一种写法也拒绝写入() {
+        // 只在 Windows 上有 `\\?\` 写法和不分大小写
+        if std::env::consts::OS != "windows" {
+            return;
+        }
         let dir = temp_dir("protect-forms");
         let fs = Fs::new(FsConfig::default());
         // 登记的是普通写法，可写根目录用 `\\?\` 写法和大写：修正前认不出、会写进去

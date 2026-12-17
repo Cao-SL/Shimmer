@@ -275,7 +275,7 @@ pub(crate) fn is_within(path: &Path, dir: &Path) -> bool {
 /// 把路径规整成用于比较的路径段（见 [`is_within`]）。
 fn path_segments(path: &Path) -> Vec<String> {
     let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let windows = cfg!(windows);
+    let windows = std::env::consts::OS == "windows";
     let mut out: Vec<String> = Vec::new();
     for c in abs.components() {
         match c {
@@ -366,9 +366,11 @@ mod tests {
         assert!(is_within(Path::new("相对/a.jpg"), &cwd.join("相对")));
     }
 
-    #[cfg(windows)]
     #[test]
     fn 在目录里的判断_windows_的各种写法() {
+        if std::env::consts::OS != "windows" {
+            return;
+        }
         let dir = Path::new(r"C:\资料\相册\Pictures");
         for p in [
             r"C:\资料\相册\Pictures\a.jpg",
