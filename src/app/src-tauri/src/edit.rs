@@ -5,9 +5,10 @@
 //!
 //! 哪份文档：命令可以带 `doc`（照片编号 + 版本编号）。按编号找到文档、打开时读入、修改后自动保存
 //! 都由项目模块（N07）实现 [`DocumentStore`] 并用 [`EditSession::set_store`] 装上；本文件不写查找逻辑。
+//! 取文档时告诉项目模块这条命令是"看"还是"改"（[`Purpose`]），只读的项目（例如被另一个窗口占用）可以只给看、不给改。
 //! 不带 `doc` 时用启动时新建的一份内存文档（空壳页面的测试图）。
 use serde::Deserialize;
-use shimmer_contract::{CommandError, Engine, ErrorCode, Outcome, Registry, Reply};
+use shimmer_contract::{Command, CommandError, Engine, ErrorCode, Outcome, Registry, Reply, json::parse_value};
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::State;
 
@@ -27,10 +28,31 @@ pub struct DocRef {
     pub variant_id: String,
 }
 
+/// 一条命令要拿文档做什么。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// 只看：读文档、历史、登记表，出预览、测量；以及解析不了的命令（交给引擎照常返回解析错误）。
+    View,
+    /// 会改文档：修改命令（含 `batch`）、撤销、重做。
+    Edit,
+}
+
+impl Purpose {
+    /// 按命令文本判断。解析不了的算 [`Purpose::View`]：引擎随后返回同样的解析错误，不会改文档。
+    pub fn of_request(request: &str) -> Self {
+        match parse_value(request).and_then(Command::from_json_value) {
+            Ok(c) if c.is_edit() || matches!(c, Command::Undo | Command::Redo) => Purpose::Edit,
+            _ => Purpose::View,
+        }
+    }
+}
+
 /// 按编号取文档引擎。由项目模块（N07）实现：找到或打开这份文档，修改后自动保存。
 pub trait DocumentStore: Send + Sync {
     /// 这份文档的引擎。找不到时返回 `unknownDocument`（或别的结构化错误），回复里原样给界面。
-    fn engine(&self, doc: &DocRef) -> Result<Arc<Mutex<Engine>>, CommandError>;
+    /// `purpose` 为 [`Purpose::Edit`] 而文档不能改（例如项目被另一个窗口占用）时返回 `readOnly`；
+    /// 为 [`Purpose::View`] 时照样给引擎，拿到的一方只执行"看"类命令。
+    fn engine(&self, doc: &DocRef, purpose: Purpose) -> Result<Arc<Mutex<Engine>>, CommandError>;
 
     /// 一条命令让文档变了（修改、撤销、重做成功且 `changed`）之后调用，用于自动保存。
     /// 调用时还持有这份文档的锁，耗时的写盘应交给后台。
@@ -49,7 +71,7 @@ impl EditSession {
     }
 
     /// 装上按编号取文档的实现（N07）。
-    #[allow(dead_code)] // N07 接上之前没有调用方
+    #[allow(dead_code)] // 本分支没有调用方；N07（IO-20261216-02）在应用启动时调用
     pub fn set_store(&self, store: Arc<dyn DocumentStore>) {
         *self.store.write().unwrap_or_else(|e| e.into_inner()) = Some(store);
     }
@@ -73,7 +95,7 @@ impl EditSession {
             let e = CommandError::new(ErrorCode::UnknownDocument, "还没有打开项目，找不到这份文档").with_field("doc");
             return Reply::from_result(Err(e));
         };
-        let engine = match store.engine(doc) {
+        let engine = match store.engine(doc, Purpose::of_request(request)) {
             Ok(engine) => engine,
             Err(e) => return Reply::from_result(Err(e)),
         };
@@ -149,17 +171,24 @@ mod tests {
         }
     }
 
-    /// 测试用的文档表：只有 p1/v1 一份，记录"文档变了"的次数。
+    /// 测试用的文档表：只有 p1/v1 一份，记录"文档变了"的次数和每次取文档的用途。
+    /// `read_only` 为真时像被另一个窗口占用的项目：看可以，改返回 `readOnly`。
     #[derive(Default)]
     struct FakeStore {
         doc: Mutex<Option<Arc<Mutex<Engine>>>>,
         changed: Mutex<u32>,
+        read_only: bool,
+        purposes: Mutex<Vec<Purpose>>,
     }
 
     impl DocumentStore for FakeStore {
-        fn engine(&self, doc: &DocRef) -> Result<Arc<Mutex<Engine>>, CommandError> {
+        fn engine(&self, doc: &DocRef, purpose: Purpose) -> Result<Arc<Mutex<Engine>>, CommandError> {
+            self.purposes.lock().unwrap().push(purpose);
             if (doc.photo_id.as_str(), doc.variant_id.as_str()) != ("p1", "v1") {
                 return Err(CommandError::new(ErrorCode::UnknownDocument, "没有这份文档").with_field("doc"));
+            }
+            if self.read_only && purpose == Purpose::Edit {
+                return Err(CommandError::new(ErrorCode::ReadOnly, "项目正在另一个窗口中打开").with_field("doc"));
             }
             let mut slot = self.doc.lock().unwrap();
             Ok(slot.get_or_insert_with(|| Arc::new(Mutex::new(Engine::new(Arc::new(Registry::builtin()))))).clone())
@@ -198,6 +227,32 @@ mod tests {
         assert_eq!(call_in(&other, &set)["error"]["code"], "unknownDocument");
         // 带 doc 的修改不影响不带 doc 的内存文档。
         assert_eq!(call_in(&p1, &set)["ok"], true);
+        assert_eq!(exposure(&s), None);
+    }
+
+    #[test]
+    fn 只读文档_看能拿到引擎_改被拒绝且不通知保存() {
+        let s = EditSession::new();
+        let store = Arc::new(FakeStore { read_only: true, ..FakeStore::default() });
+        s.set_store(store.clone());
+        let p1 = DocRef { photo_id: "p1".into(), variant_id: "v1".into() };
+        let call_in = |cmd: &str| -> Value { serde_json::from_str(&s.handle_json(Some(&p1), cmd)).unwrap() };
+
+        for view in [r#"{"cmd":"getDocument"}"#, r#"{"cmd":"getHistory"}"#, r#"{"cmd":"listOperations"}"#] {
+            assert_eq!(call_in(view)["ok"], true, "{view}");
+        }
+        let set = r#"{"cmd":"setOperation","layerId":"base","type":"adjust.tone","params":{"exposure":1.0}}"#;
+        let batch = format!(r#"{{"cmd":"batch","commands":[{set}]}}"#);
+        for edit in [set, batch.as_str(), r#"{"cmd":"undo"}"#, r#"{"cmd":"redo"}"#] {
+            let r = call_in(edit);
+            assert_eq!((r["ok"].clone(), r["error"]["code"].clone()), (json!(false), json!("readOnly")), "{edit}");
+        }
+        // 解析不了的命令算"看"，由引擎照常返回解析错误
+        assert_eq!(call_in("{")["error"]["code"], "truncatedJson");
+        assert_eq!(call_in(r#"{"cmd":"undo","x":1}"#)["error"]["code"], "invalidCommand");
+        assert_eq!(*store.changed.lock().unwrap(), 0, "只读时一次也不通知保存");
+        use Purpose::{Edit, View};
+        assert_eq!(*store.purposes.lock().unwrap(), [View, View, View, Edit, Edit, Edit, Edit, View, View]);
         assert_eq!(exposure(&s), None);
     }
 
