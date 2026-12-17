@@ -255,17 +255,70 @@ impl fmt::Debug for ExportPath {
     }
 }
 
-/// 只读路径之间的"是否在里面"判断：逐段比较，ASCII 字母不分大小写。
+/// 只读路径之间的"是否在里面"判断（`path` 等于 `dir` 也算）。
+///
+/// 两边先按同一规则规整成路径段再逐段比较，同一个位置的不同写法都认得出来：
+/// - 相对路径按当前目录补全（`std::path::absolute`，只做字符串处理，不访问磁盘，网络路径上也不会卡）；
+/// - `.` 去掉，`..` 按字面退一级（Windows 自己也是这样解释的）；
+/// - Windows：`\\?\C:\` 与 `C:\`、`\\?\UNC\服务器\共享` 与 `\\服务器\共享` 视为同一个；`/` 与 `\` 相同；
+///   路径段末尾的 `.` 和空格去掉（Windows 打开文件时也会忽略它们）；
+/// - 大小写：按 Unicode 转小写后比较，不只是 ASCII。
+///
 /// 用于拒绝写到照片目录里：宁可多拒绝（大小写敏感的文件系统上，只差大小写的两个目录也会被当成同一个）。
+/// 认不出的：符号链接、目录联接、Windows 的 8.3 短文件名、macOS 上同一文件名的两种 Unicode 写法
+/// （要访问磁盘或引入 Unicode 规范化的库，见设计文档第 8 节）。
 pub(crate) fn is_within(path: &Path, dir: &Path) -> bool {
-    let mut p = path.components();
-    for d in dir.components() {
-        match p.next() {
-            Some(c) if c.as_os_str().eq_ignore_ascii_case(d.as_os_str()) => {}
-            _ => return false,
+    let (p, d) = (path_segments(path), path_segments(dir));
+    p.len() >= d.len() && p.iter().zip(&d).all(|(a, b)| a == b)
+}
+
+/// 把路径规整成用于比较的路径段（见 [`is_within`]）。
+fn path_segments(path: &Path) -> Vec<String> {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let windows = cfg!(windows);
+    let mut out: Vec<String> = Vec::new();
+    for c in abs.components() {
+        match c {
+            Component::Prefix(p) => {
+                use std::path::Prefix::*;
+                let s = match p.kind() {
+                    Disk(d) | VerbatimDisk(d) => format!("{}:", (d as char).to_ascii_lowercase()),
+                    UNC(server, share) | VerbatimUNC(server, share) => {
+                        format!(r"\\{}\{}", server.to_string_lossy(), share.to_string_lossy()).to_lowercase()
+                    }
+                    Verbatim(x) => format!(r"\\?\{}", x.to_string_lossy()).to_lowercase(),
+                    DeviceNS(x) => format!(r"\\.\{}", x.to_string_lossy()).to_lowercase(),
+                };
+                out.push(s);
+            }
+            Component::RootDir => out.push(std::path::MAIN_SEPARATOR_STR.to_owned()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                // 不退出根目录和盘符
+                if out.len() > 1 && out.last().is_some_and(|s| s != std::path::MAIN_SEPARATOR_STR) {
+                    out.pop();
+                }
+            }
+            Component::Normal(s) => {
+                let s = s.to_string_lossy();
+                // `\\?\` 形式的路径里 `/` 不是分隔符，但写进去的路径按普通路径理解时是；宁可多拆
+                let parts: Vec<&str> = if windows { s.split('/').collect() } else { vec![&s] };
+                for part in parts {
+                    let part = if windows { part.trim_end_matches(['.', ' ']) } else { part };
+                    match part {
+                        "" | "." => {}
+                        ".." => {
+                            if out.len() > 1 && out.last().is_some_and(|s| s != std::path::MAIN_SEPARATOR_STR) {
+                                out.pop();
+                            }
+                        }
+                        _ => out.push(part.to_lowercase()),
+                    }
+                }
+            }
         }
     }
-    true
+    out
 }
 
 #[cfg(test)]
@@ -303,5 +356,42 @@ mod tests {
         assert!(is_within(Path::new("/photos/trip"), Path::new("/photos/trip")));
         assert!(!is_within(Path::new("/photos/trip2/a.jpg"), Path::new("/photos/trip")));
         assert!(!is_within(Path::new("/photos"), Path::new("/photos/trip")));
+        // 不只是 ASCII：非 ASCII 字母的大小写也认得出
+        assert!(is_within(Path::new("/Фото/ÉTÉ/a.jpg"), Path::new("/фото/été")));
+        // `.` 和 `..`
+        assert!(is_within(Path::new("/photos/./x/../trip/a.jpg"), Path::new("/photos/trip")));
+        assert!(!is_within(Path::new("/photos/trip/../other/a.jpg"), Path::new("/photos/trip")));
+        // 相对路径按当前目录补全
+        let cwd = std::env::current_dir().unwrap();
+        assert!(is_within(Path::new("相对/a.jpg"), &cwd.join("相对")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn 在目录里的判断_windows_的各种写法() {
+        let dir = Path::new(r"C:\资料\相册\Pictures");
+        for p in [
+            r"C:\资料\相册\Pictures\a.jpg",
+            r"c:/资料/相册/pictures/a.jpg",
+            r"\\?\C:\资料\相册\Pictures\a.jpg",
+            r"\\?\c:\资料\相册\PICTURES\sub\a.jpg",
+            r"C:\资料\相册\Pictures.\a.jpg",
+            r"C:\资料\相册\Pictures \a.jpg",
+            r"C:\资料\相册\Pictures\",
+        ] {
+            assert!(is_within(Path::new(p), dir), "{p}");
+        }
+        // 反过来：照片文件夹用 `\\?\` 写法登记，普通写法的目标也认得出
+        assert!(is_within(Path::new(r"C:\资料\相册\Pictures\a.jpg"), Path::new(r"\\?\C:\资料\相册\Pictures")));
+        // 共享目录的两种写法
+        let unc = Path::new(r"\\NAS\Photos\2026");
+        assert!(is_within(Path::new(r"\\?\UNC\nas\photos\2026\a.jpg"), unc));
+        assert!(is_within(Path::new(r"//nas/photos/2026/a.jpg"), unc));
+        // 不在里面的
+        for p in [r"C:\资料\相册\Pictures2\a.jpg", r"D:\资料\相册\Pictures\a.jpg", r"\\?\D:\资料\相册\Pictures"]
+        {
+            assert!(!is_within(Path::new(p), dir), "{p}");
+        }
+        assert!(!is_within(Path::new(r"\\NAS\Other\2026\a.jpg"), unc));
     }
 }

@@ -296,6 +296,8 @@ struct Thumbs {
 
 impl Library {
     pub fn new(fs: Fs, cfg: LibraryConfig) -> Self {
+        // 项目目录是程序自己的：用户打开包含它的文件夹（"文档"、主目录、盘根）后，项目照样能保存
+        fs.own_dir(&cfg.projects_dir);
         Self { fs, cfg: Arc::new(cfg), thumbs: None, open: Arc::default() }
     }
 
@@ -342,6 +344,13 @@ impl Library {
         let meta = self.fs.metadata(folder, Opts::default()).wait().map_err(|e| OpenError::io(&e, "打不开文件夹"))?;
         if meta.kind != crate::FileKind::Dir {
             return Err(OpenError::new(OpenErrorCode::InvalidInput, "不是文件夹"));
+        }
+        // 项目目录、缓存目录本身或其中的文件夹不能当照片文件夹：登记成照片文件夹后，所有项目都存不了
+        if self.fs.is_owned(folder.as_path()) {
+            return Err(OpenError::new(
+                OpenErrorCode::InvalidInput,
+                "这是浮光存放项目或缓存的文件夹，不能当照片文件夹打开",
+            ));
         }
         self.fs.protect_source(folder);
         let key = path_key(folder.as_path());

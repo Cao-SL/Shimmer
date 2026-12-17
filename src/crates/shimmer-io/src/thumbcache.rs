@@ -113,6 +113,8 @@ impl ThumbCache {
                 "缩略图只能放在缓存目录",
             ));
         }
+        // 缓存目录是程序自己的：用户打开包含它的文件夹（主目录、盘根）后，缓存照样能写
+        fs.own_dir(root.path());
         Ok(Self { fs, root })
     }
 

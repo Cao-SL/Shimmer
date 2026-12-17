@@ -683,3 +683,113 @@ fn 扫描可以取消() {
     }
     assert!(t0.elapsed() < Duration::from_secs(2));
 }
+
+/// 用户打开"文档"、主目录或盘根这类**包含项目目录**的文件夹：照片照样受保护，
+/// 但项目目录是程序自己的地方，所有项目（包括这一个）都要能照常保存。
+/// 修正前：这个文件夹被登记为照片文件夹后，项目目录也被挡住，此后同一进程里所有项目的自动保存都失败。
+#[test]
+fn 打开包含项目目录的文件夹_照片受保护_所有项目照常保存() {
+    let dir = TempDir::new("contains-projects");
+    let home = dir.path().join("主目录");
+    let projects = home.join("文档").join("浮光").join("项目");
+    let trip = dir.path().join("旅行");
+    for d in [&home, &trip] {
+        std::fs::create_dir_all(d).unwrap();
+        make_photo_folder(d);
+    }
+    let lib = library(&projects);
+    // 先打开一个普通的照片文件夹，改一次，能保存
+    let a = lib.open_folder(&SourcePath::new(&trip)).unwrap();
+    scan_all(&a);
+    let a_id = id_of(&a, "IMG_0001.JPG");
+    a.set_rating(&a_id, 2).unwrap();
+    a.flush().unwrap();
+    let home_photos_before = snapshot(&home.join("子文件夹"));
+    let home_top_before: Vec<_> = std::fs::read_dir(&home)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.file_type().unwrap().is_file())
+        .map(|e| (e.file_name(), std::fs::read(e.path()).unwrap()))
+        .collect();
+
+    // 打开包含项目目录的文件夹：能打开、能保存
+    let h = lib.open_folder(&SourcePath::new(&home)).expect("包含项目目录的文件夹应当能打开");
+    assert!(h.read_only().is_none());
+    scan_all(&h);
+    let h_id = id_of(&h, "IMG_0001.ARW");
+    h.set_rating(&h_id, 5).unwrap();
+    assert!(reply_ok(&h.edit(&h_id, None, &tone(0.5)).unwrap()));
+    h.flush().expect("这个项目自己的保存不应被挡住");
+    assert!(edit_file(&h, &h_id).is_file());
+
+    // 之前打开的项目也照常保存（修正前这里失败）
+    a.set_rating(&a_id, 3).unwrap();
+    assert!(reply_ok(&a.edit(&a_id, None, &tone(0.25)).unwrap()));
+    a.flush().expect("其他项目的自动保存不应被挡住");
+    let pf = load_project(&std::fs::read_to_string(a.package().join(layout::PROJECT_FILE)).unwrap()).unwrap().value;
+    assert!(pf.photos.iter().any(|x| x.id == a_id && x.rating == 3));
+
+    // 照片仍受保护：照片本身、照片文件夹里项目目录以外的地方都不能写
+    let fs = lib.fs();
+    assert!(fs.is_protected(&home.join("IMG_0001.ARW")));
+    assert!(fs.is_protected(&home.join("新.shimmer").join("project.json")));
+    assert!(fs.is_protected(&home.join("文档").join("别的.txt")));
+    assert!(!fs.is_protected(&projects.join("x.shimmer").join("project.json")));
+    let bad = shimmer_io::WritableRoot::project_package(home.join("坏.shimmer"));
+    assert_eq!(
+        fs.create_dir_all(&bad.as_writable(), shimmer_io::Opts::default()).wait().unwrap_err().kind(),
+        ErrorKind::PermissionDenied
+    );
+    // 项目目录里的照片单独打开后也受保护（项目目录的豁免不覆盖照片本身）
+    let inner_photo = projects.join("IMG_7.JPG");
+    std::fs::write(&inner_photo, bytes(77, 5000)).unwrap();
+    let loose = lib.open_photos(&[SourcePath::new(&inner_photo)]).unwrap();
+    assert!(fs.is_protected(&inner_photo));
+    loose.flush().unwrap();
+    assert_eq!(std::fs::read(&inner_photo).unwrap(), bytes(77, 5000));
+
+    a.close();
+    h.close();
+    loose.close();
+    // 照片文件夹里项目目录以外：一个字节都没变、一个文件都没多
+    assert_eq!(snapshot(&home.join("子文件夹")), home_photos_before);
+    let home_top_after: Vec<_> = std::fs::read_dir(&home)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.file_type().unwrap().is_file())
+        .map(|e| (e.file_name(), std::fs::read(e.path()).unwrap()))
+        .collect();
+    assert_eq!(home_top_after, home_top_before);
+    let dirs: Vec<_> = std::fs::read_dir(&home)
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| e.file_type().unwrap().is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(dirs.len(), 2, "只有原来的子文件夹和项目目录所在的“文档”：{dirs:?}");
+}
+
+/// 项目目录本身（或其中的文件夹）不能当照片文件夹打开：否则项目目录会被登记为照片文件夹，
+/// 所有项目都无法保存。
+#[test]
+fn 项目目录本身不能当照片文件夹打开() {
+    let dir = TempDir::new("projects-as-folder");
+    let projects = dir.path().join("projects");
+    let photos = dir.path().join("photos");
+    std::fs::create_dir_all(&photos).unwrap();
+    make_photo_folder(&photos);
+    let lib = library(&projects);
+    let a = lib.open_folder(&SourcePath::new(&photos)).unwrap();
+    scan_all(&a);
+    let id = id_of(&a, "IMG_0001.JPG");
+    let inner = projects.join("别的文件夹");
+    std::fs::create_dir_all(&inner).unwrap();
+    for f in [&projects, &inner] {
+        match lib.open_folder(&SourcePath::new(f)) {
+            Ok(_) => panic!("项目目录不能当照片文件夹打开"),
+            Err(e) => assert_eq!(e.code, OpenErrorCode::InvalidInput),
+        }
+    }
+    a.set_rating(&id, 1).unwrap();
+    a.flush().expect("其他项目照常保存");
+}

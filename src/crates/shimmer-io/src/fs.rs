@@ -76,6 +76,8 @@ pub(crate) struct Inner {
     pool: Pool,
     cfg: FsConfig,
     protected: RwLock<Vec<PathBuf>>,
+    /// 程序自己的目录（项目目录、缓存目录），见 [`Fs::own_dir`]
+    owned: RwLock<Vec<PathBuf>>,
 }
 
 impl Inner {
@@ -83,10 +85,17 @@ impl Inner {
         IoError::from_io(op, Some(path.to_path_buf()), e, self.cfg.os_error_classifier)
     }
 
-    /// 写入前的最后一道检查：目标不能落在登记过的照片文件夹里。
+    /// 写入前的最后一道检查：目标不能落在登记过的照片文件夹（或照片）里。
+    ///
+    /// 唯一的例外：目标在程序自己的目录（[`Fs::own_dir`]）里，而这个目录**整个在**那个照片文件夹之内
+    /// （用户打开了"文档"、主目录或盘根，项目目录恰好在里面）。项目目录和照片文件夹是同一个、
+    /// 或照片文件夹在项目目录里面时不算例外，照样拒绝；登记过的照片文件本身永远拒绝。
     pub(crate) fn check_not_protected(&self, op: Op, path: &Path) -> Result<(), IoError> {
         let protected = self.protected.read().unwrap_or_else(|e| e.into_inner());
-        if protected.iter().any(|dir| is_within(path, dir)) {
+        let owned = self.owned.read().unwrap_or_else(|e| e.into_inner());
+        let exempt =
+            |dir: &Path| owned.iter().any(|own| is_within(path, own) && is_within(own, dir) && !is_within(dir, own));
+        if protected.iter().any(|dir| is_within(path, dir) && !exempt(dir)) {
             log::error!("拒绝写入照片文件夹：{}（{:?}）", PathTag::of(path), op);
             return Err(IoError::new(
                 ErrorKind::PermissionDenied,
@@ -119,7 +128,15 @@ impl Fs {
 
     fn build(backend: Arc<dyn FsBackend>, cfg: FsConfig) -> Self {
         let pool = Pool::new(cfg.min_threads, cfg.max_threads);
-        Self { inner: Arc::new(Inner { backend, pool, cfg, protected: RwLock::new(Vec::new()) }) }
+        Self {
+            inner: Arc::new(Inner {
+                backend,
+                pool,
+                cfg,
+                protected: RwLock::new(Vec::new()),
+                owned: RwLock::new(Vec::new()),
+            }),
+        }
     }
 
     pub fn config(&self) -> &FsConfig {
@@ -135,7 +152,23 @@ impl Fs {
         }
     }
 
-    /// 某个路径是否落在登记过的照片文件夹里。
+    /// 登记程序自己的目录（项目目录、缓存目录）：用户打开的照片文件夹包含它时（"文档"、主目录、盘根），
+    /// 它里面照样能写，否则同一进程里所有项目的自动保存都会失败。只在本模块里由 [`crate::Library`]
+    /// 和 [`crate::ThumbCache`] 调用，不对外开放，免得被拿来给照片文件夹开口子。规则见 `check_not_protected`。
+    pub(crate) fn own_dir(&self, dir: &Path) {
+        let mut o = self.inner.owned.write().unwrap_or_else(|e| e.into_inner());
+        if !o.iter().any(|x| x == dir) {
+            o.push(dir.to_path_buf());
+        }
+    }
+
+    /// 某个路径是否在程序自己的目录（项目目录、缓存目录）里，包括目录本身。
+    pub(crate) fn is_owned(&self, path: &Path) -> bool {
+        let o = self.inner.owned.read().unwrap_or_else(|e| e.into_inner());
+        o.iter().any(|dir| is_within(path, dir))
+    }
+
+    /// 某个路径是否落在登记过的照片文件夹里（写入会被拒绝）。
     pub fn is_protected(&self, path: &Path) -> bool {
         self.inner.check_not_protected(Op::Write, path).is_err()
     }
@@ -563,6 +596,57 @@ mod tests {
         assert_eq!(e.kind(), ErrorKind::PermissionDenied);
         let e = fs.write_atomic(&root.join("a").unwrap(), vec![1], Opts::default()).wait().unwrap_err();
         assert_eq!(e.kind(), ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn 程序自己的目录在照片文件夹里时能写_其他情况照样拒绝() {
+        let fs = Fs::new(FsConfig::default());
+        let home = std::env::temp_dir().join("虚构主目录");
+        let own = home.join("文档").join("浮光").join("项目");
+        fs.own_dir(&own);
+        // 还没登记照片文件夹：哪里都能写
+        assert!(!fs.is_protected(&home.join("a.shimmer")));
+        // 用户打开了主目录：项目目录里能写，主目录里其他地方不能
+        fs.protect_source(&SourcePath::new(&home));
+        assert!(!fs.is_protected(&own.join("x.shimmer").join("project.json")));
+        assert!(fs.is_protected(&home.join("a.shimmer")));
+        assert!(fs.is_protected(&home.join("文档").join("浮光").join("别处.json")));
+        assert!(fs.is_protected(&home.join("IMG_0001.JPG")));
+        // 项目目录里有一张被登记的照片：照片本身照样拒绝
+        let photo = own.join("IMG_7.JPG");
+        fs.protect_source(&SourcePath::new(&photo));
+        assert!(fs.is_protected(&photo));
+        assert!(!fs.is_protected(&own.join("x.shimmer").join("project.json")));
+        // 照片文件夹在项目目录之内、或就是项目目录：不算例外
+        let inner = own.join("照片");
+        fs.protect_source(&SourcePath::new(&inner));
+        assert!(fs.is_protected(&inner.join("y.shimmer")));
+        let fs2 = Fs::new(FsConfig::default());
+        fs2.own_dir(&own);
+        fs2.protect_source(&SourcePath::new(&own));
+        assert!(fs2.is_protected(&own.join("x.shimmer")));
+        // 项目目录用另一种写法登记也一样（大小写、`..`）
+        let fs3 = Fs::new(FsConfig::default());
+        fs3.own_dir(&home.join("文档").join("x").join("..").join("浮光").join("项目"));
+        fs3.protect_source(&SourcePath::new(&home));
+        assert!(!fs3.is_protected(&own.join("x.shimmer")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn 照片文件夹换一种写法也拒绝写入() {
+        let dir = temp_dir("protect-forms");
+        let fs = Fs::new(FsConfig::default());
+        // 登记的是普通写法，可写根目录用 `\\?\` 写法和大写：修正前认不出、会写进去
+        fs.protect_source(&SourcePath::new(&dir));
+        let upper = dir.to_string_lossy().to_uppercase();
+        for form in [format!(r"\\?\{}", dir.display()), upper.replace('\\', "/")] {
+            let root = WritableRoot::project_package(PathBuf::from(&form).join("x.shimmer"));
+            let e = fs.create_dir_all(&root.as_writable(), Opts::default()).wait().unwrap_err();
+            assert_eq!(e.kind(), ErrorKind::PermissionDenied, "{form}");
+        }
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }

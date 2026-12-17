@@ -172,6 +172,9 @@ fn one_round(work: &Path, ids: &[String], pkg: &Path) -> Round {
         saved >= bound,
         "丢的修改超过 2 秒：收到 {received}，强制结束前 2 秒已收到 {bound}，保存的编辑 {saved_exposure}、名称 {saved_name}"
     );
+    // 上限是"收到的 + 1"而不是"收到的"：子进程每轮先改（第 n 轮的改动已在内存里、可能已被自动保存），
+    // 后打印 `SEQ n`；在两者之间被强制结束时，磁盘上是 n，父进程只收到 n-1。下一轮的改动要等 `SEQ n`
+    // 打印之后才开始，所以不可能超过 +1——这是精确的上限，不是为了让测试通过而放宽。
     assert!(saved_exposure <= received + 1 && saved_name <= received + 1, "保存的不应比做过的还多");
 
     // 重开：能打开、可写，遗留的临时文件被清掉，内容与磁盘一致

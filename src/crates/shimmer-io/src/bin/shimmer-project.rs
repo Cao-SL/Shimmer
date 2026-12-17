@@ -6,7 +6,7 @@
 //! shimmer-project photos <照片…> --projects <项目目录>
 //! shimmer-project info  <项目包>
 //! shimmer-project check <项目包>
-//! shimmer-project edit  <项目包> <照片编号> <命令 JSON> [--variant <修法>]
+//! shimmer-project edit  <项目包> <照片编号> <命令 JSON 或 @文件> [--variant <修法>]
 //! ```
 use shimmer_contract::project::{layout, load_export_log, load_photo_edits, load_project};
 use shimmer_io::{
@@ -27,7 +27,7 @@ const USAGE: &str = "用法：
   shimmer-project photos <照片…> --projects <项目目录>      打开单张照片（散图项目）
   shimmer-project info   <项目包>                           项目概况：照片、状态、修法
   shimmer-project check  <项目包>                           检查项目包里的每个文件
-  shimmer-project edit   <项目包> <照片编号> <命令 JSON> [--variant <修法>]
+  shimmer-project edit   <项目包> <照片编号> <命令 JSON 或 @文件> [--variant <修法>]
                                                             执行一条编辑命令，等自动保存写盘后退出";
 
 fn main() -> ExitCode {
@@ -185,18 +185,28 @@ fn reason(r: Option<ErrorKind>) -> String {
 
 fn edit(pkg: &Path, photo: &str, request: &str, variant: Option<&str>) -> Result<bool, String> {
     let projects = pkg.parent().unwrap_or(Path::new("."));
+    // `@文件`：从文件读请求（Windows PowerShell 5.1 传给程序的参数会丢掉双引号）
+    let request = match request.strip_prefix('@') {
+        Some(file) => {
+            let fs = Fs::new(FsConfig::default());
+            let b = fs.read_all(&SourcePath::new(file), 1 << 20, Opts::default()).wait().map_err(|e| e.to_string())?;
+            String::from_utf8(b).map_err(|_| "请求文件不是 UTF-8".to_owned())?
+        }
+        None => request.to_owned(),
+    };
     let p = library(projects).open_project(pkg).map_err(|e| e.to_string())?;
-    let reply = p.edit(photo, variant, request).map_err(|e| e.to_string())?;
+    let reply = p.edit(photo, variant, &request).map_err(|e| e.to_string())?;
     println!("{reply}");
+    let accepted = reply.contains(r#""ok":true"#);
     // 不主动保存：等自动保存写盘，验证它真的会写
     let t0 = Instant::now();
     while p.has_unsaved() && t0.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(20));
     }
     println!("自动保存用了 {:?}", t0.elapsed());
-    let ok = !p.has_unsaved();
+    let saved = !p.has_unsaved();
     p.close();
-    Ok(ok)
+    Ok(accepted && saved)
 }
 
 /// 检查项目包：每个文件按契约读得出吗、版本、遗留的临时文件、不认识的文件。只读，不改任何文件。
