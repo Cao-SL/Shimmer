@@ -138,12 +138,14 @@ const reply = JSON.parse(await invoke<string>('edit_command', { request: JSON.st
 
   ```rust
   pub trait DocumentStore: Send + Sync {
-      fn engine(&self, doc: &DocRef) -> Result<Arc<Mutex<Engine>>, CommandError>; // 找不到时 unknownDocument
+      fn engine(&self, doc: &DocRef, purpose: Purpose) -> Result<Arc<Mutex<Engine>>, CommandError>; // 找不到时 unknownDocument
       fn changed(&self, doc: &DocRef, engine: &Engine) {}                         // 文档变了之后调用，用于自动保存
   }
   ```
 
   启动时用 `EditSession::set_store(Arc::new(...))` 装上（`EditSession` 在 Tauri 状态里）。修改、撤销、重做成功且 `changed` 为 true 时外壳调用 `changed`；查、看类命令和没有变化的修改不调用。没有装上时带 `doc` 的命令返回 `unknownDocument`（`field: "doc"`）。编号的格式由 N07 定，外壳不解释。
+  `purpose` 是这条命令要拿文档做什么：修改命令（含 `batch`）、`undo`、`redo` 是 `Purpose::Edit`，其余（含解析不了的命令，由引擎照常返回解析错误）是 `Purpose::View`。
+  项目被另一个窗口占用这类只读由 N07 在这里给出：`View` 照样给引擎，`Edit` 返回 `readOnly`；引擎自己的只读（`newerVersion`、`invalidDocument`）不受影响。
 
 命令和回复本身不因 `doc` 改变。撤销重做的快捷键：Windows 上 Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z，macOS 上 Command+Z / Shift+Command+Z（`edit.ts` 的 `historyShortcut`），发 `undo` / `redo` 后用 `getDocument` 刷新界面。
 
