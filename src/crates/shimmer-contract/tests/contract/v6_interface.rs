@@ -4,7 +4,9 @@ use crate::common::{cmd, doc_json, engine, example, fails, ok, run};
 use serde_json::Value;
 use shimmer_contract::command::{Histogram, Measurements, PreviewImage};
 use shimmer_contract::document::Rect;
-use shimmer_contract::{Command, CommandError, EditDocument, ErrorCode, Metric, Outcome, Reply, Viewer, WarningCode};
+use shimmer_contract::{
+    Command, CommandError, EditDocument, ErrorCode, Metric, Outcome, Reply, Stage, Viewer, WarningCode,
+};
 
 fn session() -> Vec<Command> {
     serde_json::from_str(&example("operation-interface/basic-session.commands.json")).unwrap()
@@ -309,7 +311,7 @@ impl Viewer for FakeViewer {
         _doc: &EditDocument,
         _region: &Rect,
         size: (u32, u32),
-        _up_to_layer: Option<&str>,
+        _stage: &Stage,
     ) -> Result<PreviewImage, CommandError> {
         Ok(PreviewImage {
             width: size.0,
@@ -324,13 +326,19 @@ impl Viewer for FakeViewer {
         doc: &EditDocument,
         _region: &Rect,
         metrics: &[Metric],
-        _up_to_layer: Option<&str>,
+        stage: &Stage,
     ) -> Result<Measurements, CommandError> {
         let bins = match metrics[0] {
             Metric::Histogram { bins } => bins as usize,
             _ => 1,
         };
-        let h = vec![doc.layers.len() as u64; bins];
+        // 用计数表示内核收到的是哪一步：全部 = 图层数，原图 = 0，到某层为止 = 处理的层数。
+        let n = match stage {
+            Stage::Full => doc.layers.len(),
+            Stage::Original => 0,
+            Stage::UpToLayer { layer_id } => doc.layer_index(layer_id).unwrap() + 1,
+        };
+        let h = vec![n as u64; bins];
         Ok(Measurements {
             histogram: Some(Histogram {
                 bins: bins as u32,
@@ -371,7 +379,7 @@ fn 看类命令() {
     );
     fails(
         &mut e,
-        r#"{"cmd":"renderPreview","region":{"x":0,"y":0,"width":1,"height":1},"width":4,"height":2,"upToLayer":"x"}"#,
+        r#"{"cmd":"renderPreview","region":{"x":0,"y":0,"width":1,"height":1},"width":4,"height":2,"stage":{"kind":"upToLayer","layerId":"x"}}"#,
         ErrorCode::UnknownLayer,
     );
     let Outcome::Measurements { measurements } =
@@ -380,10 +388,45 @@ fn 看类命令() {
         panic!()
     };
     assert_eq!(measurements.histogram.unwrap().red, vec![1; 8]);
+    // 原图、到某层为止：内核收到对应的阶段。
+    ok(&mut e, r#"{"cmd":"addLayer","layer":{"kind":"adjustment","id":"top"}}"#);
+    let red = |e: &mut shimmer_contract::Engine, stage: &str| {
+        let json = format!(r#"{{"cmd":"measure","metrics":[{{"metric":"histogram","bins":2}}]{stage}}}"#);
+        let Outcome::Measurements { measurements } = ok(e, &json) else { panic!() };
+        measurements.histogram.unwrap().red
+    };
+    assert_eq!(red(&mut e, ""), vec![2; 2]);
+    assert_eq!(red(&mut e, r#","stage":{"kind":"full"}"#), vec![2; 2]);
+    assert_eq!(red(&mut e, r#","stage":{"kind":"original"}"#), vec![0; 2]);
+    assert_eq!(red(&mut e, r#","stage":{"kind":"upToLayer","layerId":"base"}"#), vec![1; 2]);
+    let err = fails(
+        &mut e,
+        r#"{"cmd":"measure","metrics":[{"metric":"meanColor"}],"stage":{"kind":"upToLayer","layerId":"nope"}}"#,
+        ErrorCode::UnknownLayer,
+    );
+    assert_eq!(err.field.as_deref(), Some("stage.layerId"));
+    // 形状不对的 stage 走 JSON 入口，返回 invalidCommand。
+    let bad_stage = |e: &mut shimmer_contract::Engine, stage: &str| {
+        let json = format!(r#"{{"cmd":"measure","metrics":[{{"metric":"meanColor"}}]{stage}}}"#);
+        let err = e.handle(&json).error.unwrap_or_else(|| panic!("应失败：{json}"));
+        assert_eq!(err.code, ErrorCode::InvalidCommand, "{json}");
+        err.field
+    };
+    assert_eq!(
+        bad_stage(&mut e, r#","stage":{"kind":"original","layerId":"base"}"#).as_deref(),
+        Some("stage.layerId"),
+        "没有字段的阶段带多余字段时拒绝"
+    );
+    for stage in [r#","stage":{"kind":"before"}"#, r#","stage":"original""#, r#","stage":{"kind":"upToLayer"}"#] {
+        bad_stage(&mut e, stage);
+    }
+    // 旧的 upToLayer 字段已经换成 stage。
+    bad_stage(&mut e, r#","upToLayer":"base""#);
     fails(&mut e, r#"{"cmd":"measure","metrics":[]}"#, ErrorCode::InvalidCommand);
     fails(&mut e, r#"{"cmd":"measure","metrics":[{"metric":"histogram","bins":0}]}"#, ErrorCode::InvalidValue);
-    // 看类命令不改文档、不进历史。
-    assert_eq!(e.revision(), 0);
+    // 看类命令不改文档、不进历史（只有上面的 addLayer 一步）。
+    assert_eq!(e.revision(), 1);
+    ok(&mut e, r#"{"cmd":"undo"}"#);
     assert!(run(&mut e, r#"{"cmd":"undo"}"#).is_err());
 }
 
