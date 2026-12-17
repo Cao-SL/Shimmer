@@ -226,6 +226,7 @@ if ($Mode -eq 'quick') {
 # ---------- 执行 ----------
 $lock = $null
 if (-not $isCI) { $lock = Enter-ShimmerBuildLock -What "verify $Mode（$branch）" }
+if (-not $isCI -and $env:CARGO_TARGET_DIR) { Sync-ShimmerTargetCheckout -Target $env:CARGO_TARGET_DIR -Checkout $repo }
 $results = New-Object System.Collections.Generic.List[object]
 $failed = $null
 $started = Get-Date

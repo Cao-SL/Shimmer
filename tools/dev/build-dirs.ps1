@@ -26,3 +26,38 @@ function Get-ShimmerBuildDirs {
         Cache  = Join-Path $target 'pnpm-cache'
     }
 }
+
+<#
+  换检出目录时作废本项目自己的包的编译记录（2026-12-17 加）。
+  共用一份编译目录有个坑：cargo 给工作区成员算的编号不含检出目录的位置，不同工作树里的同名包
+  （shimmer、shimmer-contract……）落在同一套编译产物上；判断要不要重编又只看源文件的修改时间，
+  所以从工作树 A 换到工作树 B 时，B 里较旧的源文件会被当成"已经编过"，直接用 A 编出来的结果
+  （实际遇到过：测试程序里写死的是另一个已删除工作树的路径；contract-gen.exe 是别的分支的版本）。
+  做法：编译目录里记下上一次是哪个检出目录用的（.shimmer-checkout）；换了就删掉所有 shimmer* 包的
+  fingerprint 目录，让它们重编，第三方依赖照旧复用。必须在持有编译锁时调用。
+#>
+function Sync-ShimmerTargetCheckout {
+    param([Parameter(Mandatory)][string]$Target, [Parameter(Mandatory)][string]$Checkout)
+    if (-not (Test-Path -LiteralPath $Target)) { New-Item -ItemType Directory -Force $Target | Out-Null }
+    $checkoutFull = [IO.Path]::GetFullPath($Checkout).TrimEnd('\', '/')
+    $marker = Join-Path $Target '.shimmer-checkout'
+    $last = if (Test-Path -LiteralPath $marker) { (Get-Content -LiteralPath $marker -Raw).Trim() } else { '' }
+    if ($last -and ($last -ieq $checkoutFull)) { return }
+    # 新布局：<target>\[<三元组>\]<档位>\build\shimmer*\<编号>\fingerprint；旧布局：<档位>\.fingerprint\shimmer*-<编号>
+    $removed = 0
+    foreach ($buildDir in @(Get-ChildItem -LiteralPath $Target -Directory -Recurse -Depth 2 -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -in @('build', '.fingerprint') })) {
+        foreach ($pkg in @(Get-ChildItem -LiteralPath $buildDir.FullName -Directory -Force -Filter 'shimmer*' -ErrorAction SilentlyContinue)) {
+            if ($buildDir.Name -eq '.fingerprint') {
+                Remove-Item -LiteralPath $pkg.FullName -Recurse -Force; $removed++
+                continue
+            }
+            foreach ($unit in @(Get-ChildItem -LiteralPath $pkg.FullName -Directory -Force -ErrorAction SilentlyContinue)) {
+                $fp = Join-Path $unit.FullName 'fingerprint'
+                if (Test-Path -LiteralPath $fp) { Remove-Item -LiteralPath $fp -Recurse -Force; $removed++ }
+            }
+        }
+    }
+    [IO.File]::WriteAllText($marker, $checkoutFull)
+    Write-Host "[编译目录] 换了检出目录（上次：$(if ($last) { $last } else { '无记录' })），作废本项目包的编译记录 $removed 处，本次重编这些包"
+}
