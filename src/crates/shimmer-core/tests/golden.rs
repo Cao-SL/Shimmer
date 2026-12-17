@@ -401,3 +401,17 @@ fn 金样() {
 
     o.finish();
 }
+
+/// 每个用例（含真实样张的用例，它们的测试平时不跑）都记了渲染版本，且不比内核的新。
+/// 算法改了却没升 `RENDER_VERSION` 时，重写过的参考图会记成旧版本号，这一条查不出；
+/// 它防的是反方向：参考图来自更新的算法、代码却是旧的。
+#[test]
+fn 金样的渲染版本不比内核新() {
+    let cases = golden::all_cases();
+    assert!(cases.len() >= 60, "只找到 {} 个用例", cases.len());
+    let bad: Vec<String> = cases
+        .iter()
+        .filter_map(|(id, meta)| golden::check_render_version(meta).err().map(|e| format!("{id}：{e}")))
+        .collect();
+    assert!(bad.is_empty(), "{bad:#?}");
+}

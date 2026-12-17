@@ -20,8 +20,12 @@ use crate::output::{OutputTransform, base_look};
 use crate::source::{Plane, Pyramid, Region, SourceImage};
 
 /// 渲染算法的版本。任何会改变输出的改动（算法、系数、表的尺寸）都要加一；
-/// 编辑文档记下渲染时的版本，金样也按它区分。
-pub const RENDER_VERSION: u32 = 1;
+/// 导出记录（契约的 `ExportRecord.render_version`，N09 写入）记下渲染时的版本，金样的 `case.json` 也记它，
+/// 图层结果缓存的指纹以它开头。
+///
+/// - 1：首版（`be1b2f8`）。
+/// - 2：基础观感 `BASE_LOOK_EV` 0.5 → 1.1（RAW 默认更亮）；像素图层改按契约的 center/scale/rotation 摆放（`08d9dc3`）。
+pub const RENDER_VERSION: u32 = 2;
 
 /// 编译好的图层：系数、蒙版、像素，按从下到上的顺序（RAW 的自定义白平衡在最前）。关闭的图层不在里面。
 #[derive(Clone)]

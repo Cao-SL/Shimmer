@@ -88,6 +88,9 @@ pub fn check(
         };
     }
     let meta: Value = serde_json::from_slice(&std::fs::read(&case_path).unwrap()).unwrap();
+    if let Err(message) = check_render_version(&meta) {
+        return Outcome { id, passed: false, message };
+    }
     let t = &meta["tolerance"];
     let tolerance = Tolerance {
         max_abs_8bit: t["max_abs_8bit"].as_f64().unwrap() as f32,
@@ -111,6 +114,35 @@ pub fn check(
         write_report(&report, &id, description, width, height, &reference, encoded, &d, passed, &message, depth);
     }
     Outcome { id, passed, message }
+}
+
+/// `case.json` 的渲染版本：必须有，且不能比本内核的 `RENDER_VERSION` 新（参考图来自更新的算法时，
+/// 说明代码回退了或版本号没升，比对结果没有意义）。
+pub fn check_render_version(meta: &Value) -> Result<u64, String> {
+    let current = u64::from(shimmer_core::RENDER_VERSION);
+    match meta["render_version"].as_u64() {
+        None => Err("case.json 缺 render_version".into()),
+        Some(v) if v > current => Err(format!("参考图的渲染版本 {v} 比内核的 {current} 新")),
+        Some(v) => Ok(v),
+    }
+}
+
+/// `testdata/golden/` 下全部 `case.json`（含真实样张的用例），返回（用例编号，内容）
+pub fn all_cases() -> Vec<(String, Value)> {
+    let mut out = Vec::new();
+    let Ok(scenes) = std::fs::read_dir(root()) else { return out };
+    for scene in scenes.filter_map(|e| e.ok()).filter(|e| e.path().is_dir()) {
+        let Ok(cases) = std::fs::read_dir(scene.path()) else { continue };
+        for case in cases.filter_map(|e| e.ok()) {
+            let path = case.path().join("case.json");
+            if let Ok(bytes) = std::fs::read(&path) {
+                let id = format!("{}/{}", scene.file_name().to_string_lossy(), case.file_name().to_string_lossy());
+                out.push((id, serde_json::from_slice(&bytes).unwrap_or(Value::Null)));
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
 }
 
 /// 用例的编辑文档：与 `document.json` 逐字节比较。文件缺失时按 `SHIMMER_GOLDEN_UPDATE` 的规则补写。

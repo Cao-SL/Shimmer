@@ -128,7 +128,7 @@
 | `measure::histogram`、`histogram_bins`、`stats` | 直方图（任意格数）、区域统计 |
 | `adjust::as_shot_kelvin(&RawColor)` | RAW 色温滑块的初始位置 |
 | `doc::build::*` | 在代码里搭编辑文档（测试、金样） |
-| `RENDER_VERSION` | 写进导出记录 |
+| `RENDER_VERSION` | 写进导出记录（契约 `ExportRecord.render_version` 的值，字段本身不变）；金样 `case.json` 也记它，测试拒绝比内核新的参考图；图层结果缓存的指纹以它开头。当前为 2（1→2：`BASE_LOOK_EV` 0.5→1.1、像素图层按契约摆放），历次改动写在 `pipeline.rs` 的注释里 |
 
 "看"类命令的口径（`viewer.rs`）：区域按原图归一化坐标（0～1），超出返回 `invalidValue`；预览 GPU 优先、出错改用 CPU，输出 sRGB 8 位；量数固定走 CPU、区域取样长边不超过 1024。直方图是 sRGB 编码值，第 i 格是 round(v × (格数 − 1)) == i 的像素数，亮度用编码值的 Rec.709 系数；平均颜色的 `linear` 是做完图层、加观感之前的工作空间线性值，`srgb8` 是它加观感后转 sRGB 的 8 位值；过曝是任一通道线性值 ≥ 1 的比例（观感之前），欠曝是三通道 sRGB 编码值都 ≤ 0.5/255 的比例。
 ## 10. 金样
