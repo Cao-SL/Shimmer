@@ -226,6 +226,31 @@ test('扫描分批送达，一万张的项目第一批先到', async () => {
   assert.equal(batches.reduce((a, n) => a + n, 0), 10_000)
 })
 
+test('浏览缩略图不建编辑引擎（V8：一万张滚动时内存不随浏览的照片数增长），缩略图仍反映编辑', async () => {
+  const b = new FakeBackend({ latency: 0 })
+  const ids = []
+  await new Promise((resolve) =>
+    b.project.scan('p-family', (ev) => {
+      if (ev.kind === 'batch') ids.push(...ev.photos.filter((p) => p.kind === 'photo' && p.status !== 'unreadable').map((p) => p.id))
+      if (ev.kind === 'done') resolve()
+    }),
+  )
+  const sample = ids.slice(0, 300)
+  const engines = b.engineCount
+  for (const id of sample) await b.project.thumbnail('p-family', id, null, 64)
+  assert.equal(b.engineCount, engines, '看了 300 张缩略图后引擎数不应增加')
+  // 打开过的照片：缩略图用引擎里的文档，编辑后变亮；没打开过的：和第一次打开时得到的文档画出来一样
+  const id = sample[0]
+  const mean = (f) => f.pixels.reduce((s, v, i) => (i % 4 === 3 ? s : s + v), 0) / (f.width * f.height * 3)
+  const before = await b.project.thumbnail('p-family', id, null, 64)
+  const ref = { photoId: id, variantId: 'v1' }
+  okResult(await b.core.execute({ cmd: 'getDocument' }, ref))
+  assert.deepEqual((await b.project.thumbnail('p-family', id, null, 64)).pixels, before.pixels)
+  okResult(await b.core.execute({ cmd: 'setOperation', layerId: 'base', type: 'adjust.tone', params: { exposure: 1 } }, ref))
+  assert.ok(mean(await b.project.thumbnail('p-family', id, null, 64)) > mean(before) + 20)
+  assert.equal(b.engineCount, engines + 1)
+})
+
 test('离线的共享目录扫描失败给出 offline 错误', async () => {
   const b = new FakeBackend({ latency: 0 })
   const ev = await new Promise((resolve) => b.project.scan('p-travel', (e) => e.kind !== 'batch' && resolve(e)))

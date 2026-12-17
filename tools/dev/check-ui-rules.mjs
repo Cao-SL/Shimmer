@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 界面的三项静态检查（UI-20261216-02）：
-//   literals  字号、间距、圆角、动效时长不写死，只从设计 token 取（V2；颜色另由 check-color-literals.ps1 查）
+//   literals  字号、间距、圆角、动效时长、不透明度、层级不写死，只从设计 token 取（V2；颜色另由 check-color-literals.ps1 查）
 //   contrast  按 tokens.json 算对比度：正文 ≥4.5:1，控件边框、滑块轨道、焦点框等非文字元素 ≥3:1，浅色深色都算（V6）
 //   boundary  界面代码不绕过统一的数据接口：只有指定文件能直接调外壳命令，假数据层只在入口里接上（V7）
 // 用法：node tools/dev/check-ui-rules.mjs [--self-test] [--only literals,contrast,boundary]
@@ -32,6 +32,12 @@ const rel = (p) => relative(ROOT, p).split(sep).join('/')
 const CSS_PROPS = /^\s*(font-size|line-height|letter-spacing|padding(-[a-z]+)?|margin(-[a-z]+)?|gap|row-gap|column-gap|border-radius|border(-[a-z]+)*-radius|transition(-duration)?|animation(-duration)?|transition-delay)\s*:/
 const UNIT_NUM = /(?<![\w-])-?\d*\.?\d+(px|rem|em|ms|s)\b/
 const TSX_KEYS = /\b(fontSize|lineHeight|letterSpacing|padding\w*|margin\w*|gap|rowGap|columnGap|borderRadius|transition\w*|animation\w*)\s*:\s*(['"`]?-?\d*\.?\d+(px|rem|em|ms|s)?['"`]?)/
+// 不透明度和层级没有单位，值里除了 0 和 1 不能出现数字（取 --opacity-*、--z-* token）
+const CSS_UNITLESS = /^\s*(opacity|z-index)\s*:/
+const BARE_NUM = /(?<![\w.-])-?\d*\.?\d+(?![\w.%])/g
+// 只查 .tsx 的内联样式：.ts 里的 opacity 是图层数据（契约字段），不是样式
+const TSX_UNITLESS = /\b(opacity|zIndex)\s*:\s*(['"`]?-?\d*\.?\d+['"`]?)/
+const zeroOrOne = (v) => /^['"`]?-?(0|1)(\.0*)?['"`]?$/.test(v)
 
 export function literalHits(text, kind) {
   const hits = []
@@ -56,9 +62,11 @@ export function literalHits(text, kind) {
       }
       // 一行里可能有几条声明（.a { x: 1; y: 2 }）
       for (const decl of line.split(/[{};]/)) {
-        if (!CSS_PROPS.test(decl)) continue
+        const unitless = CSS_UNITLESS.test(decl)
+        if (!unitless && !CSS_PROPS.test(decl)) continue
         const value = decl.slice(decl.indexOf(':') + 1).replace(/var\([^)]*\)/g, '')
-        if (UNIT_NUM.test(value)) {
+        const bad = unitless ? (value.match(BARE_NUM) ?? []).some((n) => !zeroOrOne(n)) : UNIT_NUM.test(value)
+        if (bad) {
           hits.push({ line: i + 1, text: raw.trim() })
           break
         }
@@ -68,6 +76,10 @@ export function literalHits(text, kind) {
       const m = TSX_KEYS.exec(code)
       // 纯数字 0 可以；其余数字（React 会当成 px）和带单位的字符串都不行
       if (m && !/^['"`]?0['"`]?$/.test(m[2])) hits.push({ line: i + 1, text: raw.trim() })
+      else if (kind === 'tsx') {
+        const u = TSX_UNITLESS.exec(code)
+        if (u && !zeroOrOne(u[2])) hits.push({ line: i + 1, text: raw.trim() })
+      }
     }
   })
   return hits
@@ -77,7 +89,7 @@ function checkLiterals() {
   const files = walk(SRC, ['.css', '.tsx', '.ts'])
   const problems = []
   for (const f of files) {
-    const kind = f.endsWith('.css') ? 'css' : 'ts'
+    const kind = f.endsWith('.css') ? 'css' : f.endsWith('.tsx') ? 'tsx' : 'ts'
     for (const h of literalHits(readFileSync(f, 'utf8'), kind)) problems.push(`${rel(f)}:${h.line}  ${h.text}`)
   }
   return { name: 'literals', files: files.length, problems }
@@ -227,7 +239,9 @@ function checkBoundary() {
 
 function selfTest() {
   const fails = []
+  let total = 0
   const expect = (ok, what) => {
+    total++
     if (!ok) fails.push(what)
   }
   expect(literalHits('.a { font-size: 12px; }', 'css').length === 1, 'CSS 写死字号要报')
@@ -240,6 +254,15 @@ function selfTest() {
   expect(literalHits('const s = { fontSize: 12 }', 'ts').length === 1, 'TSX 内联字号要报')
   expect(literalHits("const s = { padding: '8px' }", 'ts').length === 1, 'TSX 内联间距字符串要报')
   expect(literalHits('const s = { margin: 0, gap: tokenPx("--space-2") }', 'ts').length === 0, 'TSX 0 和 token 不报')
+  expect(literalHits('.a { opacity: 0.5; }', 'css').length === 1, 'CSS 写死不透明度要报')
+  expect(literalHits('.a { opacity: .4 }', 'css').length === 1, 'CSS 写死不透明度（省略 0）要报')
+  expect(literalHits('.a { z-index: 25; }', 'css').length === 1, 'CSS 写死层级要报')
+  expect(literalHits('.a { opacity: var(--opacity-disabled); z-index: var(--z-menu); }', 'css').length === 0, '不透明度和层级用 token 不报')
+  expect(literalHits('.a { opacity: 1; }\n.b { opacity: 0; z-index: 0; }', 'css').length === 0, '不透明度 0、1 和层级 0 不报')
+  expect(literalHits('.a { transition: opacity var(--motion-fast); }', 'css').length === 0, '过渡里的 opacity 属性名不报')
+  expect(literalHits('const s = { opacity: 0.5 }', 'tsx').length === 1, 'TSX 内联不透明度要报')
+  expect(literalHits("const s = { zIndex: '3' }", 'tsx').length === 1, 'TSX 内联层级要报')
+  expect(literalHits('const layer = { opacity: 0.8 }', 'ts').length === 0, '.ts 里的图层不透明度是数据，不报')
   expect(Math.abs(contrast([0, 0, 0, 1], [255, 255, 255, 1]) - 21) < 0.01, '黑白对比度应是 21')
   expect(Math.abs(contrast([119, 119, 119, 1], [255, 255, 255, 1]) - 4.48) < 0.01, '#777 在白底上应是 4.48')
   expect(over([0, 0, 0, 0.5], [255, 255, 255, 1])[0] === 127.5, '半透明叠加')
@@ -249,16 +272,16 @@ function selfTest() {
   expect(boundaryHits('App.tsx', "import { FakeBackend } from './backend/fake/index.ts'").length === 0, '入口可以接假数据')
   expect(boundaryHits('screens/x.tsx', "const m = await import('@tauri-apps/api/event')").length === 1, '动态引用外壳也要报')
   expect(boundaryHits('ui/x.tsx', 'window.__TAURI_INTERNALS__.invoke()').length === 1, '直接访问外壳全局对象要报')
-  return fails
+  return { fails, total }
 }
 
 if (args.includes('--self-test')) {
-  const fails = selfTest()
+  const { fails, total } = selfTest()
   if (fails.length) {
     console.error(`界面规则检查的自测失败：\n  ${fails.join('\n  ')}`)
     process.exit(1)
   }
-  console.log('界面规则检查的自测通过（19 项）')
+  console.log(`界面规则检查的自测通过（${total} 项）`)
   process.exit(0)
 }
 

@@ -68,7 +68,7 @@ export function hashToRoute(hash: string): Route {
 declare global {
   interface Window {
     /** 假数据阶段给自动测试用（截图、键盘、错误注入），只在假后端时存在 */
-    __shimmer?: { backend: Backend; app: AppModel; editor: EditorModel }
+    __shimmer?: { backend: Backend; app: AppModel; editor: EditorModel; thumbs: ThumbLoader }
   }
 }
 
@@ -78,7 +78,7 @@ function Shell({ info }: { info: AppInfo | null }) {
     const app = new AppModel(backend)
     const editor = new EditorModel(app)
     const thumbs = new ThumbLoader(backend.project)
-    window.__shimmer = { backend, app, editor }
+    window.__shimmer = { backend, app, editor, thumbs }
     return { app, editor, thumbs }
   })
   const { app } = models

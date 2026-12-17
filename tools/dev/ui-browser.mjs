@@ -6,7 +6,7 @@
 //   perf      一万张照片的网格滚动：单元格数量、帧时间、内存（V8）
 //   mock      样稿 prototypes/ui-mock/index.html 的同尺寸截图，和正式界面并排的对照页 compare.html
 // 不下载浏览器，也不访问网络：页面由本脚本在 127.0.0.1 上提供，找不到浏览器就报错退出。
-// 用法：node tools/dev/ui-browser.mjs --out .tmp/<ChangeId>/<RunId> [--tasks shots,text,keyboard,perf,mock] [--browser <exe>]
+// 用法：node tools/dev/ui-browser.mjs --out .tmp/<ChangeId>/<RunId> [--tasks shots,text,keyboard,perf,mock] [--rounds 3] [--browser <exe>]
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -33,6 +33,8 @@ if (!outArg) {
 const OUT = path.resolve(outArg)
 const tasks = (opt('tasks', ALL_TASKS.join(',')) ?? '').split(',').filter(Boolean)
 for (const t of tasks) if (!ALL_TASKS.includes(t)) throw new Error(`不认识的任务 ${t}`)
+// perf 滚几轮：每轮从顶滚到底再滚回，停一会儿，强制垃圾回收后量一次内存
+const ROUNDS = Math.max(1, Math.floor(Number(opt('rounds', '3'))) || 3)
 
 const BROWSERS = [
   opt('browser'),
@@ -436,14 +438,24 @@ async function taskPerf(page, report) {
   await page.viewport(1600, 1000)
   await page.fresh('#/grid/p-family', { lang: 'zh-CN', theme: 'dark' })
   await page.cdp.send('Performance.enable')
+  // 每次测量前强制垃圾回收（连做两次，中间停一下，让终结器释放的对象也回收掉），再读已用堆和 DOM 节点数
   const heap = async () => {
+    await page.cdp.send('HeapProfiler.collectGarbage')
+    await sleep(100)
     await page.cdp.send('HeapProfiler.collectGarbage')
     const { metrics } = await page.cdp.send('Performance.getMetrics')
     const m = Object.fromEntries(metrics.map((x) => [x.name, x.value]))
-    return { heapMB: +(m.JSHeapUsedSize / 1048576).toFixed(1), nodes: m.Nodes }
+    return { heapMB: +(m.JSHeapUsedSize / 1048576).toFixed(2), nodes: m.Nodes }
   }
+  // 会随浏览增长的容器：界面的缩略图缓存（有上限）、假后端里的编辑文档数
+  const counts = () =>
+    page.eval(`(() => {
+      const s = window.__shimmer
+      return { thumbCache: s.thumbs?.size ?? null, fakeEngines: s.backend.engineCount ?? null }
+    })()`)
+  const measure = async () => ({ ...(await heap()), ...(await counts()) })
   const photos = await page.eval(`window.__shimmer.app.state.project.photos.length`)
-  const before = await heap()
+  const before = await measure()
   const scroll = (seconds) =>
     page.eval(`new Promise((resolve) => {
       const el = document.querySelector('.grid-scroller')
@@ -486,10 +498,10 @@ async function taskPerf(page, report) {
     requestAnimationFrame(tick)
   })`)
   const passes = []
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < ROUNDS; i++) {
     passes.push(await scroll(6))
     await sleep(1500)
-    passes[i].after = await heap()
+    passes[i].after = await measure()
   }
   // 再滚两遍，缩略图不在页面线程里画（假数据层的画图在真程序里由内核线程做），量界面本身的开销
   await page.eval(`window.__shimmer.backend.thumbStub = true; window.__shimmer.app.bumpThumbs?.(); true`)
@@ -497,7 +509,7 @@ async function taskPerf(page, report) {
   for (let i = 0; i < 2; i++) {
     uiOnly.push(await scroll(6))
     await sleep(1000)
-    uiOnly[i].after = await heap()
+    uiOnly[i].after = await measure()
   }
   await page.eval(`window.__shimmer.backend.thumbStub = false; true`)
   const thumbs = await page.eval(`window.__shimmer && document.querySelectorAll('.cell').length`)

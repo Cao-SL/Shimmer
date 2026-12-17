@@ -243,8 +243,9 @@ export class FakeBackend implements Backend {
         return { width: w, height: h, pixels, renderMs: 0 }
       }
       const ref = { photoId, variantId: variantId ?? p.variants[0]?.id ?? 'v1' }
-      // 离线的照片用缓存里的缩略图（这里直接画），所以照样有图
-      return this.render(p, this.ensureDoc(ref).document, FULL, w, h, 'all', false)
+      // 离线的照片用缓存里的缩略图（这里直接画），所以照样有图。
+      // 只读文档、不建引擎：浏览一万张照片不能留下一万个引擎（UI-20261216-02 r12：堆内存随滚动轮数上涨的原因）
+      return this.render(p, this.peekDocument(ref), FULL, w, h, 'all', false)
     },
     onPhotoStatus: (listener: (e: PhotoStatusEvent) => void) => {
       this.statusListeners.add(listener)
@@ -409,14 +410,27 @@ export class FakeBackend implements Backend {
 
   /** 取一份编辑文档的引擎；第一次用时按照片的预设内容建一个 */
   private ensureDoc(ref: DocRef): FakeDocEngine {
-    const key = docKey(ref)
-    const existing = this.docs.get(key)
+    const existing = this.docs.get(docKey(ref))
     if (existing) return existing
+    const engine = this.newEngine(this.findPhoto(ref.photoId), this.initialDocument(ref))
+    this.docs.set(docKey(ref), engine)
+    return engine
+  }
+
+  /** 只看文档内容：有引擎用引擎的，没有就是第一次打开时会得到的内容，不建引擎（缩略图用） */
+  private peekDocument(ref: DocRef): EditDocument {
+    return this.docs.get(docKey(ref))?.document ?? this.initialDocument(ref)
+  }
+
+  private initialDocument(ref: DocRef): EditDocument {
     const p = this.findPhoto(ref.photoId)
     if (!p.variants.some((v) => v.id === ref.variantId)) throw new BackendError({ code: 'not-found' })
-    const engine = this.newEngine(p, (ref.variantId === p.variants[0]?.id && presetDocument(ref.photoId)) || emptyDocument())
-    this.docs.set(key, engine)
-    return engine
+    return (ref.variantId === p.variants[0]?.id && presetDocument(ref.photoId)) || emptyDocument()
+  }
+
+  /** 已经建了几个引擎（测试用：浏览缩略图不应让它增长） */
+  get engineCount() {
+    return this.docs.size
   }
 
   /** 引擎的"看"类命令（renderPreview、measure）用这张照片的合成图 */

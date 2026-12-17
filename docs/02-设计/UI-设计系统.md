@@ -1,6 +1,6 @@
 # UI 设计系统
 
-浮光界面的颜色、字号、间距、圆角、动效、组件和状态的唯一依据。每个界面相关的 Review 都对照本文件检查。
+浮光界面的颜色、字号、间距、圆角、动效、不透明度、层级、组件和状态的唯一依据。每个界面相关的 Review 都对照本文件检查。
 
 - 建立：`UI-20261216-02`（主界面 v1），按 `UI-20261216-01` 讨论稿的推荐方案（中性灰、琥珀色强调色、标准密度、左侧栏加工具栏加右侧检查器）。
 - 样稿 `prototypes/ui-mock/index.html` 是方向参考，本文件和代码是现行标准；两者不一致时以本文件为准，差异写在 `UI-主界面.md` 第 7 节。
@@ -27,6 +27,8 @@
 | 圆角 | `radius-sm` 4、`md` 6、`lg` 10、`xl` 14、`full` | 控件 `md`；卡片和缩略图 `lg`；分组、面板 `xl`；滑块圆钮和胶囊按钮 `full` |
 | 线和焦点 | `border-width` 1、`focus-width` 2 | 焦点框统一 2 像素强调色 |
 | 动效 | `motion-fast` 120ms、`base` 200ms、`slow` 320ms；`ease-standard` | |
+| 不透明度 | `opacity-disabled` 0.5、`disabled-icon` 0.4、`muted` 0.6、`muted-hover` 0.85 | 停用的按钮、下拉框、滑块行、菜单项，关掉的编辑步骤和图层；停用的图标按钮和筛选标签（图标线条细，再淡一档）；胶片条里非当前的照片及其悬停。0 和 1 可以直接写 |
+| 层级 | `z-overlay` 2、`z-handle` 3、`z-drawer` 5、`z-menu` 25、`z-toast` 30 | 画面上的标注（对比标签）、分屏拖柄、窄窗口下浮出的检查器、菜单、提示条。新的浮层在这组里排位，不另写数字 |
 | 底色 | `bg-window`、`bg-content`、`bg-canvas` | 窗口、内容区、照片周围（编辑页画布） |
 | 材质 | `material-sidebar`、`material-toolbar`、`material-blur` | 只用于首页、网格、设置页的侧栏和工具栏（见 1.4） |
 | 面 | `surface-panel`、`surface-raised`、`surface-control`、`surface-hover`、`surface-selected` | 检查器和分组、卡片和输入框、分段控件底、悬停、选中 |
@@ -52,12 +54,13 @@
 | `shadow-thumb` | 改为引用 `thumb-ring` | 同上 |
 | `size-label-wide` | 新增 96 | 英文的滑块标签（Temperature、Highlights）比中文长，英文界面用宽的一档（讨论稿 5.10） |
 | `size-histogram`、`size-menu`、`size-narrow` | 新增 | 直方图高度、菜单宽度、窄窗口的分界（1000 像素，计划 2.2 第 5 条） |
+| `opacity-*`、`z-*` | 新增（协调方 2026-12-17） | 原来 CSS 里直接写 0.4～0.85 的不透明度和 2～30 的层级，取值不变，改为 token；`check-ui-rules.mjs` 的 literals 检查同时加上不透明度和层级 |
 
 ### 1.4 使用规则
 
-1. 业务代码（`src/app/ui/src/`）只用 `var(--…)`；颜色、字号、间距、圆角、时长都不写死。少数要数值的地方（画布留白、直方图颜色）用 `ui/hooks.ts` 的 `tokenPx`、`tokenColor` 从 CSS 变量读。
+1. 业务代码（`src/app/ui/src/`）只用 `var(--…)`；颜色、字号、间距、圆角、时长、不透明度、层级都不写死（不透明度 0 和 1、层级 0 除外）。少数要数值的地方（画布留白、直方图颜色）用 `ui/hooks.ts` 的 `tokenPx`、`tokenColor` 从 CSS 变量读。
 2. 例外必须逐行注释原因：颜色写 `color-literal-ok: <原因>`，尺寸写 `size-literal-ok: <原因>`。现在没有例外。
-3. 检查：`tools/dev/check-color-literals.ps1`（颜色）和 `tools/dev/check-ui-rules.mjs`（字号、间距、圆角、时长；对比度；不绕过数据接口），都在 `verify.ps1` 里（步骤 `color-literals`、`ui-rules`），都带自测。
+3. 检查：`tools/dev/check-color-literals.ps1`（颜色）和 `tools/dev/check-ui-rules.mjs`（字号、间距、圆角、时长、不透明度、层级；对比度；不绕过数据接口），都在 `verify.ps1` 里（步骤 `color-literals`、`ui-rules`），都带自测。
 4. **材质**：半透明材质只用于首页、网格、设置页的侧栏和工具栏；编辑页的工具栏、画布四周、检查器、胶片条一律用不透明的中性灰（`surface-panel`、`bg-canvas`），以免桌面壁纸的颜色影响看照片。WebView 里的半透明目前只叠在窗口底色上，看到的就是退回后的不透明效果。
 5. 增减 token 时同步改本节的清单，并在 Review 里说明。
 

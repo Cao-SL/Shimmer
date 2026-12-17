@@ -20,7 +20,7 @@
   background: var(--color-surface-panel);
 }
 .btn:disabled {
-  opacity: 0.5;
+  opacity: var(--opacity-disabled);
 }
 .btn-text {
   overflow: hidden;
@@ -79,7 +79,7 @@
   color: var(--color-text-accent);
 }
 .icon-btn:disabled {
-  opacity: 0.4;
+  opacity: var(--opacity-disabled-icon);
 }
 .icon-btn.sm {
   width: var(--size-control-sm);
@@ -104,7 +104,7 @@
   color: var(--color-text-primary);
 }
 .chip:disabled {
-  opacity: 0.4;
+  opacity: var(--opacity-disabled-icon);
 }
 
 .tag {
@@ -231,7 +231,7 @@
   text-overflow: ellipsis;
 }
 .select:disabled {
-  opacity: 0.5;
+  opacity: var(--opacity-disabled);
 }
 .select-chevron {
   position: absolute;
@@ -265,7 +265,7 @@
   grid-template-columns: var(--size-label-wide) minmax(0, 1fr) var(--size-value);
 }
 .slider-row.is-disabled {
-  opacity: 0.5;
+  opacity: var(--opacity-disabled);
 }
 .slider-label {
   color: var(--color-text-secondary);
@@ -482,7 +482,7 @@
   position: absolute;
   top: calc(100% + var(--space-1));
   right: 0;
-  z-index: 25;
+  z-index: var(--z-menu);
   min-width: var(--size-menu);
   padding: var(--space-1);
   border: var(--border-width) solid var(--color-border-subtle);
@@ -511,7 +511,7 @@
   outline-offset: calc(var(--focus-width) * -1);
 }
 .menu-item:disabled {
-  opacity: 0.5;
+  opacity: var(--opacity-disabled);
 }
 .menu-check {
   display: inline-grid;
@@ -646,7 +646,7 @@
   left: 50%;
   bottom: var(--space-6);
   transform: translateX(-50%);
-  z-index: 30;
+  z-index: var(--z-toast);
   display: flex;
   flex-direction: column;
   align-items: center;
