@@ -1,4 +1,4 @@
-//! 色卡色差（CORE-20261217-01 的 V1、V2）。测量方法见 `measure.rs`，本机清单格式见 `manifest.rs`。
+//! 色卡色差（CORE-20261217-01 的 V1、V2、V3、V14）。测量方法见 `measure.rs`，本机清单格式见 `manifest.rs`。
 //!
 //! - V2 `合成色卡自检` 等：不要任何照片，每次构建都跑。
 //! - V1 `色卡色差`：要本机色卡目录，标了 ignore。`SHIMMER_CHART_DIR` 指向放 `manifest.json` 的目录，
@@ -6,6 +6,9 @@
 //!   `chart_summary.txt`（人读的汇总）和每张照片的检查图（色块框画在图上）。
 //!   `SHIMMER_CHART_ONLY=<照片名,…>` 只跑其中几张（调试用）。
 //!   `cargo test -p shimmer-decode --test chart -- --ignored --test-threads 1`
+//!
+//! 两种白平衡的数字都走产品路径：解码结果乘内核的 RAW 白平衡矩阵（`adjust::white_balance_matrix` 的"按拍摄设置"，
+//! 或 `adjust::raw_neutral_matrix` 取灰块定出的相机中性点）后再量，测量这边不另做白平衡。
 //!
 //! 色卡照片、坐标、标准色值和由它们生成的图都只在本机，不进仓库。
 
@@ -21,11 +24,12 @@ use std::sync::Arc;
 use measure::{GRAYS, PATCHES, PatchMean, Quad, Reference, Wb};
 use serde_json::{Value, json};
 use shimmer_contract::EditDocument;
+use shimmer_core::adjust::{self, WbMode, WhiteBalance};
 use shimmer_core::color::{self, Mat3d};
 use shimmer_core::doc::Assets;
 use shimmer_core::output::{OutputSpace, OutputTransform};
 use shimmer_core::pipeline::{CpuPipeline, View, prepare};
-use shimmer_core::source::{Pyramid, RawColor, Region};
+use shimmer_core::source::{Pyramid, RawColor, Region, SourceColor};
 use shimmer_decode::{CancelToken, Config, Decoder, Want};
 
 /// 色块四边各向内收的比例
@@ -267,6 +271,18 @@ fn kelvin_group(k: f64) -> &'static str {
     }
 }
 
+/// 产品路径的色差：解码结果（工作空间）乘内核给的 RAW 白平衡矩阵 `wb` 后直接量，测量这边不再做白平衡
+fn score_product(
+    means: &[[f64; 3]; PATCHES],
+    clipped: &[bool; PATCHES],
+    wb: &color::Mat3,
+    reference: &Reference,
+) -> Result<measure::Scored, String> {
+    let w = color::to_f64(wb);
+    let out = means.map(|m| color::mulv(&w, m));
+    measure::score(&out, clipped, &color::IDENTITY, reference, Wb::Camera)
+}
+
 /// 色温估计：把"让这个光源变中性的相机系数"套进内核的色温换算
 fn kelvin_of(raw: &RawColor, mul: [f64; 3]) -> (f64, f64) {
     let r = RawColor { as_shot_mul: mul.map(|v| (v / mul[1]) as f32), ..raw.clone() };
@@ -447,14 +463,32 @@ fn photo_row(
             means[GRAYS[0]].mean[1],
         );
     }
-    let gray = measure::score(&mean_rgb, &clipped, &m, reference, Wb::Gray).map_err(|e| fail("excluded", e))?;
-    let camera = measure::score(&mean_rgb, &clipped, &m, reference, Wb::Camera).map_err(|e| fail("excluded", e))?;
+    // 灰块在相机 RGB 里的比例 = 拍摄现场光源的相机中性点（只用来定中性点和核对坐标，不是出数字的白平衡）
+    let neutral = measure::score(&mean_rgb, &clipped, &m, reference, Wb::Gray).map_err(|e| fail("excluded", e))?;
     let cam_wb = mean_rgb.map(|v| color::mulv(&inv, v));
     let agreement = dataset_agreement(&cam_wb, raw.as_shot_mul, &photo.camera_rgb, &clipped);
     let as_shot = raw.as_shot_mul.map(f64::from);
-    let scene_mul = [0, 1, 2].map(|c| as_shot[c] * gray.gray_mul[c]);
+    let scene_mul = [0, 1, 2].map(|c| as_shot[c] * neutral.gray_mul[c]);
     let (scene_k, scene_tint) = kelvin_of(&core_raw, scene_mul);
     let (shot_k, shot_tint) = kelvin_of(&core_raw, as_shot);
+    // 出数字走产品路径：解码结果乘内核的 RAW 白平衡矩阵（f32，与渲染用的同一个）
+    let src_color = SourceColor::Raw(core_raw.clone());
+    let wb_at = |temperature: f32, tint: f32| {
+        adjust::white_balance_matrix(&WhiteBalance { temperature, tint }, WbMode::Absolute, &src_color)
+    };
+    let shot_wb = wb_at(0.0, 0.0);
+    let gray_wb = adjust::raw_neutral_matrix(&core_raw, scene_mul.map(|v| 1.0 / v))
+        .map(|w| color::to_f32(&w))
+        .ok_or_else(|| fail("excluded", "灰块中性点算不出白平衡矩阵".into()))?;
+    let camera = score_product(&mean_rgb, &clipped, &shot_wb, reference).map_err(|e| fail("excluded", e))?;
+    let mut gray = score_product(&mean_rgb, &clipped, &gray_wb, reference).map_err(|e| fail("excluded", e))?;
+    gray.gray_mul = neutral.gray_mul;
+    // V14b：自定义色温、色调取反算出的拍摄值时，与"按拍摄设置"的矩阵差多少
+    let as_shot_kelvin_diff = {
+        let (k, t) = adjust::as_shot_kelvin(&core_raw);
+        let w = wb_at(k, t);
+        w.iter().flatten().zip(shot_wb.iter().flatten()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max)
+    };
     let clipped_names: Vec<&str> = (0..PATCHES).filter(|&i| clipped[i]).map(|i| reference.names[i].as_str()).collect();
     let scored = |s: &measure::Scored| {
         json!({
@@ -475,7 +509,8 @@ fn photo_row(
         "camera_wb": scored(&camera),
         "gray_wb": scored(&gray),
     });
-    if let Err(e) = measure::grays_look_right(&mean_rgb, &gray, &clipped, GRAY_MAX_CHROMA) {
+    row["as_shot_kelvin_wb_diff"] = json!(as_shot_kelvin_diff);
+    if let Err(e) = measure::grays_look_right(&mean_rgb, &neutral, &clipped, GRAY_MAX_CHROMA) {
         row["status"] = json!("excluded");
         row["reason"] = json!(format!("坐标换算核对不通过：{e}"));
         return Err(("excluded".into(), row));
@@ -509,9 +544,12 @@ fn summarize(rows: &[Value], reference: &Reference) -> Value {
     for (key, path) in RESULTS {
         let at = |r: &Value, last: &str| num(r, &path.iter().copied().chain([last]).collect::<Vec<_>>());
         let mut groups: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+        let mut split: BTreeMap<String, Vec<f64>> = BTreeMap::new();
         for r in &ok {
             if let Some(v) = at(r, "mean") {
                 groups.entry(r["kelvin_group"].as_str().unwrap_or("?").to_string()).or_default().push(v);
+                let warm = r["scene_kelvin"].as_f64().is_some_and(|k| k < 5500.0);
+                split.entry(if warm { "5500K 以下" } else { "5500K 以上" }.to_string()).or_default().push(v);
             }
         }
         let mut patches = Vec::new();
@@ -530,6 +568,7 @@ fn summarize(rows: &[Value], reference: &Reference) -> Value {
                 "photo_mean": stats(&ok.iter().filter_map(|r| at(r, "mean")).collect::<Vec<_>>()),
                 "photo_max": stats(&ok.iter().filter_map(|r| at(r, "max")).collect::<Vec<_>>()),
                 "by_kelvin": groups.iter().map(|(k, v)| (k.clone(), stats(v))).collect::<serde_json::Map<_, _>>(),
+                "by_5500k": split.iter().map(|(k, v)| (k.clone(), stats(v))).collect::<serde_json::Map<_, _>>(),
                 "patches": patches,
                 "worst_patches": worst,
             }),
@@ -551,6 +590,7 @@ fn summarize(rows: &[Value], reference: &Reference) -> Value {
         "dataset_agreement_median": stats(&collect(&["dataset_agreement_ln_ratio", "median"])),
         "dataset_agreement_max": stats(&collect(&["dataset_agreement_ln_ratio", "max"])),
         "scene_kelvin": stats(&collect(&["scene_kelvin"])),
+        "as_shot_kelvin_wb_diff": stats(&collect(&["as_shot_kelvin_wb_diff"])),
         "results": per_wb,
     })
 }
@@ -583,6 +623,11 @@ fn summary_text(summary: &Value, render_version: u32) -> String {
                 t += &format!("  {k}：{}\n", line(s));
             }
         }
+        if let Some(g) = r["by_5500k"].as_object() {
+            for (k, s) in g {
+                t += &format!("  {k}：{}\n", line(s));
+            }
+        }
         t += "最差的色块（出数字的照片上的平均）：";
         if let Some(w) = r["worst_patches"].as_array() {
             t += &w
@@ -594,6 +639,10 @@ fn summary_text(summary: &Value, render_version: u32) -> String {
         t += "\n\n";
     }
     t += &format!("估算色温（灰块）：{}\n", line(&summary["scene_kelvin"]));
+    t += &format!(
+        "自定义色温取反算的拍摄值时与按拍摄设置的白平衡矩阵之差（元素最大绝对差）：{}\n",
+        line(&summary["as_shot_kelvin_wb_diff"])
+    );
     t += &format!(
         "坐标核对：与数据集自量相机 RGB 的通道比例差（|Δln|）每张中位数的分布 {}；每张最大值的分布 {}\n",
         line(&summary["dataset_agreement_median"]),

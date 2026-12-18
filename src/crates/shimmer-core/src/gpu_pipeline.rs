@@ -459,6 +459,62 @@ mod tests {
         eprintln!("中性显示曲线 GPU/CPU 最大差 {worst:.4}/255");
     }
 
+    /// V14d：RAW 白平衡（按拍摄设置、自定义色温）在 GPU 和 CPU 上一致，容差与 V3 相同。
+    /// 相机矩阵用工作空间自己的（XYZ → Rec.2020），拍摄光源 3200 K，所以按拍摄设置也有一层补偿。
+    #[test]
+    fn gpu_与_cpu_一致_raw_白平衡() {
+        use crate::color;
+        use crate::source::{RawColor, SourceColor, SourceImage, SourceLayout};
+        use shimmer_contract::document::WhiteBalanceMode;
+        let gpu = match GpuPipeline::new(AdapterChoice::Software) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("跳过：没有软件渲染适配器：{e:#}");
+                return;
+            }
+        };
+        let (w, h) = (96u32, 64u32);
+        let mut v = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            let ev = -6.0 + 9.0 * y as f32 / (h - 1) as f32;
+            for x in 0..w {
+                let hue = (x % 24) as f32 / 24.0 * std::f32::consts::TAU;
+                let sat = (x / 24) as f32 / 3.0;
+                let c = [0.0f32, 2.094, 4.189].map(|o| 1.0 + sat * (hue - o).cos());
+                let k = 0.18 * ev.exp2() / color::luminance(c).max(1e-6);
+                v.extend([c[0] * k, c[1] * k, c[2] * k, 1.0]);
+            }
+        }
+        let xyz_to_cam = color::inverse(&color::rgb_to_xyz(&color::WORKING)).unwrap();
+        let a = crate::adjust::raw_multipliers(&xyz_to_cam, 3200.0, 0.0).unwrap();
+        let raw = RawColor {
+            as_shot_mul: a.map(|v| v as f32),
+            cam_to_working: color::to_f32(&color::IDENTITY),
+            xyz_to_cam: Some(color::to_f32(&xyz_to_cam)),
+            monochrome: false,
+        };
+        let src = SourceImage::new(w, h, SourceLayout::RgbaF32, SourceColor::Raw(raw), Arc::new(v)).unwrap();
+        let pyramid = Pyramid::build(Arc::new(src)).unwrap();
+        let view = View::fit(w, h, w);
+        let mut worst = 0.0f32;
+        for (mode, kelvin) in [(WhiteBalanceMode::AsShot, None), (WhiteBalanceMode::Custom, Some(7500.0))] {
+            let mut doc = EditDocument::new();
+            doc.develop.color.white_balance.mode = mode;
+            doc.develop.color.white_balance.temperature = kelvin;
+            let prep = prepare(&doc, &pyramid.source, &Assets::new(), None).unwrap();
+            assert_eq!(prep.layers.len(), 1);
+            for space in OutputSpace::ALL {
+                let t = OutputTransform::builtin(space);
+                let a = gpu.render(&pyramid, &prep, view, &t).unwrap();
+                let b = CpuPipeline { cache: LayerCache::new(0) }.render(&pyramid, &prep, view, &t).unwrap();
+                let d = compare::diff(view.width, view.height, &a, &b);
+                assert!(d.max_abs_8bit <= 1.0 && d.mean_de < 0.05, "{kelvin:?} {space:?}：{d:?}");
+                worst = worst.max(d.max_abs_8bit);
+            }
+        }
+        eprintln!("RAW 白平衡 GPU/CPU 最大差 {worst:.4}/255");
+    }
+
     #[test]
     fn gpu_丢失后改用_cpu() {
         let mut auto = AutoPipeline::new(true, AdapterChoice::Software);

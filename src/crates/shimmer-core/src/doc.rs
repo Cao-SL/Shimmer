@@ -26,7 +26,7 @@ use shimmer_contract::document::{
 use shimmer_contract::open::Open;
 use shimmer_contract::{EditDocument, Layer as DocLayer, Operation};
 
-use crate::adjust::{Adjustments, ColorAdjust, LayerUniform, Tone, WbMode, WhiteBalance};
+use crate::adjust::{self, Adjustments, ColorAdjust, LayerUniform, Tone, WbMode, WhiteBalance};
 use crate::blend::BlendMode;
 use crate::color;
 use crate::mask::{Bitmap, Mask, MaskOp, MaskPart, MaskRaster, MaskShape};
@@ -255,32 +255,47 @@ pub(crate) fn compile(
     Ok(CompiledDoc { layers, skipped })
 }
 
-/// 冲洗设置。RAW 的自定义白平衡编译成最前面的一层（绝对色温）；拍摄时的白平衡不需要做什么。
+/// 冲洗设置。RAW 的白平衡编译成最前面的一层（绝对色温）。
+///
+/// 解码结果是相机自带的换算（LibRaw 在相机 RGB 里按通道乘拍摄系数）；内核的 RAW 白平衡换成先回到 XYZ
+/// 再做色度适应（见 [`adjust::raw_neutral_matrix`]），所以"按拍摄设置"也要补一层。单色相机、没有可用的
+/// 相机矩阵时这一层是单位阵，不加（输出与解码结果一致）。自动白平衡和不认识的方式还没实现，按拍摄设置出图。
 fn develop(doc: &EditDocument, source: &SourceColor, layers: &mut Vec<Compiled>, skipped: &mut Vec<Skipped>) {
     let d = &doc.develop;
     let wb = &d.color.white_balance;
-    let raw = matches!(source, SourceColor::Raw(_));
-    match &wb.mode {
-        WhiteBalanceMode::AsShot => {}
-        WhiteBalanceMode::Custom if raw => {
-            // 没给色温时按拍摄时的（色调也不生效），与 `white_balance_matrix` 的约定一致
-            let adj = Adjustments {
-                white_balance: Some(WhiteBalance {
-                    temperature: wb.temperature.unwrap_or(0.0) as f32,
-                    tint: wb.tint.unwrap_or(0.0) as f32,
-                }),
-                ..Default::default()
-            };
-            let mut u = LayerUniform::identity();
-            u.set_adjustments(&adj, WbMode::Absolute, source);
-            let mut h = DefaultHasher::new();
-            DEVELOP_LAYER.hash(&mut h);
-            bytemuck::bytes_of(&u).hash(&mut h);
-            layers.push(Compiled { uniform: u, mask: None, pixels: None, hash: h.finish() });
+    let raw = match source {
+        SourceColor::Raw(r) => Some(r),
+        SourceColor::Rendered => None,
+    };
+    let as_shot = raw.is_some_and(|r| adjust::raw_as_shot_matrix(r).is_some());
+    // 要编译的（色温, 色调）；色温 0 表示按拍摄设置，与 `white_balance_matrix` 的约定一致
+    let target = match &wb.mode {
+        WhiteBalanceMode::AsShot => as_shot.then_some((0.0, 0.0)),
+        // 没给色温时按拍摄时的（色调也不生效）
+        WhiteBalanceMode::Custom if raw.is_some() => {
+            Some((wb.temperature.unwrap_or(0.0) as f32, wb.tint.unwrap_or(0.0) as f32))
         }
-        WhiteBalanceMode::Custom => skip(skipped, None, None, "rawOnly", "develop.color.whiteBalance"),
-        WhiteBalanceMode::Auto => skip(skipped, None, None, "notImplemented", "develop.color.whiteBalance.auto"),
-        WhiteBalanceMode::Unknown(m) => skip(skipped, None, None, "unknown", format!("develop.color.whiteBalance.{m}")),
+        WhiteBalanceMode::Custom => {
+            skip(skipped, None, None, "rawOnly", "develop.color.whiteBalance");
+            None
+        }
+        WhiteBalanceMode::Auto => {
+            skip(skipped, None, None, "notImplemented", "develop.color.whiteBalance.auto");
+            as_shot.then_some((0.0, 0.0))
+        }
+        WhiteBalanceMode::Unknown(m) => {
+            skip(skipped, None, None, "unknown", format!("develop.color.whiteBalance.{m}"));
+            as_shot.then_some((0.0, 0.0))
+        }
+    };
+    if let Some((temperature, tint)) = target {
+        let adj = Adjustments { white_balance: Some(WhiteBalance { temperature, tint }), ..Default::default() };
+        let mut u = LayerUniform::identity();
+        u.set_adjustments(&adj, WbMode::Absolute, source);
+        let mut h = DefaultHasher::new();
+        DEVELOP_LAYER.hash(&mut h);
+        bytemuck::bytes_of(&u).hash(&mut h);
+        layers.push(Compiled { uniform: u, mask: None, pixels: None, hash: h.finish() });
     }
     if d.decode.highlights.as_str() != "clip" {
         skip(skipped, None, None, "notImplemented", format!("develop.decode.highlights.{}", d.decode.highlights));
@@ -632,5 +647,79 @@ mod tests {
         let m = placement(&p([0.5, 0.5], 0.5, 90.0), (200, 200), (10, 10));
         let (lu, lv) = at(m, 0.6, 0.5);
         assert!((lu - 0.5).abs() < 1e-5 && (lv - 0.3).abs() < 1e-5, "{lu} {lv}");
+    }
+
+    fn raw_source(xyz_to_cam: Option<color::Mat3>, monochrome: bool) -> SourceColor {
+        let c = color::inverse(&color::rgb_to_xyz(&color::WORKING)).unwrap();
+        let a = adjust::raw_multipliers(&c, 3200.0, 0.0).unwrap();
+        SourceColor::Raw(crate::source::RawColor {
+            as_shot_mul: a.map(|v| v as f32),
+            cam_to_working: color::to_f32(&color::IDENTITY),
+            xyz_to_cam,
+            monochrome,
+        })
+    }
+
+    fn with_wb(mode: WhiteBalanceMode, temperature: Option<f64>) -> EditDocument {
+        let mut d = EditDocument::new();
+        d.develop.color.white_balance.mode = mode;
+        d.develop.color.white_balance.temperature = temperature;
+        d
+    }
+
+    #[test]
+    fn raw_按拍摄设置也编译成一层白平衡() {
+        let m = color::to_f32(&color::inverse(&color::rgb_to_xyz(&color::WORKING)).unwrap());
+        let src = raw_source(Some(m), false);
+        let shot = compile(&EditDocument::new(), &src, (4, 3), &Assets::new(), None).unwrap();
+        assert_eq!(shot.layers.len(), 1);
+        assert!(shot.skipped.is_empty(), "{:?}", shot.skipped);
+        let u = shot.layers[0].uniform;
+        assert_eq!(u.flags, adjust::FLAG_WB);
+        assert!((u.wb[0][0] - 1.0).abs() > 1e-3, "拍摄光源 3200 K，相机空间缩放与 XYZ 里适应不同，应有补偿：{u:?}");
+        // 自定义但没给色温 = 按拍摄设置（同一矩阵、同一缓存键）
+        let custom = compile(&with_wb(WhiteBalanceMode::Custom, None), &src, (4, 3), &Assets::new(), None).unwrap();
+        assert_eq!(custom.layers[0].uniform, u);
+        assert_eq!(custom.layers[0].hash, shot.layers[0].hash);
+        // 自动白平衡还没做：报告跳过，按拍摄设置出图
+        let auto = compile(&with_wb(WhiteBalanceMode::Auto, None), &src, (4, 3), &Assets::new(), None).unwrap();
+        assert_eq!(auto.layers[0].uniform, u);
+        assert_eq!(auto.skipped.len(), 1);
+        // 自定义色温是另一层
+        let warm =
+            compile(&with_wb(WhiteBalanceMode::Custom, Some(5000.0)), &src, (4, 3), &Assets::new(), None).unwrap();
+        assert_ne!(warm.layers[0].uniform, u);
+    }
+
+    #[test]
+    fn 不需要补偿时按拍摄设置不加层() {
+        // 单色相机、没有相机矩阵、已成像的图：与改动前一样，没有冲洗层
+        let m = color::to_f32(&color::inverse(&color::rgb_to_xyz(&color::WORKING)).unwrap());
+        for src in [raw_source(Some(m), true), raw_source(None, false), SourceColor::Rendered] {
+            for mode in [WhiteBalanceMode::AsShot, WhiteBalanceMode::Auto] {
+                let c = compile(&with_wb(mode, None), &src, (4, 3), &Assets::new(), None).unwrap();
+                assert!(c.layers.is_empty(), "{src:?}");
+            }
+        }
+        // 自定义在没有相机矩阵的 RAW 上照旧编译（Bradford 退路），在已成像的图上照旧跳过
+        let c = compile(
+            &with_wb(WhiteBalanceMode::Custom, Some(5000.0)),
+            &raw_source(None, false),
+            (4, 3),
+            &Assets::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(c.layers.len(), 1);
+        let c = compile(
+            &with_wb(WhiteBalanceMode::Custom, Some(5000.0)),
+            &SourceColor::Rendered,
+            (4, 3),
+            &Assets::new(),
+            None,
+        )
+        .unwrap();
+        assert!(c.layers.is_empty());
+        assert_eq!(c.skipped[0].code, "rawOnly");
     }
 }

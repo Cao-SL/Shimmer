@@ -126,30 +126,77 @@ pub fn as_shot_kelvin(raw: &RawColor) -> (f32, f32) {
     (kelvin as f32, best.1 as f32)
 }
 
+/// RAW 白平衡矩阵的元素上限。正常相机在 2000～50000 K 内远小于它；超过说明相机矩阵近奇异，按"没有相机矩阵"处理。
+const RAW_WB_MAX_ELEMENT: f64 = 64.0;
+
+/// RAW 白平衡：把相机中性点 `neutral`（某个光源下白色物体的相机原始读数，只看比例）变成白的矩阵，
+/// 作用在解码结果（工作空间）上。
+///
+/// 解码结果 p = M · diag(a) · c（c 是相机原始 RGB，a 是拍摄白平衡系数，M 是 `cam_to_working`），
+/// 先退回 c，再用相机矩阵的逆换到这个光源下的 XYZ，在 Sharp 空间里把光源的白完全适应成 D65 的白，
+/// 最后换到工作空间：W = XYZ→工作空间 · Sharp(ŵ → D65) · C⁻¹ / ŵ_Y · diag(1/a) · M⁻¹，
+/// 其中 C 是 `xyz_to_cam`，ŵ = C⁻¹ · neutral（G 归一后）。neutral 本身（G=1）映射成 (1,1,1)，
+/// 所以中性灰的亮度与旧做法一致。
+///
+/// 适应方法是 `CORE-20261217-01` T13 在 55 张色卡照片上比较十种无参数的公开方法后按事先定的规则选的
+/// （见 `docs/02-设计/CORE-图像内核.md` 的白平衡一节）。相机矩阵不可用、白点不合理、结果含非有限数
+/// 或元素过大时返回 `None`。
+pub fn raw_neutral_matrix(raw: &RawColor, neutral: [f64; 3]) -> Option<Mat3d> {
+    let c = color::to_f64(&raw.xyz_to_cam?);
+    let c_inv = color::inverse(&c)?;
+    let m_inv = color::inverse(&color::to_f64(&raw.cam_to_working))?;
+    if neutral.iter().any(|v| !v.is_finite()) || neutral[1] <= 0.0 {
+        return None;
+    }
+    let n = neutral.map(|v| v / neutral[1]);
+    let w = color::mulv(&c_inv, n);
+    if !(w[1].is_finite() && w[1] > 1e-6) {
+        return None;
+    }
+    let adapt = color::sharp(w.map(|v| v / w[1]), color::xy_to_xyz(color::D65))?;
+    let to_working = color::inverse(&color::rgb_to_xyz(&color::WORKING)).expect("工作空间可逆");
+    // 拍摄系数按 G=1 归一（与旧做法一致），这样拍摄时的中性灰进出不变
+    let a = raw.as_shot_mul.map(|v| f64::from(v) / f64::from(raw.as_shot_mul[1]));
+    let undo = [[1.0 / (a[0] * w[1]), 0.0, 0.0], [0.0, 1.0 / (a[1] * w[1]), 0.0], [0.0, 0.0, 1.0 / (a[2] * w[1])]];
+    let m = color::mul(&to_working, &color::mul(&adapt, &color::mul(&c_inv, &color::mul(&undo, &m_inv))));
+    m.iter().flatten().all(|v| v.is_finite() && v.abs() <= RAW_WB_MAX_ELEMENT).then_some(m)
+}
+
+/// RAW 的拍摄白平衡对应的矩阵（中性点 = 1 / 拍摄系数）。单色相机、没有可用的相机矩阵时为 `None`，
+/// 这时拍摄白平衡就是解码结果本身。
+pub fn raw_as_shot_matrix(raw: &RawColor) -> Option<Mat3d> {
+    if raw.monochrome {
+        return None;
+    }
+    raw_neutral_matrix(raw, raw.as_shot_mul.map(|v| 1.0 / f64::from(v)))
+}
+
 /// 白平衡在工作空间里的 3×3 矩阵。
 ///
-/// - 绝对（RAW）：W = M · diag(新系数 / 拍摄系数) · M⁻¹，M 是相机 RGB → 工作空间。
-///   没有相机矩阵时，把拍摄白平衡当作 D65，用 Bradford 从目标光源适应到 D65。单色相机不变。
+/// - 绝对（RAW）：按 [`raw_neutral_matrix`]，中性点取目标光源（色温、色调）的白在相机里的读数；
+///   色温不是正数时按拍摄白平衡（[`raw_as_shot_matrix`]）。单色相机不变。
+///   没有可用的相机矩阵时，拍摄白平衡不变，自定义色温把拍摄白平衡当作 D65，用 Bradford 从目标光源适应到 D65。
 /// - 相对：把"相对值对应的光源"的白用 Bradford 适应到 D65 的白。
 pub fn white_balance_matrix(wb: &WhiteBalance, mode: WbMode, source: &SourceColor) -> Mat3 {
     let tint = clampf(wb.tint, range::TINT) as f64;
     match (mode, source) {
         (WbMode::Absolute, SourceColor::Raw(raw)) => {
-            // 色温不是正数（含 0、非数）时按拍摄白平衡，色调也不生效：契约的默认值若是 0，
-            // 在 RAW 上不能理解成某个色温（见 Review 的"对 N05 的要求"）
-            if raw.monochrome || !(wb.temperature.is_finite() && wb.temperature > 0.0) {
+            if raw.monochrome {
                 return color::to_f32(&color::IDENTITY);
             }
+            let as_shot = raw_as_shot_matrix(raw);
+            // 色温不是正数（含 0、非数）时按拍摄白平衡，色调也不生效：契约的默认值若是 0，
+            // 在 RAW 上不能理解成某个色温（见 Review 的"对 N05 的要求"）
+            if !(wb.temperature.is_finite() && wb.temperature > 0.0) {
+                return color::to_f32(&as_shot.unwrap_or(color::IDENTITY));
+            }
             let kelvin = clampf(wb.temperature, range::KELVIN) as f64;
-            if let Some(xyz_to_cam) = raw.xyz_to_cam {
-                let m = color::to_f64(&raw.cam_to_working);
-                if let (Some(new), Some(inv)) =
-                    (raw_multipliers(&color::to_f64(&xyz_to_cam), kelvin, tint), color::inverse(&m))
-                {
-                    let a = raw.as_shot_mul.map(f64::from);
-                    let d = [[new[0] / a[0] * a[1], 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, new[2] / a[2] * a[1]]];
-                    return color::to_f32(&color::mul(&m, &color::mul(&d, &inv)));
-                }
+            if as_shot.is_some()
+                && let Some(xyz_to_cam) = raw.xyz_to_cam
+                && let Some(new) = raw_multipliers(&color::to_f64(&xyz_to_cam), kelvin, tint)
+                && let Some(m) = raw_neutral_matrix(raw, new.map(|v| 1.0 / v))
+            {
+                return color::to_f32(&m);
             }
             bradford_to_d65(kelvin, tint)
         }
@@ -530,22 +577,169 @@ mod tests {
         }
     }
 
+    /// 同一台相机在另一种拍摄光源下：拍摄系数取 (kelvin, tint) 对应的系数
+    fn raw_shot_at(kelvin: f64, tint: f64) -> RawColor {
+        let base = sample_raw();
+        let c = color::to_f64(&base.xyz_to_cam.unwrap());
+        let mul = raw_multipliers(&c, kelvin, tint).unwrap();
+        // 相机 → 工作空间的矩阵与拍摄系数配套（按新系数的白归一），和 LibRaw 的做法一样
+        let cam_to_xyz = color::inverse(&c).unwrap();
+        let to_w = color::mul(&color::inverse(&color::rgb_to_xyz(&color::WORKING)).unwrap(), &cam_to_xyz);
+        let white = color::mulv(&to_w, [1.0 / mul[0], 1.0, 1.0 / mul[2]]);
+        let m = [0, 1, 2].map(|i| [0, 1, 2].map(|j| (to_w[i][j] / mul[j] / white[i]) as f32));
+        RawColor { as_shot_mul: mul.map(|v| v as f32), cam_to_working: m, ..base }
+    }
+
+    fn as_shot(src: &SourceColor) -> Mat3 {
+        white_balance_matrix(&WhiteBalance { temperature: 0.0, tint: 0.0 }, WbMode::Absolute, src)
+    }
+
+    fn max_diff(a: &Mat3, b: &Mat3) -> f32 {
+        a.iter().flatten().zip(b.iter().flatten()).map(|(x, y)| (x - y).abs()).fold(0.0, f32::max)
+    }
+
+    /// 解码结果里"在 (kelvin, tint) 光源下的白色物体"：相机读数是该光源的白，再按拍摄系数和 M 换算
+    fn decoded_white(raw: &RawColor, kelvin: f64, tint: f64) -> [f32; 3] {
+        let c =
+            color::mulv(&color::to_f64(&raw.xyz_to_cam.unwrap()), color::xy_to_xyz(color::illuminant_xy(kelvin, tint)));
+        let c = c.map(|v| v / c[1]);
+        let a = raw.as_shot_mul.map(f64::from);
+        let p = color::mulv(&color::to_f64(&raw.cam_to_working), [0, 1, 2].map(|i| a[i] / a[1] * c[i]));
+        p.map(|v| v as f32)
+    }
+
     #[test]
     fn raw_拍摄白平衡可反算并且是不变点() {
+        // V14b：自定义色温、色调取 `as_shot_kelvin` 的结果，与"按拍摄设置"的矩阵一致。
+        // 容差 1e-3：反算在 mired、色调上细化到 1e-4 量级，对应系数的相对误差约 1e-5；
+        // 剩下的是两条路各自转 f32 的舍入（约 1e-7），1e-3 留足余量，又远小于 8 位输出的一级（约 4e-3）。
         let raw = sample_raw();
         let (k, t) = as_shot_kelvin(&raw);
         assert!((k - 5000.0).abs() < 20.0 && t.abs() < 1.0, "{k} {t}");
         let src = SourceColor::Raw(raw);
         let m = white_balance_matrix(&WhiteBalance { temperature: k, tint: t }, WbMode::Absolute, &src);
-        for i in 0..3 {
-            for j in 0..3 {
-                let want = if i == j { 1.0 } else { 0.0 };
-                assert!((m[i][j] - want).abs() < 2e-3, "{m:?}");
-            }
-        }
+        let shot = as_shot(&src);
+        assert!(max_diff(&m, &shot) < 1e-3, "{m:?}\n{shot:?}");
         // 色温调高 → 画面更暖
         let warm = white_balance_matrix(&WhiteBalance { temperature: 8000.0, tint: t }, WbMode::Absolute, &src);
         let o = color::apply(&warm, [0.5, 0.5, 0.5]);
         assert!(o[0] > o[2], "{o:?}");
+    }
+
+    #[test]
+    fn raw_各种拍摄光源下反算的色温等于按拍摄设置() {
+        // V14b 在轨迹两侧、偏绿偏品红的拍摄光源上各核一次
+        for (k0, t0) in
+            [(2500.0, 0.0), (3200.0, 10.0), (4300.0, -20.0), (6500.0, 0.0), (9000.0, 25.0), (15000.0, -40.0)]
+        {
+            let src = SourceColor::Raw(raw_shot_at(k0, t0));
+            let SourceColor::Raw(raw) = &src else { unreachable!() };
+            let (k, t) = as_shot_kelvin(raw);
+            assert!(((1e6 / k as f64) - 1e6 / k0).abs() < 0.5 && (t as f64 - t0).abs() < 0.5, "{k0} {t0} → {k} {t}");
+            let m = white_balance_matrix(&WhiteBalance { temperature: k, tint: t }, WbMode::Absolute, &src);
+            let shot = as_shot(&src);
+            assert!(max_diff(&m, &shot) < 1e-3, "{k0} {t0}：{m:?}\n{shot:?}");
+        }
+    }
+
+    #[test]
+    fn raw_拍摄白平衡灰进灰出() {
+        // V14a：解码结果里的中性灰（各通道相等）经"按拍摄设置"后仍是同样亮度的中性灰
+        for (k0, t0) in [(2000.0, 0.0), (2856.0, 0.0), (3200.0, 10.0), (5000.0, 0.0), (6500.0, -15.0), (12000.0, 30.0)]
+        {
+            let src = SourceColor::Raw(raw_shot_at(k0, t0));
+            let m = as_shot(&src);
+            assert!(max_diff(&m, &color::to_f32(&color::IDENTITY)) > 1e-3, "{k0}：拍摄白平衡应有补偿，不是单位阵");
+            for g in [0.01f32, 0.18, 1.0, 3.0] {
+                let o = color::apply(&m, [g, g, g]);
+                assert!(o.iter().all(|v| (v - g).abs() <= 1e-5 * g.max(1.0)), "{k0} {t0} {g}：{o:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn raw_自定义光源的白变成中性() {
+        // 在 (k, tint) 光源下拍的白色物体，白平衡设成 (k, tint) 后是 (1,1,1)（G 归一，与旧做法同一亮度约定）
+        let src = SourceColor::Raw(raw_shot_at(5000.0, 0.0));
+        let SourceColor::Raw(raw) = &src else { unreachable!() };
+        for (k, tint) in [(2000.0, 0.0), (3000.0, 0.0), (4500.0, 40.0), (7500.0, 0.0), (20000.0, -60.0), (50000.0, 0.0)]
+        {
+            let m = white_balance_matrix(&WhiteBalance { temperature: k, tint }, WbMode::Absolute, &src);
+            let p = decoded_white(raw, k as f64, tint as f64);
+            let o = color::apply(&m, p);
+            assert!(o.iter().all(|v| (v - 1.0).abs() < 1e-4), "{k} {tint}：{p:?} → {o:?}");
+        }
+    }
+
+    #[test]
+    fn raw_极端色温和色调有限且不越界() {
+        let src = SourceColor::Raw(sample_raw());
+        let at =
+            |k: f32, t: f32| white_balance_matrix(&WhiteBalance { temperature: k, tint: t }, WbMode::Absolute, &src);
+        for k in [2000.0, 50000.0] {
+            for t in [-150.0, 0.0, 150.0] {
+                let m = at(k, t);
+                assert!(
+                    m.iter().flatten().all(|v| v.is_finite() && v.abs() <= RAW_WB_MAX_ELEMENT as f32),
+                    "{k} {t}：{m:?}"
+                );
+            }
+        }
+        // 超出范围的先截到范围内
+        assert_eq!(at(500.0, 0.0), at(2000.0, 0.0));
+        assert_eq!(at(1e9, 0.0), at(50000.0, 0.0));
+        assert_eq!(at(5000.0, 900.0), at(5000.0, 150.0));
+        // 色温不是正数、非数：按拍摄设置；色调非数按 0
+        let shot = as_shot(&src);
+        for k in [0.0, -10.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(at(k, 40.0), shot, "{k}");
+        }
+        assert_eq!(at(5000.0, f32::NAN), at(5000.0, 0.0));
+    }
+
+    #[test]
+    fn raw_相机矩阵不可用时按旧约定() {
+        let shot_d65 = |raw: RawColor| {
+            let src = SourceColor::Raw(raw);
+            (
+                as_shot(&src),
+                white_balance_matrix(&WhiteBalance { temperature: 3200.0, tint: 0.0 }, WbMode::Absolute, &src),
+            )
+        };
+        let id = color::to_f32(&color::IDENTITY);
+        // 没有相机矩阵：拍摄设置不变，自定义色温按 Bradford 从目标光源适应到 D65（不变的旧行为）
+        let (s, c) = shot_d65(RawColor { xyz_to_cam: None, ..sample_raw() });
+        assert_eq!(s, id);
+        assert_eq!(c, bradford_to_d65(3200.0, 0.0));
+        // 奇异、近奇异（逆矩阵元素巨大）、含非数的相机矩阵：当作没有
+        for bad in [
+            [[1.0, 2.0, 3.0], [2.0, 4.0, 6.0], [0.0, 0.0, 1.0]],
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 1.0], [0.0, 1.0, 1.0 + 1e-5]],
+            [[f32::NAN, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        ] {
+            let raw = RawColor { xyz_to_cam: Some(bad), ..sample_raw() };
+            assert!(raw_as_shot_matrix(&raw).is_none(), "{bad:?}");
+            let (s, c) = shot_d65(raw);
+            assert_eq!(s, id, "{bad:?}");
+            assert_eq!(c, bradford_to_d65(3200.0, 0.0), "{bad:?}");
+        }
+        // 白点不合理（中性点经矩阵逆换算后亮度不是正数）
+        let raw = sample_raw();
+        assert!(raw_neutral_matrix(&raw, [1.0, -1.0, 1.0]).is_none());
+        assert!(raw_neutral_matrix(&raw, [f64::NAN, 1.0, 1.0]).is_none());
+        assert!(raw_neutral_matrix(&raw, [-50.0, 1.0, -50.0]).is_none());
+        // 单色相机：两种都不变
+        let (s, c) = shot_d65(RawColor { monochrome: true, ..sample_raw() });
+        assert_eq!((s, c), (id, id));
+    }
+
+    #[test]
+    fn 已成像的图的白平衡不受_raw_改动影响() {
+        // 相对白平衡只看相对值，与 RAW 的相机矩阵无关；绝对模式落在已成像的图上也按相对值算
+        let wb = WhiteBalance { temperature: 30.0, tint: -20.0 };
+        let rel = white_balance_matrix(&wb, WbMode::Relative, &SourceColor::Rendered);
+        assert_eq!(rel, bradford_to_d65(1e6 / (1e6 / color::REFERENCE_KELVIN - 30.0), -20.0));
+        assert_eq!(white_balance_matrix(&wb, WbMode::Absolute, &SourceColor::Rendered), rel);
+        assert_eq!(white_balance_matrix(&wb, WbMode::Relative, &SourceColor::Raw(sample_raw())), rel);
     }
 }

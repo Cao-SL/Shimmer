@@ -18,7 +18,7 @@ use shimmer_core::output::{
     LOOK_CONTRAST, LOOK_EXPOSURE_EV, LOOK_TRANSITION, NeutralLook, OutputSpace, OutputTransform,
 };
 use shimmer_core::pipeline::{CpuPipeline, View, prepare, render_tiles};
-use shimmer_core::source::Pyramid;
+use shimmer_core::source::{Pyramid, SourceColor};
 use shimmer_decode::{CancelToken, Config, Decoder, Failure, Want};
 
 /// 金样用的六张：不同厂商、拜耳和 X-Trans、DNG
@@ -254,9 +254,20 @@ fn 默认观感的数字() {
         let source = Arc::new(img.to_source().unwrap());
         let pyramid = Pyramid::build(Arc::clone(&source)).unwrap();
         let prep = prepare(&EditDocument::new(), &source, &Assets::new(), None).unwrap();
+        // 渲染版本 2 的图层表：那时"按拍摄设置"不加冲洗白平衡层（变更单 1 之前），解码结果直接进输出段。
+        // 用不带相机矩阵的色彩信息编译默认文档，得到的就是那张空表
+        let prep_v2 = {
+            let mut s = (*source).clone();
+            if let SourceColor::Raw(r) = &mut s.color {
+                r.xyz_to_cam = None;
+            }
+            prepare(&EditDocument::new(), &s, &Assets::new(), None).unwrap()
+        };
+        assert!(prep_v2.layers.is_empty() && prep_v2.raw_look);
         let view = View::fit(source.width, source.height, 1280);
-        // V10：每轮 10 次，新版（完整渲染）和渲染版本 2（图层 + 测试里的输出段副本）交替量，先后顺序每次对调，
-        // 两边受同样的机器负载影响；计时只包住"新建管线 + 出图"，释放内存都在计时之外。共 3 轮，各取中位数
+        // V10：每轮 10 次，新版（完整渲染）和渲染版本 2（渲染版本 2 的图层表 + 测试里的输出段副本）交替量，
+        // 先后顺序每次对调，两边受同样的机器负载影响；计时只包住"新建管线 + 出图"，释放内存都在计时之外。
+        // 共 3 轮，各取中位数
         let (mut times, mut times_v2) = (Vec::new(), Vec::new());
         let mut first: Option<Vec<u8>> = None;
         let mut identical = true;
@@ -270,7 +281,7 @@ fn 默认观感的数字() {
         let time_v2 = || {
             let t = Instant::now();
             let mut pipe = CpuPipeline::default();
-            let plane = pipe.layers(&pyramid, &prep, view).unwrap();
+            let plane = pipe.layers(&pyramid, &prep_v2, view).unwrap();
             let out = finish_v2(&plane, &srgb);
             (t.elapsed().as_secs_f64() * 1000.0, out, pipe, plane)
         };
@@ -352,7 +363,7 @@ fn 默认观感的数字() {
                 let old_ref = Rgb8::from_png(&dir.join(&s.id).join("reference.png"));
                 row["old_darkest_5"] = json!(old_ref.darkest_5());
                 // 测试里的渲染版本 2 副本与当时的参考图逐像素比（证明 V10 交替计时用的"旧版"是对的）
-                let plane = CpuPipeline::default().layers(&pyramid, &prep, gv).unwrap();
+                let plane = CpuPipeline::default().layers(&pyramid, &prep_v2, gv).unwrap();
                 let v2 = Rgb8::from_encoded(gv.width, gv.height, &finish_v2(&plane, &srgb));
                 let max =
                     v2.data.iter().zip(&old_ref.data).flat_map(|(a, b)| (0..3).map(move |c| a[c].abs_diff(b[c]))).max();

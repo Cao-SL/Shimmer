@@ -11,7 +11,7 @@ use anyhow::{Result, ensure};
 
 use shimmer_contract::EditDocument;
 
-use crate::adjust::{FLAG_PIXELS, LayerUniform, NO_MASK, adjust_pixel};
+use crate::adjust::{FLAG_PIXELS, FLAG_WB, LayerUniform, NO_MASK, adjust_pixel};
 use crate::blend::{BlendMode, composite};
 use crate::doc::{Assets, Skipped};
 use crate::image::{Rgba8Image, parallel_rows};
@@ -80,24 +80,61 @@ pub fn prepare(
 }
 /// 对一块像素做 `layers[from..]`。`region` 是这块在整张图上的归一化位置，蒙版和像素图层按它取样。
 pub fn apply_layers(prep: &Prepared, from: usize, plane: &mut Plane, region: Region) {
+    apply_range(prep, from.min(prep.layers.len())..prep.layers.len(), plane, region);
+}
+
+/// 对一块像素做 `layers[range]`，一遍做完。
+fn apply_range(prep: &Prepared, range: std::ops::Range<usize>, plane: &mut Plane, region: Region) {
     let (w, h) = (plane.width as usize, plane.height);
-    let layers = &prep.layers[from.min(prep.layers.len())..];
+    let layers = &prep.layers[range];
     if layers.is_empty() {
         return;
     }
     parallel_rows(&mut plane.data, w, |row0, part| {
         for (i, row) in part.chunks_mut(w).enumerate() {
-            let v = region.y + (row0 + i) as f32 / h as f32 * region.h + 0.5 / h as f32 * region.h;
-            for (x, px) in row.iter_mut().enumerate() {
-                let u = region.x + (x as f32 + 0.5) / w as f32 * region.w;
-                let mut c = [px[0], px[1], px[2]];
-                for l in layers {
-                    c = layer_pixel(prep, l, c, u, v);
-                }
-                *px = [c[0], c[1], c[2], px[3]];
-            }
+            layers_row(prep, layers, row, row0 + i, h, region);
         }
     });
+}
+
+/// 一行像素（整块高 `h` 行中的第 `y` 行）依次做 `layers`。逐像素独立，在哪一遍里做结果都一样。
+fn layers_row(prep: &Prepared, layers: &[LayerUniform], row: &mut [[f32; 4]], y: usize, h: u32, region: Region) {
+    if layers.is_empty() {
+        return;
+    }
+    if layers.iter().all(matrix_only) {
+        // 只有矩阵的层（RAW 的冲洗白平衡就是这种）：不用坐标、蒙版和混合，按 `layer_pixel` 同样的式子
+        // 和运算顺序直接算，结果逐位相同（测试 `只有矩阵的层走快路与逐层通用路径逐位相同`）
+        for px in row.iter_mut() {
+            let mut c = [px[0], px[1], px[2]];
+            for l in layers {
+                if l.opacity <= 0.0 {
+                    continue;
+                }
+                let m = &l.wb;
+                let r: [f32; 3] = [0, 1, 2].map(|i| m[i][0] * c[0] + m[i][1] * c[1] + m[i][2] * c[2]);
+                let t = l.opacity.min(1.0);
+                c = [0, 1, 2].map(|i| c[i] + (r[i] - c[i]) * t);
+            }
+            *px = [c[0], c[1], c[2], px[3]];
+        }
+        return;
+    }
+    let w = row.len();
+    let v = region.y + y as f32 / h as f32 * region.h + 0.5 / h as f32 * region.h;
+    for (x, px) in row.iter_mut().enumerate() {
+        let u = region.x + (x as f32 + 0.5) / w as f32 * region.w;
+        let mut c = [px[0], px[1], px[2]];
+        for l in layers {
+            c = layer_pixel(prep, l, c, u, v);
+        }
+        *px = [c[0], c[1], c[2], px[3]];
+    }
+}
+
+/// 只做白平衡矩阵、没有蒙版、正常混合的一层
+fn matrix_only(l: &LayerUniform) -> bool {
+    l.flags == FLAG_WB && l.mask == NO_MASK && BlendMode::from_code(l.blend) == BlendMode::Normal
 }
 
 /// 一层作用在一个像素上。(u, v) 是像素中心的归一化坐标。与 `pipeline.wgsl` 的 `layer_pixel` 对应。
@@ -271,21 +308,29 @@ impl CpuPipeline {
         {
             return Ok(p);
         }
+        // 先做到倒数第二层并缓存，最上面一层单独做：拖最上面一层的滑块时下面不重算
+        let split = if n >= 2 { n - 1 } else { n };
         let mut plane = match base {
             Some(p) => (*p).clone(),
-            None => source.view(view.region, view.width, view.height)?.0,
-        };
-        // 先做到倒数第二层并缓存，最上面一层单独做：拖最上面一层的滑块时下面不重算
-        if n >= 2 && start < n - 1 {
-            for i in start..n - 1 {
-                apply_one(prep, i, &mut plane, view.region);
+            None => {
+                // 没有可用的缓存：取样和 split 之前的图层在同一遍里做，少走一遍整图
+                // （RAW 总有一层冲洗白平衡，单独一遍在长边 1280 上要多花约一半的时间）
+                let (layers, h, region) = (&prep.layers[..split], view.height, view.region);
+                let then = |y: usize, row: &mut [[f32; 4]]| layers_row(prep, layers, row, y, h, region);
+                let plane = source.view_then(view.region, view.width, view.height, &then)?.0;
+                start = split;
+                if n >= 2 {
+                    self.cache.put(key, prep.prefix[n - 2], Arc::new(plane.clone()));
+                }
+                plane
             }
+        };
+        if n >= 2 && start < n - 1 {
+            apply_range(prep, start..n - 1, &mut plane, view.region);
             self.cache.put(key, prep.prefix[n - 2], Arc::new(plane.clone()));
             start = n - 1;
         }
-        for i in start..n {
-            apply_one(prep, i, &mut plane, view.region);
-        }
+        apply_range(prep, start..n, &mut plane, view.region);
         let plane = Arc::new(plane);
         if n > 0 {
             self.cache.put(key, prep.prefix[n - 1], Arc::clone(&plane));
@@ -315,11 +360,6 @@ impl CpuPipeline {
         let encoded = self.render(source, prep, view, transform)?;
         Ok(to_rgba8(view.width, view.height, &encoded))
     }
-}
-
-fn apply_one(prep: &Prepared, i: usize, plane: &mut Plane, region: Region) {
-    let one = Prepared { layers: vec![prep.layers[i]], ..prep.clone() };
-    apply_layers(&one, 0, plane, region);
 }
 
 /// 全尺寸出图：按横条分块，每块渲染完交给 `sink`（起始行、块的高度、编码值）。
@@ -433,6 +473,81 @@ mod tests {
         // 只改了最上面一层：下面两层的结果一直在缓存里
         assert!(cached.cache.len() >= 2);
         assert_eq!(fresh.cache.len(), 0);
+    }
+
+    #[test]
+    fn 只有矩阵的层走快路与逐层通用路径逐位相同() {
+        let layer = |m: [[f32; 3]; 3], opacity: f32| {
+            let mut l = LayerUniform::identity();
+            l.wb = m.map(|r| [r[0], r[1], r[2], 0.0]);
+            l.flags = FLAG_WB;
+            l.opacity = opacity;
+            l
+        };
+        let m1 = [[1.31, -0.22, -0.09], [-0.04, 0.97, 0.07], [0.02, -0.11, 1.83]];
+        let m2 = [[0.8, 0.1, 0.1], [0.05, 1.1, -0.15], [-0.3, 0.2, 1.1]];
+        let prep = Prepared {
+            layers: Vec::new(),
+            masks: Vec::new(),
+            pixels: Vec::new(),
+            raw_look: true,
+            prefix: Vec::new(),
+            skipped: Vec::new(),
+        };
+        let mut row: Vec<[f32; 4]> = (0..300)
+            .map(|i| {
+                let f = i as f32;
+                [(f * 0.37).sin() * 2.0, (f * 0.11).cos() * 7.0, f * 1e-3 - 0.05, 0.5]
+            })
+            .collect();
+        row.extend([[f32::NAN, 0.0, 1.0, 1.0], [f32::INFINITY, -1.0, 0.0, 1.0], [0.0; 4], [1e-30, 1e30, 0.18, 1.0]]);
+        for layers in [
+            vec![layer(m1, 1.0)],
+            vec![layer(m1, 0.4), layer(m2, 1.0)],
+            vec![layer(m2, 0.0), layer(m1, 2.0), layer(m2, f32::NAN)],
+        ] {
+            assert!(layers.iter().all(matrix_only));
+            let mut fast = row.clone();
+            layers_row(&prep, &layers, &mut fast, 3, 10, Region::FULL);
+            for (got, px) in fast.iter().zip(&row) {
+                let mut c = [px[0], px[1], px[2]];
+                for l in &layers {
+                    c = layer_pixel(&prep, l, c, 0.5, 0.5);
+                }
+                let want = [c[0], c[1], c[2], px[3]];
+                assert!(got.iter().zip(&want).all(|(a, b)| a.to_bits() == b.to_bits()), "{got:?} {want:?}");
+            }
+        }
+        // 有蒙版、别的混合方式或别的调整时不走快路
+        let mut l = layer(m1, 1.0);
+        l.mask = 0;
+        assert!(!matrix_only(&l));
+        let mut l = layer(m1, 1.0);
+        l.blend = 1;
+        assert!(!matrix_only(&l));
+        let mut l = layer(m1, 1.0);
+        l.flags |= crate::adjust::FLAG_TONE;
+        assert!(!matrix_only(&l));
+    }
+
+    #[test]
+    fn 取样时顺带做图层与分开做结果相同() {
+        // 没有缓存时，取样和下面几层在同一遍里做（`Pyramid::view_then`）；与"先取样、再一层一层做"逐值相同
+        let p = pyramid();
+        for (layers, region) in
+            [(1usize, Region::FULL), (2, Region::FULL), (3, Region { x: 0.2, y: 0.1, w: 0.5, h: 0.6 })]
+        {
+            let mut d = doc(0.2, -0.4);
+            d.layers.truncate(layers);
+            let prep = prep(&p, &d);
+            let view = View { region, width: 140, height: 90 };
+            let got = CpuPipeline { cache: LayerCache::new(0) }.layers(&p, &prep, view).unwrap();
+            let (mut want, _) = p.view(region, 140, 90).unwrap();
+            for i in 0..prep.layers.len() {
+                apply_range(&prep, i..i + 1, &mut want, region);
+            }
+            assert_eq!(got.data, want.data, "{layers} 层");
+        }
     }
 
     #[test]
