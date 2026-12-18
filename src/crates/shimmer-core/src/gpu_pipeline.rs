@@ -13,7 +13,7 @@ use wgpu::BufferUsages as Usage;
 
 use crate::adjust::{FLAG_PIXELS, LayerUniform};
 use crate::gpu::{AdapterChoice, AdapterInfo, describe, enumerate, instance};
-use crate::output::{BASE_LOOK_EV, CUBE_SIZE, CURVE_SIZE, OutputTransform, SHOULDER_START};
+use crate::output::{CUBE_SIZE, CURVE_SIZE, NeutralLook, OutputTransform};
 use crate::pipeline::{CpuPipeline, Prepared, View};
 use crate::source::{Plane, Pyramid, Region};
 
@@ -32,7 +32,12 @@ struct ViewUniform {
     cube_size: u32,
     look_gain: f32,
     out_m: [[f32; 4]; 3],
-    shoulder_start: f32,
+    // 中性显示曲线（output.rs 的 `NeutralLook`）
+    look_a: f32,
+    look_ad: f32,
+    look_k: f32,
+    look_neg_inv_d: f32,
+    look_knee: f32,
     pad: [f32; 3],
 }
 
@@ -151,6 +156,7 @@ impl GpuPipeline {
             })
             .collect();
         let (out_kind, out_m, table) = transform.tables();
+        let look = NeutralLook::default();
         let view = ViewUniform {
             width: w,
             height: h,
@@ -160,9 +166,13 @@ impl GpuPipeline {
             out_kind,
             curve_size: CURVE_SIZE as u32,
             cube_size: CUBE_SIZE as u32,
-            look_gain: BASE_LOOK_EV.exp2(),
+            look_gain: look.gain,
             out_m,
-            shoulder_start: SHOULDER_START,
+            look_a: look.a,
+            look_ad: look.ad,
+            look_k: look.k,
+            look_neg_inv_d: look.neg_inv_d,
+            look_knee: look.knee,
             pad: [0.0; 3],
         };
         let view_buf = crate::gpu::uniform(&self.device, &self.queue, &view);
@@ -397,6 +407,56 @@ mod tests {
             eprintln!("GPU/CPU 差异（{space:?}）：{d:?}");
             assert!(d.max_abs_8bit <= 1.0 && d.mean_de < 0.05, "{d:?}");
         }
+    }
+
+    /// V5：RAW 的中性显示曲线，GPU 与 CPU 用同一公式。鲜艳颜色从暗 10 档到亮 8 档（高光向灰靠拢的部分也覆盖到），
+    /// 全部内置输出空间（矩阵+曲线、三维表两种形式都有），容差与上面的 V3 相同。
+    #[test]
+    fn gpu_与_cpu_一致_中性显示曲线() {
+        use crate::color;
+        use crate::source::{RawColor, SourceColor, SourceImage, SourceLayout};
+        let gpu = match GpuPipeline::new(AdapterChoice::Software) {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("跳过：没有软件渲染适配器：{e:#}");
+                return;
+            }
+        };
+        let (w, h) = (192u32, 144u32);
+        let mut v = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            let ev = -10.0 + 18.0 * y as f32 / (h - 1) as f32;
+            for x in 0..w {
+                // 24 种色相 × 8 档饱和度（含灰）
+                let hue = (x % 24) as f32 / 24.0 * std::f32::consts::TAU;
+                let sat = (x / 24) as f32 / 7.0;
+                let c = [0.0f32, 2.094, 4.189].map(|o| 1.0 + sat * (hue - o).cos());
+                let k = 0.18 * ev.exp2() / color::luminance(c).max(1e-6);
+                v.extend([c[0] * k, c[1] * k, c[2] * k, 1.0]);
+            }
+        }
+        let raw = RawColor {
+            as_shot_mul: [1.0; 3],
+            cam_to_working: color::to_f32(&color::IDENTITY),
+            xyz_to_cam: None,
+            monochrome: false,
+        };
+        let src = SourceImage::new(w, h, SourceLayout::RgbaF32, SourceColor::Raw(raw), Arc::new(v)).unwrap();
+        let pyramid = Pyramid::build(Arc::new(src)).unwrap();
+        let prep = prepare(&EditDocument::new(), &pyramid.source, &Assets::new(), None).unwrap();
+        assert!(prep.raw_look);
+        let view = View::fit(w, h, w);
+        let mut worst = 0.0f32;
+        for space in OutputSpace::ALL {
+            let t = OutputTransform::builtin(space);
+            let a = gpu.render(&pyramid, &prep, view, &t).unwrap();
+            let b = CpuPipeline { cache: LayerCache::new(0) }.render(&pyramid, &prep, view, &t).unwrap();
+            let d = compare::diff(view.width, view.height, &a, &b);
+            eprintln!("中性显示曲线 GPU/CPU 差异（{space:?}）：{d:?}");
+            assert!(d.max_abs_8bit <= 1.0 && d.mean_de < 0.05, "{d:?}");
+            worst = worst.max(d.max_abs_8bit);
+        }
+        eprintln!("中性显示曲线 GPU/CPU 最大差 {worst:.4}/255");
     }
 
     #[test]

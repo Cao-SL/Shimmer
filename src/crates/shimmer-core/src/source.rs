@@ -58,9 +58,9 @@ pub struct RawColor {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SourceColor {
-    /// RAW：白平衡是绝对色温，输出时加基础观感曲线
+    /// RAW：白平衡是绝对色温，输出时加中性显示曲线
     Raw(RawColor),
-    /// 已经成像的图（JPEG、PNG、TIFF、程序生成的图）：白平衡是相对值，不加观感曲线
+    /// 已经成像的图（JPEG、PNG、TIFF、程序生成的图）：白平衡是相对值，不加显示曲线
     Rendered,
 }
 

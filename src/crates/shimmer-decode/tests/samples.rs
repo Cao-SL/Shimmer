@@ -14,7 +14,9 @@ use serde_json::json;
 use shimmer_contract::EditDocument;
 use shimmer_core::doc::Assets;
 use shimmer_core::doc::build::{adjustment_layer, operation};
-use shimmer_core::output::{OutputSpace, OutputTransform};
+use shimmer_core::output::{
+    LOOK_CONTRAST, LOOK_EXPOSURE_EV, LOOK_TRANSITION, NeutralLook, OutputSpace, OutputTransform,
+};
 use shimmer_core::pipeline::{CpuPipeline, View, prepare, render_tiles};
 use shimmer_core::source::Pyramid;
 use shimmer_decode::{CancelToken, Config, Decoder, Failure, Want};
@@ -104,7 +106,7 @@ fn 样张解码与默认渲染() {
         let encoded = pipe.render(&pyramid, &prep, view, &srgb).unwrap();
         let render_ms = t.elapsed().as_secs_f64() * 1000.0;
         let m = &img.meta;
-        // 与相机内嵌预览的平均亮度之差（档），校准基础观感用
+        // 与相机内嵌预览的平均亮度之差（档），只记录（整体亮度按 `默认观感的数字` 的中间调亮度定）
         let preview = d.decode_file(&s.path, Want::JpegPreview, &CancelToken::new()).ok();
         let camera_ev = preview
             .as_ref()
@@ -137,6 +139,8 @@ fn 样张解码与默认渲染() {
         if GOLDEN.contains(&s.id.as_str()) {
             let gv = View::fit(source.width, source.height, 1024);
             let g = pipe.render(&pyramid, &prep, gv, &srgb).unwrap();
+            // 真实样张先量化成 8 位再和 8 位参考图比（T7）；合成金样不变
+            let g = golden::quantize8(gv.width, gv.height, &g);
             let description = format!("{} {}，默认观感（无调整，拍摄白平衡），长边 1024", m.make, m.model);
             outcomes.push(golden::check(
                 "samples",
@@ -158,6 +162,237 @@ fn 样张解码与默认渲染() {
     }
     eprintln!("{:?}", d.stats);
     golden::assert_all(&outcomes);
+}
+
+/// 8 位 sRGB 图（RGB）
+struct Rgb8 {
+    width: u32,
+    height: u32,
+    data: Vec<[u8; 3]>,
+}
+
+impl Rgb8 {
+    fn from_encoded(width: u32, height: u32, encoded: &[[f32; 4]]) -> Self {
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        Self { width, height, data: encoded.iter().map(|p| [q(p[0]), q(p[1]), q(p[2])]).collect() }
+    }
+
+    fn from_jpeg(jpeg: &[u8]) -> Option<Self> {
+        use zune_core::bytestream::ZCursor;
+        use zune_core::colorspace::ColorSpace;
+        use zune_core::options::DecoderOptions;
+        use zune_jpeg::JpegDecoder;
+        let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
+        let mut dec = JpegDecoder::new_with_options(ZCursor::new(jpeg), opts);
+        let rgb = dec.decode().ok()?;
+        let (w, h) = dec.dimensions()?;
+        let data: Vec<[u8; 3]> = rgb.as_chunks::<3>().0.to_vec();
+        (data.len() == w * h && !data.is_empty()).then_some(Self { width: w as u32, height: h as u32, data })
+    }
+
+    fn from_png(path: &std::path::Path) -> Self {
+        let (width, height, px) = golden::read_png(path);
+        Self::from_encoded(width, height, &px)
+    }
+
+    /// 中间调亮度：全部像素线性亮度（sRGB 解码后按 Rec.709 系数）的中位数
+    fn median_linear(&self) -> f64 {
+        let lin = |e: u8| f64::from(shimmer_core::color::srgb_decode(f32::from(e) / 255.0));
+        let mut y: Vec<f64> =
+            self.data.iter().map(|p| 0.2126 * lin(p[0]) + 0.7152 * lin(p[1]) + 0.0722 * lin(p[2])).collect();
+        y.sort_by(f64::total_cmp);
+        y[y.len() / 2]
+    }
+
+    /// 最暗 5%（讨论稿第 2 节第 3 条的量法）：缩到 96×64（每格取落在格内的像素的 8 位编码值平均），
+    /// 每格亮度 = 0.2126 R′ + 0.7152 G′ + 0.0722 B′（0～255，编码值上算），取第 5 百分位。
+    fn darkest_5(&self) -> f64 {
+        let (gw, gh) = (96usize, 64usize);
+        let (w, h) = (self.width as usize, self.height as usize);
+        let mut cells = Vec::with_capacity(gw * gh);
+        for j in 0..gh {
+            let (y0, y1) = (j * h / gh, ((j + 1) * h / gh).max(j * h / gh + 1));
+            for i in 0..gw {
+                let (x0, x1) = (i * w / gw, ((i + 1) * w / gw).max(i * w / gw + 1));
+                let mut s = [0.0f64; 3];
+                for y in y0..y1.min(h) {
+                    for x in x0..x1.min(w) {
+                        let p = self.data[y * w + x];
+                        for c in 0..3 {
+                            s[c] += f64::from(p[c]);
+                        }
+                    }
+                }
+                let n = ((y1.min(h) - y0) * (x1.min(w) - x0)) as f64;
+                cells.push((0.2126 * s[0] + 0.7152 * s[1] + 0.0722 * s[2]) / n);
+            }
+        }
+        cells.sort_by(f64::total_cmp);
+        cells[((cells.len() - 1) as f64 * 0.05).round() as usize]
+    }
+}
+
+/// 默认观感的数字（CORE-20261217-01 的 V8～V11）：
+/// - V10 速度：12 张按长边 1280 出图，每次量 10 遍（每遍新建渲染器，不用缓存）取平均，连量 3 次取中位数；
+/// - V11 可重放：同一输入连渲，8 位结果逐字节相同；
+/// - V9 中间调亮度：与相机内嵌预览的亮度中位数之差（档）；
+/// - V8 最暗 5%：6 张金样样张长边 1024 的结果；`SHIMMER_OLD_SAMPLES=<目录>` 时一并量旧版参考图
+///   （`<目录>/<样张>/reference.png`）。相机内嵌预览的数只记录。
+///
+/// `SHIMMER_TEST_OUT` 时写出 `look_numbers.json` 和 6 张金样样张的本次结果 `<样张>_new.png`。
+#[test]
+#[ignore = "要样张"]
+fn 默认观感的数字() {
+    let list = listed();
+    let out = common::out_dir();
+    let old_dir = std::env::var_os("SHIMMER_OLD_SAMPLES").map(std::path::PathBuf::from);
+    let mut d = decoder();
+    let srgb = OutputTransform::builtin(OutputSpace::Srgb);
+    let mut rows = Vec::new();
+    for s in &list {
+        let img = d.decode_file(&s.path, Want::Image, &CancelToken::new()).unwrap();
+        let source = Arc::new(img.to_source().unwrap());
+        let pyramid = Pyramid::build(Arc::clone(&source)).unwrap();
+        let prep = prepare(&EditDocument::new(), &source, &Assets::new(), None).unwrap();
+        let view = View::fit(source.width, source.height, 1280);
+        // V10：每轮 10 次，新版（完整渲染）和渲染版本 2（图层 + 测试里的输出段副本）交替量，先后顺序每次对调，
+        // 两边受同样的机器负载影响；计时只包住"新建管线 + 出图"，释放内存都在计时之外。共 3 轮，各取中位数
+        let (mut times, mut times_v2) = (Vec::new(), Vec::new());
+        let mut first: Option<Vec<u8>> = None;
+        let mut identical = true;
+        let mut last = Vec::new();
+        let time_new = || {
+            let t = Instant::now();
+            let mut pipe = CpuPipeline::default();
+            let out = pipe.render(&pyramid, &prep, view, &srgb).unwrap();
+            (t.elapsed().as_secs_f64() * 1000.0, out, pipe)
+        };
+        let time_v2 = || {
+            let t = Instant::now();
+            let mut pipe = CpuPipeline::default();
+            let plane = pipe.layers(&pyramid, &prep, view).unwrap();
+            let out = finish_v2(&plane, &srgb);
+            (t.elapsed().as_secs_f64() * 1000.0, out, pipe, plane)
+        };
+        for _ in 0..3 {
+            let (mut new_ms, mut v2_ms) = (0.0, 0.0);
+            for k in 0..10 {
+                let (a, b) = if k % 2 == 0 {
+                    let a = time_new();
+                    (a, time_v2())
+                } else {
+                    let b = time_v2();
+                    (time_new(), b)
+                };
+                new_ms += a.0;
+                v2_ms += b.0;
+                assert_eq!(a.1.len(), b.1.len());
+                last = a.1;
+                let bytes = shimmer_core::pipeline::to_rgba8(view.width, view.height, &last).data;
+                match &first {
+                    None => first = Some(bytes),
+                    Some(f) => identical &= *f == bytes,
+                }
+            }
+            times.push(new_ms / 10.0);
+            times_v2.push(v2_ms / 10.0);
+        }
+        let mut sorted = times.clone();
+        sorted.sort_by(f64::total_cmp);
+        let mut sorted_v2 = times_v2.clone();
+        sorted_v2.sort_by(f64::total_cmp);
+        // 只量输出段（同一张图层结果），交替 30 次取中位数：看差别是否都在显示曲线
+        let plane = CpuPipeline::default().layers(&pyramid, &prep, view).unwrap();
+        let (mut fin, mut fin_v2) = (Vec::new(), Vec::new());
+        for _ in 0..30 {
+            let t = Instant::now();
+            std::hint::black_box(shimmer_core::pipeline::finish(&prep, &plane, &srgb));
+            fin.push(t.elapsed().as_secs_f64() * 1000.0);
+            let t = Instant::now();
+            std::hint::black_box(finish_v2(&plane, &srgb));
+            fin_v2.push(t.elapsed().as_secs_f64() * 1000.0);
+        }
+        fin.sort_by(f64::total_cmp);
+        fin_v2.sort_by(f64::total_cmp);
+        let ours = Rgb8::from_encoded(view.width, view.height, &last);
+        let camera = d
+            .decode_file(&s.path, Want::JpegPreview, &CancelToken::new())
+            .ok()
+            .and_then(|p| Rgb8::from_jpeg(p.data.bytes()));
+        let mid_ours = ours.median_linear();
+        // 整体亮度的建议值（档）：场景亮度的中位数 m 经曲线后要等于相机预览的中间调，即 2^ev · m = f⁻¹(相机)。
+        // 各张的建议值取中位数，就是"与相机的中间调亮度差的中位数为 0"的整体亮度（f 单调，近似忽略色域压缩）。
+        let scene = CpuPipeline::default().layers(&pyramid, &prep, view).unwrap();
+        let mut lum: Vec<f32> = scene.data.iter().map(|p| shimmer_core::color::luminance([p[0], p[1], p[2]])).collect();
+        lum.sort_by(f32::total_cmp);
+        let scene_mid = f64::from(lum[lum.len() / 2]);
+        let shape = NeutralLook::new(0.0, LOOK_CONTRAST, LOOK_TRANSITION);
+        let suggested = camera.as_ref().map(|c| (inverse_tone(&shape, c.median_linear()) / scene_mid).log2());
+        let mid_camera = camera.as_ref().map(Rgb8::median_linear);
+        let mut row = json!({
+            "id": s.id,
+            "render_1280_ms": times, "render_1280_ms_median": sorted[1],
+            "render_1280_ms_v2_same_run": times_v2, "render_1280_ms_v2_same_run_median": sorted_v2[1],
+            "ratio_to_v2_same_run": sorted[1] / sorted_v2[1],
+            "finish_ms_median": fin[15], "finish_v2_ms_median": fin_v2[15],
+            "repeat_identical": identical,
+            "midtone_linear": mid_ours,
+            "camera_midtone_linear": mid_camera,
+            "camera_minus_ours_midtone_ev": mid_camera.map(|c| (c / mid_ours).log2()),
+            "camera_size": camera.as_ref().map(|c| [c.width, c.height]),
+            "scene_midtone_linear": scene_mid,
+            "suggested_exposure_ev": suggested,
+        });
+        if GOLDEN.contains(&s.id.as_str()) {
+            let gv = View::fit(source.width, source.height, 1024);
+            let g = CpuPipeline::default().render(&pyramid, &prep, gv, &srgb).unwrap();
+            row["darkest_5"] = json!(Rgb8::from_encoded(gv.width, gv.height, &g).darkest_5());
+            row["camera_darkest_5"] = json!(camera.as_ref().map(Rgb8::darkest_5));
+            if let Some(dir) = &old_dir {
+                let old_ref = Rgb8::from_png(&dir.join(&s.id).join("reference.png"));
+                row["old_darkest_5"] = json!(old_ref.darkest_5());
+                // 测试里的渲染版本 2 副本与当时的参考图逐像素比（证明 V10 交替计时用的"旧版"是对的）
+                let plane = CpuPipeline::default().layers(&pyramid, &prep, gv).unwrap();
+                let v2 = Rgb8::from_encoded(gv.width, gv.height, &finish_v2(&plane, &srgb));
+                let max =
+                    v2.data.iter().zip(&old_ref.data).flat_map(|(a, b)| (0..3).map(move |c| a[c].abs_diff(b[c]))).max();
+                row["v2_copy_vs_old_reference_max_diff"] = json!(max);
+            }
+            if let Some(dir) = &out {
+                golden::write_png(
+                    &dir.join(format!("{}_new.png", s.id)),
+                    gv.width,
+                    gv.height,
+                    &g,
+                    golden::Depth::Eight,
+                );
+                // 对比页用：中间调对比度取 1.0 和 1.2 的样子（产品常量仍是 LOOK_CONTRAST），整体亮度不变
+                let plane = CpuPipeline::default().layers(&pyramid, &prep, gv).unwrap();
+                for (name, c) in [("c10", 1.0f32), ("c12", 1.2)] {
+                    let look = NeutralLook::new(LOOK_EXPOSURE_EV, c, LOOK_TRANSITION);
+                    let px: Vec<[f32; 4]> = plane
+                        .data
+                        .iter()
+                        .map(|p| {
+                            let e = srgb.encode_look([p[0], p[1], p[2]], Some(&look));
+                            [e[0], e[1], e[2], p[3].clamp(0.0, 1.0)]
+                        })
+                        .collect();
+                    let path = dir.join(format!("{}_{name}.png", s.id));
+                    golden::write_png(&path, gv.width, gv.height, &px, golden::Depth::Eight);
+                }
+                if let Ok(p) = d.decode_file(&s.path, Want::JpegPreview, &CancelToken::new()) {
+                    std::fs::write(dir.join(format!("{}_camera.jpg", s.id)), p.data.bytes()).unwrap();
+                }
+            }
+        }
+        eprintln!("{row}");
+        rows.push(row);
+    }
+    if let Some(dir) = &out {
+        std::fs::write(dir.join("look_numbers.json"), serde_json::to_string_pretty(&rows).unwrap()).unwrap();
+    }
+    assert!(rows.iter().all(|r| r["repeat_identical"] == true), "同一输入连渲结果不同");
 }
 
 /// V7 的 RAW 部分：四张样张各自做坏文件，共 240 个
@@ -312,4 +547,37 @@ fn 缩略图() {
         rows.push(json!({ "sample": s.id, "size": [thumb.width, thumb.height], "ms": ms }));
     }
     eprintln!("{}", serde_json::to_string_pretty(&rows).unwrap());
+}
+
+/// 曲线的反函数（二分）：找 x 使 f(x) = y
+fn inverse_tone(look: &NeutralLook, y: f64) -> f64 {
+    let (mut lo, mut hi) = (1e-8f64, 1e4f64);
+    for _ in 0..200 {
+        let mid = (lo * hi).sqrt();
+        if f64::from(look.tone(mid as f32)) < y { lo = mid } else { hi = mid }
+    }
+    (lo * hi).sqrt()
+}
+
+/// 渲染版本 2 的输出段（测试里的副本，只用于 V10 与新版交替计时）：整体提亮 1.1 档、逐通道压肩（0.8 起），
+/// 再按同一输出转换编码；与 `pipeline::finish` 一样按行分给全部线程
+fn finish_v2(plane: &shimmer_core::source::Plane, t: &OutputTransform) -> Vec<[f32; 4]> {
+    let shoulder = |x: f32| if x <= 0.8 { x } else { 1.0 - 0.2 * (-(x - 0.8) / 0.2).exp() };
+    let gain = 1.1f32.exp2();
+    let w = plane.width as usize;
+    let mut out = vec![[0.0f32; 4]; plane.data.len()];
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let rows = (out.len() / w).div_ceil(threads);
+    std::thread::scope(|s| {
+        for (i, part) in out.chunks_mut(rows * w).enumerate() {
+            s.spawn(move || {
+                for (j, o) in part.iter_mut().enumerate() {
+                    let p = plane.data[i * rows * w + j];
+                    let e = t.encode([p[0], p[1], p[2]].map(|v| shoulder(v.max(0.0) * gain)));
+                    *o = [e[0], e[1], e[2], p[3].clamp(0.0, 1.0)];
+                }
+            });
+        }
+    });
+    out
 }

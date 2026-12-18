@@ -16,7 +16,7 @@ use crate::blend::{BlendMode, composite};
 use crate::doc::{Assets, Skipped};
 use crate::image::{Rgba8Image, parallel_rows};
 use crate::mask::MaskRaster;
-use crate::output::{OutputTransform, base_look};
+use crate::output::{NeutralLook, OutputTransform};
 use crate::source::{Plane, Pyramid, Region, SourceImage};
 
 /// 渲染算法的版本。任何会改变输出的改动（算法、系数、表的尺寸）都要加一；
@@ -25,7 +25,9 @@ use crate::source::{Plane, Pyramid, Region, SourceImage};
 ///
 /// - 1：首版（`be1b2f8`）。
 /// - 2：基础观感 `BASE_LOOK_EV` 0.5 → 1.1（RAW 默认更亮）；像素图层改按契约的 center/scale/rotation 摆放（`08d9dc3`）。
-pub const RENDER_VERSION: u32 = 2;
+/// - 3：RAW 的显示曲线换成中性曲线（CORE-20261217-01）：对亮度套 S 形曲线、三通道同比例缩放，
+///   高光在输出空间里向同亮度的灰靠拢；原来是整体提亮 1.1 档、逐通道压高光，暗部发灰、高光的鲜艳颜色会变色相。
+pub const RENDER_VERSION: u32 = 3;
 
 /// 编译好的图层：系数、蒙版、像素，按从下到上的顺序（RAW 的自定义白平衡在最前）。关闭的图层不在里面。
 #[derive(Clone)]
@@ -33,7 +35,7 @@ pub struct Prepared {
     pub layers: Vec<LayerUniform>,
     pub masks: Vec<Arc<MaskRaster>>,
     pub pixels: Vec<Arc<Plane>>,
-    /// 输出时加 RAW 的基础观感曲线
+    /// 输出时加 RAW 的中性显示曲线
     pub raw_look: bool,
     /// 每一层（含）以下的指纹，`prefix[i]` 对应 `layers[..=i]`
     pub prefix: Vec<u64>,
@@ -122,21 +124,19 @@ pub fn layer_pixel(prep: &Prepared, l: &LayerUniform, below: [f32; 3], u: f32, v
     composite(BlendMode::from_code(l.blend), below, top, amount)
 }
 
-/// 输出段的线性部分：RAW 加基础观感，其余原样（截断在编码时做）
-pub fn look(prep: &Prepared, rgb: [f32; 3]) -> [f32; 3] {
-    if prep.raw_look { base_look(rgb) } else { rgb }
+/// 输出段的显示曲线：RAW 用中性显示曲线，其余不加（截断在编码时做）
+pub fn look(prep: &Prepared) -> Option<NeutralLook> {
+    prep.raw_look.then(NeutralLook::default)
 }
 
 /// 输出段：观感 + 色彩空间转换，得到 0～1 的编码值（RGB，透明度另给）。
 pub fn finish(prep: &Prepared, plane: &Plane, transform: &OutputTransform) -> Vec<[f32; 4]> {
     let mut out = vec![[0.0f32; 4]; plane.data.len()];
     let w = plane.width as usize;
+    let look = look(prep);
     parallel_rows(&mut out, w, |row0, part| {
-        for (i, o) in part.iter_mut().enumerate() {
-            let p = plane.data[row0 * w + i];
-            let e = transform.encode(look(prep, [p[0], p[1], p[2]]));
-            *o = [e[0], e[1], e[2], p[3].clamp(0.0, 1.0)];
-        }
+        let start = row0 * w;
+        transform.encode_row(&plane.data[start..start + part.len()], part, look.as_ref());
     });
     out
 }
@@ -379,6 +379,43 @@ mod tests {
 
     fn prep(p: &Pyramid, d: &EditDocument) -> Prepared {
         prepare(d, &p.source, &Assets::new(), None).unwrap()
+    }
+
+    /// V4 的边界：单色 RAW（三通道相同、不做白平衡换算）经中性显示曲线后每个像素仍是灰的，亮度单调，0 还是 0
+    #[test]
+    fn 单色_raw_出来是灰的() {
+        use crate::color;
+        use crate::source::{RawColor, SourceColor, SourceLayout};
+        let (w, h) = (256u32, 4u32);
+        let mut v = Vec::new();
+        for _ in 0..h {
+            for x in 0..w {
+                // 0 和 2^-12 到 2^4 的对数灰阶
+                let g = if x == 0 { 0.0 } else { (x as f32 / 255.0 * 16.0 - 12.0).exp2() };
+                v.extend([g, g, g, 1.0]);
+            }
+        }
+        let raw = RawColor {
+            as_shot_mul: [1.0; 3],
+            cam_to_working: color::to_f32(&color::IDENTITY),
+            xyz_to_cam: None,
+            monochrome: true,
+        };
+        let src = SourceImage::new(w, h, SourceLayout::RgbaF32, SourceColor::Raw(raw), Arc::new(v)).unwrap();
+        let p = Pyramid::build(Arc::new(src)).unwrap();
+        let prep = prep(&p, &EditDocument::new());
+        assert!(prep.raw_look);
+        for space in OutputSpace::ALL {
+            let out =
+                CpuPipeline::default().render(&p, &prep, View::fit(w, h, w), &OutputTransform::builtin(space)).unwrap();
+            assert_eq!(out[0][..3], [0.0; 3], "{space:?}");
+            let mut last = -1.0f32;
+            for px in &out[..w as usize] {
+                assert!((px[0] - px[1]).abs() < 1e-4 && (px[1] - px[2]).abs() < 1e-4, "{space:?} {px:?}");
+                assert!(px[1] >= last && px[1] <= 1.0, "{space:?}");
+                last = px[1];
+            }
+        }
     }
     #[test]
     fn 缓存命中与不用缓存结果相同() {

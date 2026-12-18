@@ -184,6 +184,13 @@ fn report_dir() -> Option<PathBuf> {
     Some(d)
 }
 
+/// 编码值先按写 8 位参考图的同一规则量化成 8 位，再还原成 0～1：真实样张的比对用（CORE-20261217-01 T7）。
+/// 参考图本身是 8 位，量化前的小数部分只会让本次结果和参考图差出最多半级，量化后两边按同一把尺子比。
+pub fn quantize8(width: u32, height: u32, encoded: &[[f32; 4]]) -> Vec<[f32; 4]> {
+    let q = shimmer_core::pipeline::to_rgba8(width, height, encoded).data;
+    q.as_chunks::<4>().0.iter().map(|p| p.map(|v| f32::from(v) / 255.0)).collect()
+}
+
 pub fn write_png(path: &Path, width: u32, height: u32, encoded: &[[f32; 4]], depth: Depth) {
     let file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
     let mut e = png::Encoder::new(file, width, height);
