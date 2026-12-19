@@ -18,6 +18,7 @@ use engine::{Engine, Request, Status};
 use photo::{Opener, PhotoInfo};
 use serde::{Deserialize, Serialize};
 use shimmer_core::AdapterChoice;
+use shimmer_decode::DecodeCache;
 use shimmer_platform::{
     logging,
     paths::DataDirs,
@@ -150,7 +151,8 @@ struct OpenRequest {
 }
 
 /// 打开照片（CORE-20261216-02）：选一张照片 → 解码 → 换掉画面，内存文档和撤销历史从头开始。
-/// 取消选择时返回 null；打不开时返回原因（`Failure` 的说明），已经打开的照片和文档不受影响。
+/// 取消选择时返回 null；打不开时返回原因代码（`shimmer_decode::reason`，界面按语言取一句话，不给解码库的原文），
+/// 已经打开的照片和文档不受影响。
 /// 在后台线程执行（解码要几秒，系统对话框也不能在主线程上等）。
 #[tauri::command(async)]
 fn photo_open(
@@ -178,7 +180,7 @@ fn photo_open(
         picked.and_then(|f| f.into_path().ok())
     };
     let Some(path) = path else { return Ok(None) };
-    let opened = opener.open(&path).map_err(|e| e.message)?;
+    let opened = opener.open(&path).map_err(|e| e.reason.to_string())?;
     session.reset();
     shell.engine.set_photo(Arc::new(opened.photo));
     Ok(Some(opened.info))
@@ -316,7 +318,8 @@ fn main() {
                 #[cfg(debug_assertions)]
                 startup_photo: args.open.clone(),
             });
-            app.manage(Opener::new()); // CORE-20261216-02
+            // CORE-20261216-02：解码缓存放在缓存目录的 decoded 子目录（`--data-dir` 时在它里面）
+            app.manage(Opener::new(Some(DecodeCache::new(data.cache.join("decoded")))));
 
             // 网页出错没能调用 window_ready 时，也要让用户看到窗口
             std::thread::spawn(move || {

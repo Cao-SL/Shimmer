@@ -10,6 +10,40 @@ pub const PROTOCOL: u32 = 1;
 /// 一行最长多少字节。超过就当作垃圾输出，避免子进程用没有换行的输出撑爆主进程内存。
 pub const MAX_LINE: usize = 64 * 1024;
 
+/// `Reply::Failed` 的错误码。子进程自己的码取不会和 LibRaw 重叠的范围；LibRaw 的码原样转发
+/// （主进程据此给界面一个原因代码，见 `Failure::reason`）。
+pub mod code {
+    /// 不支持的格式（如 CMYK 的 JPEG、某些 TIFF 色彩类型）
+    pub const UNSUPPORTED: i32 = -300001;
+    /// 文件损坏
+    pub const CORRUPT: i32 = -300002;
+    /// 图像太大（像素数或结果大小超过上限）
+    pub const TOO_LARGE: i32 = -300003;
+    /// 色彩信息不能用
+    pub const COLOR: i32 = -300004;
+
+    /// LibRaw：不支持的文件格式（libraw_const.h 的 LIBRAW_FILE_UNSUPPORTED）
+    pub const LIBRAW_FILE_UNSUPPORTED: i32 = -2;
+    /// LibRaw：没有实现（如某些压缩方式）
+    pub const LIBRAW_NOT_IMPLEMENTED: i32 = -8;
+    /// LibRaw：内存不足
+    pub const LIBRAW_UNSUFFICIENT_MEMORY: i32 = -100007;
+    /// LibRaw：数据错误
+    pub const LIBRAW_DATA_ERROR: i32 = -100008;
+    /// LibRaw：读数据出错（从内存读，实际是数据不完整）
+    pub const LIBRAW_IO_ERROR: i32 = -100009;
+    /// LibRaw：图像太大
+    pub const LIBRAW_TOO_BIG: i32 = -100012;
+    /// LibRaw：内部内存池用完
+    pub const LIBRAW_MEMPOOL_OVERFLOW: i32 = -100013;
+    /// `shimmer-raw-sys`：LibRaw 漏出来的异常
+    pub const RAW_SYS_EXCEPTION: i32 = -200001;
+    /// `shimmer-raw-sys`：处理结果不是 1 或 3 个通道
+    pub const RAW_SYS_COLORS: i32 = -200002;
+    /// `shimmer-raw-sys`：构建时没有编进 LibRaw
+    pub const RAW_SYS_NOT_BUILT: i32 = -200100;
+}
+
 /// 主 → 子
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

@@ -19,13 +19,8 @@ static IGNORE_EOF: AtomicBool = AtomicBool::new(false);
 /// 处理一张图失败的原因：阶段、错误码、说明
 pub type Failed = (&'static str, i32, String);
 
-/// 本进程自己的错误码（LibRaw 的错误码是负的小整数，这里取不会重叠的范围）
-pub mod code {
-    pub const UNSUPPORTED: i32 = -300001;
-    pub const CORRUPT: i32 = -300002;
-    pub const TOO_LARGE: i32 = -300003;
-    pub const COLOR: i32 = -300004;
-}
+/// 本进程自己的错误码（LibRaw 的错误码是负的小整数，这里取不会重叠的范围）。定义在协议里，主进程按它给界面原因代码
+pub use shimmer_decode::proto::code;
 
 fn main() {
     shimmer_decode::quiet_crashes();

@@ -2,8 +2,9 @@ import { invoke } from '@tauri-apps/api/core'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AdjustPanel, type PreviewRequests } from './AdjustPanel.tsx' // CORE-20261216-02：按登记表生成的调整面板
 import { runBench } from './bench.ts'
-import { translator } from './i18n.ts'
+import { type MessageKey, translator } from './i18n.ts'
 import { pickLocale } from './locale.ts'
+import { openFailureReason } from './openFailure.ts'
 import { type EngineStatus, type FrameRecord, Preview, type PreviewKind } from './preview.ts'
 import { type PhotoInfo, openPhoto } from './shell.ts'
 
@@ -101,7 +102,9 @@ export function App() {
       setPhotoKey((k) => k + 1)
       setNotices(opened.warnings.map((w) => ({ kind: 'warning', text: tr('open.warning', { warning: w }) })))
     } catch (e) {
-      setNotices([{ kind: 'error', text: tr('open.failed', { reason: String(e) }) }])
+      // 外壳只给原因代码，按语言取一句话（不显示解码库的原文）
+      const reason: MessageKey = `open.reason.${openFailureReason(e)}`
+      setNotices([{ kind: 'error', text: tr('open.failed', { reason: tr(reason) }) }])
     } finally {
       setOpening(false)
     }

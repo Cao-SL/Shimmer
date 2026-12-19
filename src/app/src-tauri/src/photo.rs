@@ -1,15 +1,19 @@
 //! 空壳应用的"打开照片"（CORE-20261216-02）：解码子进程解出照片 → 建缩小图金字塔 → 交给渲染线程；
 //! 以及渲染线程按编辑文档出一帧（[`render_frame`]）。
 //!
-//! - 原图只读（铁律 1）：照片只经 `shimmer_decode::Decoder::decode_file` 以只读方式读一次，这里不写、不移动、不删除任何文件。
+//! - 原图只读（铁律 1）：照片只经 `shimmer_decode::Decoder::decode_file` 以只读方式读一次（另外算缓存的键时
+//!   以只读方式读开头和末尾各 64 KiB），这里不写、不移动、不删除照片；解码缓存只写在缓存目录里。
 //! - 隐私（铁律 7）：日志只记扩展名、尺寸、耗时和错误种类，不记路径和文件名，不记像素。
 //! - 解码子进程 `shimmer-decode-worker` 要和主程序放在同一目录（[`Config::next_to_current_exe`]）。
+//! - 解码缓存（[`DecodeCache`]）：同一张照片第二次打开时读缓存，不再解码；缓存坏了、写不进去都改为直接解码，
+//!   只记一条不含路径的警告。缓存在后台线程写，不拖慢第一帧。
 use std::{
     path::Path,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
+    thread::JoinHandle,
     time::Instant,
 };
 
@@ -26,7 +30,11 @@ use shimmer_core::{
     source::{Pyramid, SourceColor, SourceImage},
     test_image,
 };
-use shimmer_decode::{CancelToken, Config, Decoder, Failure, Format, Want};
+use shimmer_decode::{
+    CancelToken, Config, DecodeCache, Decoder, Failure, Format, Meta, Want,
+    cache::{CacheError, Key, PendingWrite, Stored},
+    reason,
+};
 
 /// 启动时、还没打开照片时画的测试图（程序生成）。长边取预览的清晰尺寸，拖动和松手的出图成本与照片相同。
 pub const TEST_IMAGE_EDGE: u32 = 2560;
@@ -49,8 +57,12 @@ fn next_id() -> u64 {
 
 impl Photo {
     fn new(source: SourceImage, is_test_image: bool) -> Result<Self> {
-        let pyramid = Arc::new(Pyramid::build(Arc::new(source))?);
-        Ok(Self { id: next_id(), pyramid, assets: Arc::new(Assets::new()), is_test_image })
+        Ok(Self::from_pyramid(Pyramid::build(Arc::new(source))?, is_test_image))
+    }
+
+    /// 已经有缩小图（读解码缓存）时直接用
+    fn from_pyramid(pyramid: Pyramid, is_test_image: bool) -> Self {
+        Self { id: next_id(), pyramid: Arc::new(pyramid), assets: Arc::new(Assets::new()), is_test_image }
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -66,7 +78,7 @@ pub fn test_photo() -> Result<Photo> {
 }
 
 /// 给界面的照片说明。
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PhotoInfo {
     /// 文件名（只给界面显示，不进日志）
@@ -105,16 +117,17 @@ impl RawWhiteBalance {
     }
 }
 
-/// 打不开：`message` 给界面（`Failure` 的 `Display`），`code` 只给日志。
+/// 打不开：`reason` 给界面（原因代码，见 `shimmer_decode::reason`，界面按语言取一句话），`code` 只给日志。
+/// 两者都不带解码库给的原文。
 #[derive(Debug, Clone)]
 pub struct OpenError {
-    pub message: String,
+    pub reason: &'static str,
     pub code: String,
 }
 
 impl OpenError {
     fn decode(f: &Failure) -> Self {
-        Self { message: f.to_string(), code: failure_code(f) }
+        Self { reason: f.reason(), code: failure_code(f) }
     }
 }
 
@@ -154,70 +167,163 @@ fn format_name(f: Format) -> &'static str {
 pub struct Opened {
     pub photo: Photo,
     pub info: PhotoInfo,
+    /// 读的解码缓存（没有解码）。应用里只记日志（在 `open_path` 里），测试据此核对
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub from_cache: bool,
+    /// 要写进解码缓存的内容（直接解码、且这种格式进缓存时才有）。由调用方决定在哪个线程写
+    pub pending: Option<PendingWrite>,
 }
 
-/// 解码一张照片并建好缩小图。失败时返回"打不开"的原因，不影响已经打开的照片。
-pub fn open_path(decoder: &mut Decoder, path: &Path, cancel: &CancelToken) -> Result<Opened, OpenError> {
+fn photo_info(path: &Path, meta: &Meta, photo: &Photo) -> PhotoInfo {
+    let (width, height) = photo.size();
+    PhotoInfo {
+        name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        format: format_name(meta.format),
+        width,
+        height,
+        raw: RawWhiteBalance::of(&photo.pyramid.source),
+        warnings: meta.warnings.clone(),
+    }
+}
+
+/// 解码缓存出的问题：记一条警告（只有错误代码），改为直接解码
+fn cache_warning(ext: &str, what: &str, e: &CacheError) {
+    log::warn!("解码缓存{what}，改为直接解码：{ext}，{e}");
+}
+
+/// 打开一张照片并建好缩小图：有解码缓存时先查缓存，命中就不解码。失败时返回"打不开"的原因，不影响已经打开的照片。
+pub fn open_path(
+    decoder: &mut Decoder,
+    cache: Option<&DecodeCache>,
+    path: &Path,
+    cancel: &CancelToken,
+) -> Result<Opened, OpenError> {
     let ext = extension(path);
     let start = Instant::now();
+    let key = cache.and_then(|_| match Key::of(path, &decoder.config.options) {
+        Ok(key) => Some(key),
+        // 照片本身不存在、读不了：后面解码会报"打不开"，这里不重复记
+        Err(e) if matches!(e.io, Some(std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied)) => None,
+        Err(e) => {
+            cache_warning(&ext, "算不出键", &e);
+            None
+        }
+    });
+    if let (Some(cache), Some(key)) = (cache, &key) {
+        match cache.load(key) {
+            Ok(Some(cached)) => {
+                let photo = Photo::from_pyramid(cached.pyramid, false);
+                let (width, height) = photo.size();
+                log::info!(
+                    "打开照片：{ext}，{width}x{height}，{}，读解码缓存 {:.0} 毫秒（{:.0} MB），提示 {} 条",
+                    format_name(cached.meta.format),
+                    ms(start),
+                    cached.bytes as f64 / 1048576.0,
+                    cached.meta.warnings.len()
+                );
+                let info = photo_info(path, &cached.meta, &photo);
+                return Ok(Opened { photo, info, from_cache: true, pending: None });
+            }
+            Ok(None) => {}
+            Err(e) => cache_warning(&ext, "不能用（已删掉）", &e),
+        }
+    }
+    let decode_start = Instant::now();
     let decoded = decoder.decode_file(path, Want::Image, cancel).map_err(|f| {
         let e = OpenError::decode(&f);
         log::warn!("打开照片失败：{ext}，{}，{:.0} 毫秒", e.code, ms(start));
         e
     })?;
-    let decode_ms = ms(start);
+    let decode_ms = ms(decode_start);
     let fail = |what: &str, e: anyhow::Error| {
+        // 不记 e 的内容：可能带着解码库给的文字
+        drop(e);
         log::warn!("打开照片失败：{ext}，{what}");
-        OpenError { message: format!("{e:#}"), code: what.into() }
+        OpenError { reason: reason::OTHER, code: what.into() }
     };
     let source = decoded.to_source().map_err(|e| fail("source", e))?;
-    let raw = RawWhiteBalance::of(&source);
     let built = Instant::now();
     let photo = Photo::new(source, false).map_err(|e| fail("pyramid", e))?;
+    let pending = match (cache, key) {
+        (Some(cache), Some(key)) => cache.prepare(key, path, &decoded.meta, photo.pyramid.clone()),
+        _ => None,
+    };
     let (width, height) = photo.size();
     log::info!(
-        "打开照片：{ext}，{width}x{height}，{}，解码 {decode_ms:.0} 毫秒，缩小图 {:.0} 毫秒，提示 {} 条",
+        "打开照片：{ext}，{width}x{height}，{}，解码 {decode_ms:.0} 毫秒，缩小图 {:.0} 毫秒，提示 {} 条，解码缓存{}",
         format_name(decoded.meta.format),
         ms(built),
-        decoded.meta.warnings.len()
+        decoded.meta.warnings.len(),
+        match (cache.is_some(), pending.is_some()) {
+            (false, _) => "未启用",
+            (true, true) => "未命中（稍后写入）",
+            (true, false) => "不收这种格式或不可用",
+        }
     );
-    let info = PhotoInfo {
-        name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        format: format_name(decoded.meta.format),
-        width,
-        height,
-        raw,
-        warnings: decoded.meta.warnings.clone(),
-    };
-    Ok(Opened { photo, info })
+    let info = photo_info(path, &decoded.meta, &photo);
+    Ok(Opened { photo, info, from_cache: false, pending })
+}
+
+/// 写一条解码缓存并记日志（不含路径）。在后台线程里调用。
+pub fn write_cache(pending: PendingWrite, ext: &str) {
+    match pending.write() {
+        Ok(Stored::Written { bytes, elapsed, evicted }) => log::info!(
+            "解码缓存：已写入 {ext}，{:.0} MB，{:.0} 毫秒；按上限删掉旧条目 {} 条，正在使用删不掉 {} 条，废弃临时文件 {} 个",
+            bytes as f64 / 1048576.0,
+            elapsed.as_secs_f64() * 1000.0,
+            evicted.removed,
+            evicted.busy,
+            evicted.stale_temp
+        ),
+        Ok(Stored::Skipped(why)) => log::info!("解码缓存：没有写入 {ext}（{why}）"),
+        Err(e) => log::warn!("解码缓存写入失败，不影响使用：{ext}，{e}"),
+    }
 }
 
 /// 应用里共用的一个解码器：子进程按需启动、复用，出错时换新的（见 `shimmer_decode::Decoder`）。
 pub struct Opener {
     decoder: Mutex<Option<Decoder>>,
+    cache: Option<DecodeCache>,
+    /// 正在后台写的解码缓存。同一时间只写一条（写的时候照片一直占着内存）
+    writer: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Opener {
-    pub fn new() -> Self {
+    /// `cache` 为 None 时不用解码缓存
+    pub fn new(cache: Option<DecodeCache>) -> Self {
         match Config::next_to_current_exe() {
             Ok(c) if c.worker.is_file() => log::info!("解码子进程在主程序旁边"),
             // 不记路径：路径里可能有用户名
             _ => log::warn!("主程序所在目录里没有解码子进程 shimmer-decode-worker，照片会打不开"),
         }
-        Self { decoder: Mutex::new(None) }
+        Self { decoder: Mutex::new(None), cache, writer: Mutex::new(None) }
     }
 
-    /// 同一时间只解一张；第二个请求排队。
+    /// 同一时间只解一张；第二个请求排队。没命中解码缓存时，解码完在后台线程写缓存。
     pub fn open(&self, path: &Path) -> Result<Opened, OpenError> {
         let mut slot = self.decoder.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
             let config = Config::next_to_current_exe()
-                .map_err(|e| OpenError {
-                    message: format!("找不到主程序的位置：{e}"), code: "workerPath".into()
-                })?;
+                .map_err(|_| OpenError { reason: reason::DECODER_UNAVAILABLE, code: "workerPath".into() })?;
             *slot = Some(Decoder::new(config));
         }
-        open_path(slot.as_mut().expect("刚放进去"), path, &CancelToken::new())
+        let mut opened = open_path(slot.as_mut().expect("刚放进去"), self.cache.as_ref(), path, &CancelToken::new())?;
+        if let Some(pending) = opened.pending.take() {
+            let mut writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+            // 上一条还没写完就等它写完（一般早就写完了：这张照片的解码比写缓存慢）
+            if let Some(previous) = writer.take() {
+                let _ = previous.join();
+            }
+            let ext = extension(path);
+            let spawned = std::thread::Builder::new()
+                .name("decode-cache-writer".into())
+                .spawn(move || write_cache(pending, &ext));
+            match spawned {
+                Ok(handle) => *writer = Some(handle),
+                Err(_) => log::warn!("解码缓存：起不了写入线程，这次不写"),
+            }
+        }
+        Ok(opened)
     }
 }
 
@@ -327,7 +433,7 @@ mod tests {
         let display = OutputTransform::builtin(OutputSpace::Srgb);
         let mut pipeline = cpu();
 
-        let opened = open_path(&mut d, &good, &CancelToken::new()).expect("程序生成的 PNG 应能打开");
+        let opened = open_path(&mut d, None, &good, &CancelToken::new()).expect("程序生成的 PNG 应能打开");
         assert_eq!((opened.info.width, opened.info.height, opened.info.format), (320, 200, "png"));
         assert_eq!(opened.info.name, "gradient.png");
         assert!(opened.info.raw.is_none() && opened.info.warnings.is_empty());
@@ -346,10 +452,10 @@ mod tests {
         let (frame_small, _) = render_frame(&mut pipeline, &opened.photo, &doc, 160, &display).unwrap();
         assert_eq!((frame_small.width, frame_small.height), (160, 100), "拖动时的小图");
 
-        let failed = open_path(&mut d, &bad, &CancelToken::new()).err().expect("坏文件应打不开");
-        assert!(!failed.message.is_empty() && !failed.code.is_empty());
+        let failed = open_path(&mut d, None, &bad, &CancelToken::new()).err().expect("坏文件应打不开");
+        assert!(reason::ALL.contains(&failed.reason) && !failed.code.is_empty());
 
-        let again = open_path(&mut d, &good, &CancelToken::new()).expect("坏文件之后还能再打开别的照片");
+        let again = open_path(&mut d, None, &good, &CancelToken::new()).expect("坏文件之后还能再打开别的照片");
         assert_eq!((again.info.width, again.info.height), (320, 200));
         assert_ne!(again.photo.id, opened.photo.id);
 
@@ -364,11 +470,13 @@ mod tests {
     fn 不存在的文件和空文件打不开() {
         let dir = temp_dir("missing");
         let mut d = decoder();
-        let missing = open_path(&mut d, &dir.join("没有这个文件.png"), &CancelToken::new()).err().unwrap();
+        let missing = open_path(&mut d, None, &dir.join("没有这个文件.png"), &CancelToken::new()).err().unwrap();
         assert_eq!(missing.code, "io");
+        assert_eq!(missing.reason, reason::UNREADABLE);
         let empty = dir.join("empty.png");
         std::fs::write(&empty, []).unwrap();
-        assert_eq!(open_path(&mut d, &empty, &CancelToken::new()).err().unwrap().code, "empty");
+        let e = open_path(&mut d, None, &empty, &CancelToken::new()).err().unwrap();
+        assert_eq!((e.code.as_str(), e.reason), ("empty", reason::CORRUPT));
         remove(&empty);
         let _ = std::fs::remove_dir(&dir);
     }
@@ -399,6 +507,197 @@ mod tests {
             failure_code(&Failure::Rejected { stage: "s".into(), code: -300002, message: "x".into() }),
             "rejected -300002"
         );
+    }
+
+    /// 测试里收集日志（所有测试共用一个，按内容过滤）
+    fn captured_logs() -> &'static Mutex<Vec<String>> {
+        struct Capture;
+        static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        impl log::Log for Capture {
+            fn enabled(&self, _: &log::Metadata) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record) {
+                LINES.lock().unwrap_or_else(|e| e.into_inner()).push(record.args().to_string());
+            }
+            fn flush(&self) {}
+        }
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            if log::set_logger(&Capture).is_ok() {
+                log::set_max_level(log::LevelFilter::Trace);
+            }
+        });
+        &LINES
+    }
+
+    /// 一张照片打开两次：第一次解码并写缓存，第二次读缓存。照片源、缩小图、色彩信息、照片说明、出的一帧都逐字节相同。
+    fn assert_hit_equals_miss(cache: &DecodeCache, path: &Path, edges: &[u32]) -> (Opened, Opened) {
+        let mut d = decoder();
+        let miss = open_path(&mut d, Some(cache), path, &CancelToken::new()).expect("应能打开");
+        assert!(!miss.from_cache);
+        let mut miss = miss;
+        let pending = miss.pending.take().expect("没命中时要写缓存");
+        assert!(matches!(write_cache_sync(pending), Stored::Written { .. }));
+        // 换一个解码器（子进程都不用起）：命中时不解码
+        let mut d2 = decoder();
+        let hit = open_path(&mut d2, Some(cache), path, &CancelToken::new()).expect("应能打开");
+        assert!(hit.from_cache && hit.pending.is_none());
+        assert_eq!(d2.stats.started, 0, "命中时不启动解码子进程");
+        assert_eq!(hit.info, miss.info, "照片说明相同（含 RAW 的色温、色调）");
+        let (a, b) = (&miss.photo.pyramid, &hit.photo.pyramid);
+        assert_eq!(
+            (a.source.width, a.source.height, a.source.layout),
+            (b.source.width, b.source.height, b.source.layout)
+        );
+        assert_eq!(a.source.color, b.source.color);
+        assert!(a.source.bytes() == b.source.bytes(), "整图像素逐字节相同");
+        assert_eq!(a.levels.len(), b.levels.len());
+        for (x, y) in a.levels.iter().zip(&b.levels) {
+            assert_eq!((x.width, x.height), (y.width, y.height));
+            let bits = |d: &[[f32; 4]]| d.iter().flatten().map(|v| v.to_bits()).collect::<Vec<u32>>();
+            assert!(bits(&x.data) == bits(&y.data), "缩小图逐字节相同");
+        }
+        let display = OutputTransform::builtin(OutputSpace::Srgb);
+        let mut pipeline = cpu();
+        let doc = EditDocument::new();
+        for &edge in edges {
+            let (fa, _) = render_frame(&mut pipeline, &miss.photo, &doc, edge, &display).unwrap();
+            let (fb, _) = render_frame(&mut pipeline, &hit.photo, &doc, edge, &display).unwrap();
+            assert_eq!((fa.width, fa.height), (fb.width, fb.height));
+            assert!(fa.data == fb.data, "长边 {edge} 的一帧逐字节相同");
+        }
+        (miss, hit)
+    }
+
+    fn write_cache_sync(pending: PendingWrite) -> Stored {
+        pending.write().expect("写缓存")
+    }
+
+    /// 程序生成的 PNG（默认不缓存这种格式，测试里明确打开）；日志里没有路径和文件名；原图不变
+    #[test]
+    fn 解码缓存_命中与不命中逐字节相同_日志不含路径() {
+        let logs = captured_logs();
+        let dir = temp_dir("cache-hit");
+        let photo = dir.join("隐私文件名-secret.png");
+        write_read_only(&photo, &gradient_png(2900, 300));
+        let before = (std::fs::read(&photo).unwrap(), std::fs::metadata(&photo).unwrap().modified().unwrap());
+        let cache_dir = dir.join("cache");
+        let cache =
+            DecodeCache::with_limits(cache_dir.clone(), shimmer_decode::cache::DEFAULT_MAX_BYTES, &[Format::Png]);
+        let (_, hit) = assert_hit_equals_miss(&cache, &photo, &[2560, 1000, 300, 2900]);
+        assert_eq!(hit.photo.pyramid.levels.len(), 3);
+        assert_eq!(hit.info.name, "隐私文件名-secret.png", "界面上照常显示文件名");
+        // 默认设置四种格式都收；只收 RAW 时 PNG 不写缓存
+        let mut d = decoder();
+        let default = DecodeCache::new(dir.join("default"));
+        let opened = open_path(&mut d, Some(&default), &photo, &CancelToken::new()).unwrap();
+        assert!(!opened.from_cache && opened.pending.is_some());
+        let raw_only =
+            DecodeCache::with_limits(dir.join("raw-only"), shimmer_decode::cache::DEFAULT_MAX_BYTES, &[Format::Raw]);
+        let opened = open_path(&mut d, Some(&raw_only), &photo, &CancelToken::new()).unwrap();
+        assert!(!opened.from_cache && opened.pending.is_none());
+
+        assert_eq!(
+            (std::fs::read(&photo).unwrap(), std::fs::metadata(&photo).unwrap().modified().unwrap()),
+            before,
+            "原图只读"
+        );
+        let names: Vec<String> = std::fs::read_dir(&cache_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names.len(), 1);
+        assert!(names.iter().all(|n| !n.contains("secret") && !n.contains("隐私")), "{names:?}");
+        let lines = logs.lock().unwrap().clone();
+        assert!(lines.iter().any(|l| l.contains("读解码缓存")), "命中要记日志");
+        let dir_text = dir.to_string_lossy().into_owned();
+        for l in &lines {
+            assert!(
+                !l.contains("secret") && !l.contains("隐私") && !l.contains(&dir_text),
+                "日志里有路径或文件名：{l}"
+            );
+        }
+        // 先放下映射着缓存文件的照片，才删得掉
+        drop(hit);
+        cache.clear();
+        remove(&photo);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 缓存目录写不进去（路径其实是个普通文件）、缓存文件坏了：照样能打开，只记一条警告
+    #[test]
+    fn 解码缓存坏了或写不进去照样打开() {
+        let logs = captured_logs();
+        let dir = temp_dir("cache-broken");
+        let photo = dir.join("g.png");
+        write_read_only(&photo, &gradient_png(400, 300));
+        let not_dir = dir.join("cache-is-a-file");
+        std::fs::write(&not_dir, b"x").unwrap();
+        let cache = DecodeCache::with_limits(not_dir.clone(), 1 << 30, &[Format::Png]);
+        let mut d = decoder();
+        let mut opened = open_path(&mut d, Some(&cache), &photo, &CancelToken::new()).expect("照样打开");
+        assert!(!opened.from_cache);
+        write_cache(opened.pending.take().unwrap(), ".png");
+        assert!(
+            logs.lock().unwrap().iter().any(|l| l.starts_with("解码缓存写入失败") && l.contains("mkdir")),
+            "写不进去记一条警告"
+        );
+        assert!(open_path(&mut d, Some(&cache), &photo, &CancelToken::new()).is_ok());
+
+        // 写好的缓存文件被截断：改为直接解码，坏文件删掉，之后重建
+        let good_dir = dir.join("cache");
+        let cache = DecodeCache::with_limits(good_dir.clone(), 1 << 30, &[Format::Png]);
+        let mut first = open_path(&mut d, Some(&cache), &photo, &CancelToken::new()).unwrap();
+        write_cache_sync(first.pending.take().unwrap());
+        let entry = std::fs::read_dir(&good_dir).unwrap().next().unwrap().unwrap().path();
+        let bytes = std::fs::read(&entry).unwrap();
+        std::fs::write(&entry, &bytes[..bytes.len() - 100]).unwrap();
+        let mut again = open_path(&mut d, Some(&cache), &photo, &CancelToken::new()).expect("坏缓存照样打开");
+        assert!(!again.from_cache);
+        assert!(logs.lock().unwrap().iter().any(|l| l.starts_with("解码缓存不能用") && l.contains("truncated")));
+        write_cache_sync(again.pending.take().unwrap());
+        assert!(open_path(&mut d, Some(&cache), &photo, &CancelToken::new()).unwrap().from_cache, "重建之后命中");
+        cache.clear();
+        remove(&photo);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 真 RAW（要样张）：命中与不命中逐字节相同，含 RAW 的色温、色调。记下两次的耗时。
+    /// `SHIMMER_SAMPLES_DIR` 指向样张目录；用其中的 sony-a7m5.ARW。
+    #[test]
+    #[ignore = "要样张"]
+    fn 解码缓存_真_raw_命中与不命中逐字节相同() {
+        let Some(samples) = std::env::var_os("SHIMMER_SAMPLES_DIR") else { panic!("没有设 SHIMMER_SAMPLES_DIR") };
+        let photo = PathBuf::from(samples).join("sony-a7m5.ARW");
+        assert!(photo.is_file(), "样张目录里没有 sony-a7m5.ARW");
+        let dir = temp_dir("cache-raw");
+        let cache = DecodeCache::new(dir.join("cache"));
+        let started = Instant::now();
+        let (miss, hit) = assert_hit_equals_miss(&cache, &photo, &[2560, 1280]);
+        assert!(miss.info.raw.is_some() && miss.info.format == "raw");
+        eprintln!("两次打开和核对共 {:.0} 毫秒；缓存 {} 字节", ms(started), cache.usage());
+        drop((miss, hit));
+        cache.clear();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 打不开时给界面的原因代码，界面的每种语言里都有一句话（界面的 openFailure.ts 列的也是这几个）
+    #[test]
+    fn 打不开的原因代码在界面语言文件里都有() {
+        let ui = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../ui");
+        let list = std::fs::read_to_string(ui.join("src/openFailure.ts")).unwrap();
+        for locale in ["zh-CN", "en"] {
+            let text = std::fs::read_to_string(ui.join(format!("locales/{locale}.json"))).unwrap();
+            let table: serde_json::Value = serde_json::from_str(&text).unwrap();
+            for r in reason::ALL {
+                assert!(
+                    table[format!("open.reason.{r}")].as_str().is_some_and(|s| !s.trim().is_empty()),
+                    "{locale} 缺 {r}"
+                );
+                assert!(list.contains(&format!("'{r}'")), "openFailure.ts 缺 {r}");
+            }
+        }
     }
 
     #[test]

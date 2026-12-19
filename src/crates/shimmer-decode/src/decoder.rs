@@ -127,6 +127,58 @@ impl std::fmt::Display for Failure {
 
 impl std::error::Error for Failure {}
 
+/// "这张照片打不开"的原因代码，给界面按语言取一句话（界面的 `open.reason.*`）。
+/// 稳定的英文代码，不带任何解码库给的原文。
+pub mod reason {
+    /// 不支持这种文件格式
+    pub const UNSUPPORTED: &str = "unsupported";
+    /// 文件已损坏或不完整（含空文件）
+    pub const CORRUPT: &str = "corrupt";
+    /// 文件不存在或读不了
+    pub const UNREADABLE: &str = "unreadable";
+    /// 图像太大
+    pub const TOO_LARGE: &str = "tooLarge";
+    /// 解码超时
+    pub const TIMEOUT: &str = "timeout";
+    /// 解码程序不可用（找不到、起不来）
+    pub const DECODER_UNAVAILABLE: &str = "decoderUnavailable";
+    /// 内存不足
+    pub const OUT_OF_MEMORY: &str = "outOfMemory";
+    /// 其他
+    pub const OTHER: &str = "other";
+    /// 全部代码（界面的语言文件里每个都要有一句）
+    pub const ALL: [&str; 8] =
+        [UNSUPPORTED, CORRUPT, UNREADABLE, TOO_LARGE, TIMEOUT, DECODER_UNAVAILABLE, OUT_OF_MEMORY, OTHER];
+}
+
+impl Failure {
+    /// 给界面的原因代码（见 [`reason`]）
+    pub fn reason(&self) -> &'static str {
+        use crate::proto::code;
+        match self {
+            Self::EmptyInput => reason::CORRUPT,
+            Self::Io(_) => reason::UNREADABLE,
+            Self::Rejected { code, .. } => match *code {
+                code::UNSUPPORTED
+                | code::LIBRAW_FILE_UNSUPPORTED
+                | code::LIBRAW_NOT_IMPLEMENTED
+                | code::RAW_SYS_COLORS
+                | code::RAW_SYS_NOT_BUILT => reason::UNSUPPORTED,
+                code::CORRUPT | code::LIBRAW_DATA_ERROR | code::LIBRAW_IO_ERROR | code::RAW_SYS_EXCEPTION => {
+                    reason::CORRUPT
+                }
+                code::TOO_LARGE | code::LIBRAW_TOO_BIG | code::LIBRAW_MEMPOOL_OVERFLOW => reason::TOO_LARGE,
+                code::LIBRAW_UNSUFFICIENT_MEMORY => reason::OUT_OF_MEMORY,
+                _ => reason::OTHER,
+            },
+            Self::TimedOut { .. } => reason::TIMEOUT,
+            Self::Unavailable(_) => reason::DECODER_UNAVAILABLE,
+            Self::Resource(_) => reason::OUT_OF_MEMORY,
+            Self::Crashed { .. } | Self::Cancelled | Self::BadReply(_) => reason::OTHER,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Stats {
     pub started: u32,
@@ -580,7 +632,8 @@ fn check_done(want: Want, width: u32, height: u32, layout: Layout, meta: &Meta, 
 }
 
 /// 子进程给的文字会进界面和日志，限制长度和条数
-fn sanitize_meta(meta: &mut Meta) {
+/// 截短说明里的文字、限制提示条数。做两次和做一次结果相同（读缓存时会再做一次）。
+pub(crate) fn sanitize_meta(meta: &mut Meta) {
     for s in [
         &mut meta.make,
         &mut meta.model,
@@ -647,6 +700,26 @@ mod tests {
         assert!(matches!(events(&vec![b'x'; MAX_LINE * 3])[..], [Event::Garbage(_)]));
         assert!(matches!(events(b"{\"type\":\"need")[..], [Event::Garbage(_)]));
         assert!(matches!(events(b"")[..], [Event::Closed]));
+    }
+
+    #[test]
+    fn 打不开的原因代码() {
+        let rejected = |code| Failure::Rejected { stage: "open".into(), code, message: "x".into() };
+        assert_eq!(rejected(-2).reason(), reason::UNSUPPORTED);
+        assert_eq!(rejected(-300001).reason(), reason::UNSUPPORTED);
+        assert_eq!(rejected(-300002).reason(), reason::CORRUPT);
+        assert_eq!(rejected(-100008).reason(), reason::CORRUPT);
+        assert_eq!(rejected(-300003).reason(), reason::TOO_LARGE);
+        assert_eq!(rejected(-100007).reason(), reason::OUT_OF_MEMORY);
+        assert_eq!(rejected(12345).reason(), reason::OTHER);
+        assert_eq!(Failure::EmptyInput.reason(), reason::CORRUPT);
+        assert_eq!(Failure::Io("NotFound".into()).reason(), reason::UNREADABLE);
+        assert_eq!(Failure::TimedOut { stage: "s".into() }.reason(), reason::TIMEOUT);
+        assert_eq!(Failure::Unavailable("x".into()).reason(), reason::DECODER_UNAVAILABLE);
+        assert_eq!(Failure::Crashed { exit_code: None, stage: "s".into() }.reason(), reason::OTHER);
+        for r in reason::ALL {
+            assert!(!r.is_empty() && r.chars().all(|c| c.is_ascii_alphabetic()), "{r}");
+        }
     }
 
     #[test]

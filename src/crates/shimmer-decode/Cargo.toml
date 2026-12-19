@@ -12,12 +12,15 @@ license-file.workspace = true
 name = "shimmer-decode-worker"
 path = "src/worker/main.rs"
 
-# 库（主进程一侧）只用到 anyhow、log、serde、serde_json、shimmer-core、shimmer-contract 和平台库；其余只在子进程里用（sha2 只在测试里核对样张）
+# 库（主进程一侧）只用到 anyhow、log、serde、serde_json、shimmer-core、shimmer-contract、sha2、bytemuck 和平台库；
+# 其余只在子进程里用。sha2、bytemuck 是工作区已有的依赖：解码缓存算键和校验、按字节读写像素
 [dependencies]
 anyhow.workspace = true
+bytemuck.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 shimmer-core.workspace = true
 # 缩略图按空编辑文档出图
 shimmer-contract.workspace = true
@@ -33,9 +36,6 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
-
-[dev-dependencies]
-sha2.workspace = true
 
 [lints]
 workspace = true
