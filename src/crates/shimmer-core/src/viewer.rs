@@ -11,13 +11,14 @@
 //!
 //! 界面的实时预览不走这里，走平台的预览呈现（`PreviewPresenter`）；这里给测试和 AI 用。
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use shimmer_contract::command::{Clipping, Histogram, MeanColor, Measurements, PixelFormat, PreviewImage};
 use shimmer_contract::document::Rect;
 use shimmer_contract::error::{CommandError, ErrorCode};
 use shimmer_contract::registry::Registry;
-use shimmer_contract::{EditDocument, Metric, Viewer};
+use shimmer_contract::{EditDocument, Metric, Stage, Viewer};
 
 use crate::doc::{Assets, IMPLEMENTED, Skipped};
 use crate::gpu::AdapterChoice;
@@ -213,15 +214,33 @@ impl PhotoViewer {
     }
 }
 
+/// 契约的 `stage` 换成内核的说法（CORE-20261216-02 合入 N05 后适配）：
+/// - 修图结果：文档原样；
+/// - 处理到某一层：文档原样，只做到这一层；
+/// - 原图：冲洗设置取默认值、只有空的基础调整图层的文档（输出几何照抄；内核还没有实现输出几何，照样跳过）。
+fn staged<'a>(document: &'a EditDocument, stage: &'a Stage) -> (Cow<'a, EditDocument>, Option<&'a str>) {
+    match stage {
+        Stage::Full => (Cow::Borrowed(document), None),
+        Stage::UpToLayer { layer_id } => (Cow::Borrowed(document), Some(layer_id.as_str())),
+        Stage::Original => {
+            let mut original = EditDocument::new();
+            original.geometry = document.geometry.clone();
+            original.canvas = document.canvas;
+            (Cow::Owned(original), None)
+        }
+    }
+}
+
 impl Viewer for PhotoViewer {
     fn render_preview(
         &mut self,
         document: &EditDocument,
         region: &Rect,
         size: (u32, u32),
-        up_to_layer: Option<&str>,
+        stage: &Stage,
     ) -> Result<PreviewImage, CommandError> {
-        self.preview(document, region, size, up_to_layer)
+        let (document, up_to_layer) = staged(document, stage);
+        self.preview(&document, region, size, up_to_layer)
     }
 
     fn measure(
@@ -229,9 +248,10 @@ impl Viewer for PhotoViewer {
         document: &EditDocument,
         region: &Rect,
         metrics: &[Metric],
-        up_to_layer: Option<&str>,
+        stage: &Stage,
     ) -> Result<Measurements, CommandError> {
-        self.measurements(document, region, metrics, up_to_layer)
+        let (document, up_to_layer) = staged(document, stage);
+        self.measurements(&document, region, metrics, up_to_layer)
     }
 }
 
@@ -307,10 +327,31 @@ mod tests {
         let c = direct_m.unwrap().clipping.unwrap();
         assert_eq!(m["measurements"]["clipping"]["over"].as_f64().unwrap(), c.over);
 
-        // 只画到基础图层：不去色
-        let m = call(&mut e, r#"{"cmd":"measure","metrics":[{"metric":"meanColor"}],"upToLayer":"base"}"#);
+        // 只画到基础图层：不去色（N05 合入后"看哪一步"改用 stage 字段）
+        let m = call(
+            &mut e,
+            r#"{"cmd":"measure","metrics":[{"metric":"meanColor"}],"stage":{"kind":"upToLayer","layerId":"base"}}"#,
+        );
         let mean = &m["measurements"]["meanColor"]["srgb8"];
         assert_ne!(mean[0], mean[2]);
+    }
+
+    /// CORE-20261216-02：stage 为原图时不做任何调整，与空文档的结果相同
+    #[test]
+    fn 看原图() {
+        let mut e = engine();
+        let cmd = |stage: &str| {
+            format!(
+                r#"{{"cmd":"measure","metrics":[{{"metric":"meanColor"}},{{"metric":"histogram","bins":16}}]{stage}}}"#
+            )
+        };
+        let original = call(&mut e, &cmd(r#","stage":{"kind":"original"}"#));
+        let full = call(&mut e, &cmd(""));
+        assert_ne!(original, full, "文档里有调整，修图结果和原图不同");
+        let pyramid = Arc::new(Pyramid::build(Arc::new(synth::checker())).unwrap());
+        let mut plain = Engine::new(Arc::new(registry()));
+        plain.set_viewer(Box::new(PhotoViewer::new(pyramid, Arc::new(Assets::new()), false)));
+        assert_eq!(original, call(&mut plain, &cmd("")));
     }
 
     #[test]

@@ -106,6 +106,7 @@ fn 超大数和非数字() {
             enabled: None,
             source: None,
             target: None,
+            coalesce: None,
         };
         let before = e.document().clone();
         assert_eq!(e.execute(&cmd).unwrap_err().code, ErrorCode::NotFinite);
@@ -117,6 +118,7 @@ fn 超大数和非数字() {
             opacity: Some(v),
             blend_mode: None,
             pixel: None,
+            coalesce: None,
         };
         assert!(e.execute(&cmd).is_err());
     }

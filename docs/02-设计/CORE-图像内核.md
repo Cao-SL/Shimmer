@@ -1,7 +1,7 @@
 # CORE 图像内核设计
 
 > 来源：`CORE-20261216-02`（图像内核 v1）；RAW 的显示曲线和色卡色差来自 `CORE-20261217-01`。本文写当前有效的设计，给 N08（主界面）、N09（导出）和以后改内核的人看。
-> 状态：第一段（解码、色彩、调整、图层、金样）和第二段的内核部分（接契约的编辑文档、登记表、"看"类命令、缩略图）已实现；空壳应用未做。
+> 状态：第一段（解码、色彩、调整、图层、金样）和第二段的内核部分（接契约的编辑文档、登记表、"看"类命令、缩略图）已实现；空壳应用的"打开照片"、按登记表生成的滑块面板和"打不开"的提示已做（外壳一侧的做法见 `ARCH-架构总览.md` 1.10），在空壳应用里的实机验收（`CORE-20261216-02` 的 V11）2026-12-19 已做。
 
 ## 1. 模块划分
 
@@ -163,7 +163,8 @@
 | 蒙版 | 只有位图部分（`bitmap`，资产须是灰度 PNG，彩色的跳过整层，记 `badAsset`；铺满整张原图，即契约说的画布，本版画布固定为整张原图）；有其他形状的部分时跳过整层（`notImplemented`），没有任何部分时什么都没选中，这一层不起作用 |
 | 不认识的图层种类、混合模式、蒙版形状 | 跳过整层（`unknown`） |
 | `geometry`（裁剪、旋转、翻转）、`canvas` | 跳过（`notImplemented`），按整张原图渲染 |
-| `upToLayer` | 只做到这一层（含）；编号不存在时报错 |
+| `up_to_layer`（`prepare` 的参数） | 只做到这一层（含）；编号不存在时报错 |
+| 契约"看"类命令的 `stage`（N05 合入后，`viewer.rs` 的 `staged`） | `full`：文档原样；`upToLayer`：传给 `up_to_layer`；`original`：换成冲洗设置取默认值、只有空的基础调整图层的文档（输出几何照抄，本版照样跳过） |
 
 跳过的项列在 `Prepared.skipped`（图层编号、操作编号、原因代码、内容），渲染照常进行，不报错。蒙版的结果按（形状、资产、羽化、原图尺寸）缓存在 `Assets` 里，拖滑块时不重算。
 
@@ -181,7 +182,7 @@
 | `pipeline::prepare(&EditDocument, &source, &assets, up_to_layer)` → `Prepared` | 每次编辑后编一次 |
 | `pipeline::CpuPipeline::render(..)`；`gpu_pipeline::AutoPipeline::render(..)`、`name()`、`last_gpu_error` | 界面的实时预览（平台的 `PreviewPresenter` 用）：`View::fit` 整图、或 `View { region, width, height }` 取一块 |
 | `viewer::PhotoViewer`（实现契约的 `Viewer`）：`Engine::set_viewer(Box::new(viewer))`；`status()`、`on_status_change(..)`、`skipped()` | 测试和 AI 的 `renderPreview`、`measure`；渲染器状态（GPU / CPU 和原因）及变化通知 |
-| `viewer::registry()` | 契约内置登记表，标好内核已实现的操作 |
+| `viewer::registry()` | 契约内置登记表，标好内核已实现的操作（空壳应用的内存文档用它，界面据 `implemented` 生成滑块） |
 | `pipeline::render_tiles(&pyramid, &prep, &transform, rows, 0, sink)` | 导出全尺寸（N09） |
 | `pipeline::to_rgba8`、`to_rgba16` | 量化 |
 | `output::OutputTransform::builtin(OutputSpace)`、`from_icc(bytes, name)`；`OutputSpace::icc()` | 显示和导出的色彩空间；导出时嵌入的配置文件 |
@@ -212,3 +213,5 @@
 - 有损 DNG、deflate 压缩 DNG、JPEG XL DNG、Sigma X3F：LibRaw 编译时没有开相应的库，打不开。
 - macOS：LibRaw 没有 OpenMP（苹果的 clang 不带），解码单线程；子进程的内存上限没有实现。**macOS 未验证**。
 - GPU：只在软件渲染（WARP）上验证过，真显卡**待实测**。
+- 旧的 N04 渲染器（`AutoRenderer`、`CpuRenderer`、`GpuRenderer`、`Params`、`PreviewSource`）从 `CORE-20261216-02` 接空壳应用起不再被应用使用（应用改走 `prepare` + `AutoPipeline`），代码仍在 `shimmer-core` 里，删除另行安排。
+- 解码器的失败说明（`Failure` 的 `Display`）和警告只有中文，英文界面上也显示中文原因。

@@ -73,6 +73,8 @@ pub enum ErrorCode {
     NotImplemented,
     /// 内核在处理"看"类命令时出错。
     ViewerFailed,
+    /// 找不到指定的文档（外壳按照片和版本编号找文档时）。
+    UnknownDocument,
 }
 
 impl ErrorCode {
@@ -110,6 +112,7 @@ impl ErrorCode {
             Self::NothingToRedo => "nothingToRedo",
             Self::NotImplemented => "notImplemented",
             Self::ViewerFailed => "viewerFailed",
+            Self::UnknownDocument => "unknownDocument",
         }
     }
 }
@@ -252,6 +255,7 @@ mod tests {
             ErrorCode::NothingToRedo,
             ErrorCode::NotImplemented,
             ErrorCode::ViewerFailed,
+            ErrorCode::UnknownDocument,
         ];
         for code in all {
             assert_eq!(serde_json::to_value(code).unwrap(), Value::String(code.as_str().into()));
