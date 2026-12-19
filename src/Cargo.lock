@@ -2787,6 +2787,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "shimmer-contract",
  "shimmer-core",
  "shimmer-platform",
  "tauri",

@@ -95,10 +95,11 @@ pub enum Compat {
 }
 
 /// 打开后能不能改。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "mode", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Access {
     /// 可以修改和保存。
+    #[default]
     Editable,
     /// 只读：不能修改，也不能写回文件。
     ReadOnly {

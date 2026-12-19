@@ -8,6 +8,9 @@
       "changed": true,
       "canUndo": true,
       "canRedo": false,
+      "access": {
+        "mode": "editable"
+      },
       "createdIds": [
         "op1"
       ]
@@ -21,7 +24,10 @@
       "revision": 2,
       "changed": true,
       "canUndo": true,
-      "canRedo": false
+      "canRedo": false,
+      "access": {
+        "mode": "editable"
+      }
     }
   },
   {
@@ -33,6 +39,9 @@
       "changed": true,
       "canUndo": true,
       "canRedo": false,
+      "access": {
+        "mode": "editable"
+      },
       "createdIds": [
         "sky"
       ]
@@ -47,6 +56,9 @@
       "changed": true,
       "canUndo": true,
       "canRedo": false,
+      "access": {
+        "mode": "editable"
+      },
       "createdIds": [
         "op2"
       ]
@@ -60,7 +72,10 @@
       "revision": 5,
       "changed": true,
       "canUndo": true,
-      "canRedo": false
+      "canRedo": false,
+      "access": {
+        "mode": "editable"
+      }
     }
   },
   {
@@ -72,6 +87,9 @@
       "changed": true,
       "canUndo": true,
       "canRedo": false,
+      "access": {
+        "mode": "editable"
+      },
       "createdIds": [
         "L3"
       ]
@@ -86,6 +104,9 @@
       "changed": true,
       "canUndo": true,
       "canRedo": false,
+      "access": {
+        "mode": "editable"
+      },
       "createdIds": [
         "op4"
       ]
@@ -99,7 +120,10 @@
       "revision": 8,
       "changed": true,
       "canUndo": true,
-      "canRedo": false
+      "canRedo": false,
+      "access": {
+        "mode": "editable"
+      }
     }
   },
   {
@@ -110,7 +134,10 @@
       "revision": 9,
       "changed": true,
       "canUndo": true,
-      "canRedo": false
+      "canRedo": false,
+      "access": {
+        "mode": "editable"
+      }
     }
   },
   {
@@ -121,7 +148,10 @@
       "revision": 10,
       "changed": true,
       "canUndo": true,
-      "canRedo": false
+      "canRedo": false,
+      "access": {
+        "mode": "editable"
+      }
     }
   },
   {
@@ -133,6 +163,9 @@
       "changed": true,
       "canUndo": true,
       "canRedo": false,
+      "access": {
+        "mode": "editable"
+      },
       "createdIds": [
         "fix"
       ]
@@ -146,7 +179,10 @@
       "revision": 12,
       "changed": true,
       "canUndo": true,
-      "canRedo": false
+      "canRedo": false,
+      "access": {
+        "mode": "editable"
+      }
     }
   },
   {
@@ -157,7 +193,10 @@
       "revision": 13,
       "changed": true,
       "canUndo": true,
-      "canRedo": true
+      "canRedo": true,
+      "access": {
+        "mode": "editable"
+      }
     }
   },
   {
@@ -168,7 +207,10 @@
       "revision": 14,
       "changed": true,
       "canUndo": true,
-      "canRedo": true
+      "canRedo": true,
+      "access": {
+        "mode": "editable"
+      }
     }
   },
   {
@@ -179,7 +221,10 @@
       "revision": 15,
       "changed": true,
       "canUndo": true,
-      "canRedo": true
+      "canRedo": true,
+      "access": {
+        "mode": "editable"
+      }
     }
   },
   {
@@ -191,6 +236,9 @@
       "changed": true,
       "canUndo": true,
       "canRedo": false,
+      "access": {
+        "mode": "editable"
+      },
       "createdIds": [
         "op5",
         "op6"
@@ -229,6 +277,9 @@
       "changed": true,
       "canUndo": true,
       "canRedo": false,
+      "access": {
+        "mode": "editable"
+      },
       "warnings": [
         {
           "code": "outsideSuggestedRange",
@@ -251,7 +302,10 @@
       "revision": 18,
       "changed": true,
       "canUndo": true,
-      "canRedo": false
+      "canRedo": false,
+      "access": {
+        "mode": "editable"
+      }
     }
   },
   {

@@ -6,9 +6,11 @@
 //! - `--lang <zh-CN|en>`：界面语言，不给时跟随系统；
 //! - `--renderer <auto|cpu|software>`：渲染方式，默认 auto（有显卡用显卡，否则用 CPU）；
 //! - `--bench-drag <结果.json> [--repeats N] [--seconds S]`：只在用 `bench` 功能编译时有效，测完拖动延迟后退出。
+mod edit; // CORE-20261216-01：通用操作接口
 mod engine;
 mod tokens;
 
+use edit::EditSession; // CORE-20261216-01
 use engine::{Engine, Request, Status};
 use serde::Serialize;
 use shimmer_core::AdapterChoice;
@@ -153,13 +155,14 @@ fn main() {
         _ => Some(AdapterChoice::Hardware),
     };
 
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default().manage(EditSession::new()); // CORE-20261216-01
     #[cfg(feature = "bench")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         app_info,
         preview_attach,
         preview_request,
         preview_ack,
+        edit::edit_command, // CORE-20261216-01
         window_ready,
         log_error,
         bench_save
@@ -170,6 +173,7 @@ fn main() {
         preview_attach,
         preview_request,
         preview_ack,
+        edit::edit_command, // CORE-20261216-01
         window_ready,
         log_error
     ]);
