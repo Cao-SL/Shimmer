@@ -1,4 +1,5 @@
-// 预览区：把参数发给渲染线程，收到画面画到画布上。
+// 预览区：请渲染线程出一帧，收到画面画到画布上。
+// CORE-20261216-02 起请求里不带参数：外壳按请求到达时的编辑文档出图，所以要在修改命令有了回复之后再请求。
 // 画面怎么从内核过来由外壳决定（shimmer-platform 的 preview 模块），这里按 kind 选对应的接收方式，
 // 收到后的处理两种方式相同。帧头布局与 Rust 侧 FrameInfo::header 一致。
 import { Channel, invoke } from '@tauri-apps/api/core'
@@ -9,13 +10,10 @@ export const DRAG_EDGE = 1280
 export const SHARP_EDGE = 2560
 const HEADER_LEN = 32
 
-export interface Params {
-  exposure: number
-}
-
+/** `photo` 为 false 时画的是启动时的测试图 */
 export type EngineStatus =
   | { state: 'starting' }
-  | { state: 'ready'; renderer: string; sourceWidth: number; sourceHeight: number }
+  | { state: 'ready'; renderer: string; sourceWidth: number; sourceHeight: number; photo: boolean }
   | { state: 'failed'; message: string }
 
 export interface FrameInfo {
@@ -91,12 +89,21 @@ export class Preview {
     await invoke('preview_attach', { frames, status })
   }
 
-  /** 每个滑块事件都发出去，由渲染线程丢掉过时的 */
-  submit(params: Params, release: boolean) {
-    const t = performance.now()
+  /** 滑块事件发生时调用：分一个序号，测量时记下事件时间 */
+  mark(release: boolean) {
     const seq = ++this.seq
-    this.recording?.inputs.push({ seq, t, release })
-    void invoke('preview_request', { request: { seq, params, longEdge: release ? SHARP_EDGE : DRAG_EDGE } })
+    this.recording?.inputs.push({ seq, t: performance.now(), release })
+    return seq
+  }
+
+  /** 请求出一帧（修改有了回复之后）。由渲染线程丢掉过时的请求 */
+  request(seq: number, release: boolean) {
+    void invoke('preview_request', { request: { seq, longEdge: release ? SHARP_EDGE : DRAG_EDGE } })
+  }
+
+  /** 不经修改直接出一帧（新状态、换照片之后） */
+  submit(release: boolean) {
+    this.request(this.mark(release), release)
   }
 
   private async show(info: FrameInfo, pixels: Uint8ClampedArray<ArrayBuffer>) {

@@ -125,7 +125,7 @@ layout::asset_path(photo_id, &asset)        // "photos/<编号>/assets/<十六�
 
 TypeScript 类型由 schema 生成：`src/app/ui/src/contract/shimmer-contract.ts`（放在界面工程里，界面直接 import）。不要手改；类型变了运行 `cargo run -p shimmer-contract --bin contract-gen -- --write`。
 
-外壳的入口是 Tauri 命令 `edit_command`：参数 `{ request: string, doc?: { photoId: string, variantId: string } }`，`request` 是一条命令的 JSON 文本，返回一条回复的 JSON 文本（`src/app/src-tauri/src/edit.rs`，内部就是 `Engine::handle`）。`doc` 格式不对（缺字段、多字段）时 `invoke` 直接被拒绝，不返回回复。空壳页面的用法见 `src/app/ui/src/ExposureEdit.tsx`（滑块组件）和 `src/app/ui/src/edit.ts`（纯函数，有单元测试）：
+外壳的入口是 Tauri 命令 `edit_command`：参数 `{ request: string, doc?: { photoId: string, variantId: string } }`，`request` 是一条命令的 JSON 文本，返回一条回复的 JSON 文本（`src/app/src-tauri/src/edit.rs`，内部就是 `Engine::handle`）。`doc` 格式不对（缺字段、多字段）时 `invoke` 直接被拒绝，不返回回复。空壳页面的用法见 `src/app/ui/src/AdjustPanel.tsx`（按登记表生成的滑块面板；`CORE-20261216-02` 由原来的曝光滑块 `ExposureEdit.tsx` 改名扩展而来）、`src/app/ui/src/shell.ts`（命令队列）和 `src/app/ui/src/edit.ts`（纯函数，有单元测试）：
 
 ```ts
 const reply = JSON.parse(await invoke<string>('edit_command', { request: JSON.stringify(cmd) })) as Reply
@@ -133,7 +133,7 @@ const reply = JSON.parse(await invoke<string>('edit_command', { request: JSON.st
 
 哪份文档：
 
-- 不带 `doc`：启动时新建的一份内存文档（空壳页面的测试图），不保存。
+- 不带 `doc`：启动时新建的一份内存文档（空壳页面的测试图），不保存。`CORE-20261216-02` 起空壳应用里打开的照片也用它，每次成功打开一张照片，文档和撤销历史从头开始；登记表用 `shimmer_core::viewer::registry()`（标好内核已有算法的操作）。
 - 带 `doc`：按照片编号 `photoId` 和版本编号 `variantId`（虚拟副本）找文档。查找、打开时读入、修改后自动保存由项目模块（N07）实现 `edit.rs` 里的 `DocumentStore`：
 
   ```rust

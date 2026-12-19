@@ -6,7 +6,8 @@
 //! 哪份文档：命令可以带 `doc`（照片编号 + 版本编号）。按编号找到文档、打开时读入、修改后自动保存
 //! 都由项目模块（N07）实现 [`DocumentStore`] 并用 [`EditSession::set_store`] 装上；本文件不写查找逻辑。
 //! 取文档时告诉项目模块这条命令是"看"还是"改"（[`Purpose`]），只读的项目（例如被另一个窗口占用）可以只给看、不给改。
-//! 不带 `doc` 时用启动时新建的一份内存文档（空壳页面的测试图）。
+//! 不带 `doc` 时用启动时新建的一份内存文档（空壳页面的测试图；CORE-20261216-02 起也是空壳应用里打开的照片，
+//! 换照片时用 [`EditSession::reset`] 从头开始）。
 use serde::Deserialize;
 use shimmer_contract::{Command, CommandError, Engine, ErrorCode, Outcome, Registry, Reply, json::parse_value};
 use std::sync::{Arc, Mutex, RwLock};
@@ -62,12 +63,30 @@ pub trait DocumentStore: Send + Sync {
 pub struct EditSession {
     /// 不带 `doc` 时用的内存文档。
     scratch: Mutex<Engine>,
+    /// 内存文档用的登记表（CORE-20261216-02：应用里是内核标好"有算法"的那份）
+    registry: Arc<Registry>,
     store: RwLock<Option<Arc<dyn DocumentStore>>>,
 }
 
 impl EditSession {
+    #[cfg_attr(not(test), allow(dead_code))] // 应用里用 with_registry；测试用契约内置的登记表
     pub fn new() -> Self {
-        Self { scratch: Mutex::new(Engine::new(Arc::new(Registry::builtin()))), store: RwLock::new(None) }
+        Self::with_registry(Arc::new(Registry::builtin()))
+    }
+
+    /// CORE-20261216-02：内存文档用给定的登记表（应用传 `shimmer_core::viewer::registry()`，界面据此只列出有算法的调整）。
+    pub fn with_registry(registry: Arc<Registry>) -> Self {
+        Self { scratch: Mutex::new(Engine::new(Arc::clone(&registry))), registry, store: RwLock::new(None) }
+    }
+
+    /// CORE-20261216-02：内存文档的当前内容（渲染线程按它出图）。
+    pub fn document(&self) -> shimmer_contract::EditDocument {
+        self.scratch.lock().unwrap_or_else(|e| e.into_inner()).document().clone()
+    }
+
+    /// CORE-20261216-02：换了一张照片，内存文档和撤销历史从头开始（不能把上一张的修改和历史带到下一张）。
+    pub fn reset(&self) {
+        *self.scratch.lock().unwrap_or_else(|e| e.into_inner()) = Engine::new(Arc::clone(&self.registry));
     }
 
     /// 装上按编号取文档的实现（N07）。
@@ -159,6 +178,25 @@ mod tests {
         let hard = (p["value"]["min"].as_f64().unwrap(), p["value"]["max"].as_f64().unwrap());
         let max_ev = f64::from(shimmer_core::Params::MAX_EV);
         assert!(hard.0 >= -max_ev && hard.1 <= max_ev && soft.0 >= hard.0 && soft.1 <= hard.1);
+    }
+
+    /// CORE-20261216-02：应用里的内存文档用内核标好"有算法"的登记表；换照片时文档和历史从头开始
+    #[test]
+    fn 换照片时文档和历史从头开始() {
+        let s = EditSession::with_registry(Arc::new(shimmer_core::viewer::registry()));
+        let r = call(&s, json!({"cmd": "listOperations"}));
+        let ops = r["result"]["registry"]["operations"].as_array().unwrap().clone();
+        for t in shimmer_core::doc::IMPLEMENTED {
+            assert_eq!(ops.iter().find(|o| o["type"] == t).unwrap()["implemented"], true, "{t}");
+        }
+        let set = json!({"cmd": "setOperation", "layerId": "base", "type": "adjust.tone", "params": {"exposure": 1.0}});
+        assert_eq!(call(&s, set)["ok"], true);
+        assert_eq!(exposure(&s), Some(1.0));
+        s.reset();
+        assert_eq!(exposure(&s), None);
+        assert_eq!(call(&s, json!({"cmd": "undo"}))["error"]["code"], "nothingToUndo");
+        let r = call(&s, json!({"cmd": "listOperations"}));
+        assert_eq!(r["result"]["registry"]["operations"].as_array().unwrap().clone(), ops, "重置后登记表不变");
     }
 
     #[test]

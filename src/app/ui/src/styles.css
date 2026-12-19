@@ -48,10 +48,42 @@ body {
 }
 
 .toolbar-file {
+  min-width: 0;
   color: var(--color-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* CORE-20261216-02："打开照片"按钮、画面上方的提示 */
+.button {
+  flex: none;
+  height: var(--size-control);
+  padding: 0 var(--space-3);
+  border: var(--border-width) solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-control);
+  color: var(--color-text-primary);
+  font: inherit;
+  cursor: default;
+}
+
+.button:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+}
+
+.button:focus-visible,
+.notice-close:focus-visible {
+  outline: var(--focus-width) solid var(--color-accent);
+  outline-offset: var(--space-1);
+}
+
+.button:disabled {
+  opacity: 0.5;
 }
 
 .canvas-area {
+  position: relative;
   grid-area: canvas;
   display: grid;
   place-items: center;
@@ -60,6 +92,59 @@ body {
   min-height: 0;
   background: var(--color-bg-canvas);
   overflow: hidden;
+}
+
+.notices {
+  position: absolute;
+  top: var(--space-3);
+  left: var(--space-4);
+  right: var(--space-4);
+  display: grid;
+  gap: var(--space-2);
+}
+
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-1);
+  user-select: text;
+}
+
+.notice-error {
+  border-color: var(--color-danger);
+  color: var(--color-danger);
+}
+
+.notice-warning {
+  border-color: var(--color-accent);
+  color: var(--color-text-accent);
+}
+
+.notice-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.notice-close {
+  flex: none;
+  width: var(--size-control-sm);
+  height: var(--size-control-sm);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.notice-close:hover {
+  background: var(--color-surface-hover);
 }
 
 .preview {
@@ -82,6 +167,10 @@ body {
   font-weight: var(--weight-semibold);
 }
 
+.group + .group {
+  margin-top: var(--space-4);
+}
+
 .group-title {
   margin: 0 0 var(--space-2);
   font-size: var(--text-sm);
@@ -91,7 +180,7 @@ body {
 
 .adjust {
   display: grid;
-  grid-template-columns: var(--size-label) minmax(0, 1fr) var(--size-value);
+  grid-template-columns: var(--size-label) minmax(0, 1fr) minmax(var(--size-value), max-content);
   align-items: center;
   gap: var(--space-2);
   min-height: var(--size-control);
