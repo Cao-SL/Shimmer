@@ -109,12 +109,29 @@ pub fn checker() -> SourceImage {
 /// 色相环式的扫描：横向色相，纵向饱和度（上 0 下 1），明度 0.85。256×192。像素图层和混合模式用。
 pub fn hue_sweep() -> Plane {
     let (w, h) = (256u32, 192u32);
-    build(w, h, |x, y| to_working(hsv(x as f32 / w as f32, y as f32 / (h - 1) as f32, 0.85)))
+    build(w, h, |x, y| to_working(hue_sweep_encoded(w, h, x, y)))
+}
+
+/// 色相扫描在 (x, y) 处的 sRGB 编码值
+fn hue_sweep_encoded(w: u32, h: u32, x: u32, y: u32) -> [f32; 3] {
+    hsv(x as f32 / w as f32, y as f32 / (h - 1) as f32, 0.85)
 }
 
 /// 带透明度的像素图层：色相扫描，透明度从左到右 0→1
 pub fn hue_sweep_alpha() -> Plane {
-    let mut p = hue_sweep();
+    with_sweep_alpha(hue_sweep())
+}
+
+/// `hue_sweep_alpha` 换到工作空间之前的 sRGB 编码值，透明度相同。
+///
+/// 这些值只经过加减乘除，在各种处理器上逐位相同；换到工作空间要做乘方，Windows（x64）和 macOS（arm64）
+/// 算出来的最后一位可能不同。金样用这份数据给像素图层资产算编号，编号才不随平台变。
+pub fn hue_sweep_alpha_encoded() -> Plane {
+    let (w, h) = (256u32, 192u32);
+    with_sweep_alpha(build(w, h, |x, y| hue_sweep_encoded(w, h, x, y)))
+}
+
+fn with_sweep_alpha(mut p: Plane) -> Plane {
     let w = p.width;
     for (i, px) in p.data.iter_mut().enumerate() {
         px[3] = (i as u32 % w) as f32 / (w - 1) as f32;

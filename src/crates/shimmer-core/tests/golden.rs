@@ -65,26 +65,27 @@ impl Runner {
         Self { outcomes: Vec::new(), gpu, gpu_worst: (-1.0, 0.0, String::new()), gpu_cases: 0, assets: Assets::new() }
     }
 
-    /// 把生成的数据登记为资产，返回引用
-    fn asset(&mut self, image: AssetImage) -> AssetRef {
-        let (w, h, bytes): (u32, u32, Vec<u8>) = match &image {
-            AssetImage::Gray(b) => (b.width, b.height, b.data.iter().flat_map(|v| v.to_le_bytes()).collect()),
-            AssetImage::Color(p) => {
-                (p.width, p.height, p.data.iter().flatten().flat_map(|v| v.to_le_bytes()).collect())
-            }
-        };
+    /// 把生成的数据登记为资产，返回引用。编号是 `identity` 的 SHA-256，写进编辑文档、与 `document.json`
+    /// 逐字节比较，所以 `identity` 必须在各种处理器上逐位相同（只经过加减乘除和开方的数据）。
+    fn asset(&mut self, image: AssetImage, width: u32, height: u32, identity: impl Iterator<Item = f32>) -> AssetRef {
+        let bytes: Vec<u8> = identity.flat_map(|v| v.to_le_bytes()).collect();
         let hex: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
-        let r = png_asset(&hex, w, h);
+        let r = png_asset(&hex, width, height);
         self.assets.insert(&r, image);
         r
     }
 
     fn mask_asset(&mut self, b: Bitmap) -> AssetRef {
-        self.asset(AssetImage::Gray(Arc::new(b)))
+        let b = Arc::new(b);
+        self.asset(AssetImage::Gray(Arc::clone(&b)), b.width, b.height, b.data.iter().copied())
     }
 
-    fn pixel_asset(&mut self, p: Plane) -> AssetRef {
-        self.asset(AssetImage::Color(Arc::new(p)))
+    /// `encoded` 是 `p` 换到工作空间之前的编码值，用来算编号：工作空间的值经过乘方，
+    /// Windows 和 macOS 算出来的最后一位不同，拿它算编号会让编辑文档在 macOS 上对不上。
+    fn pixel_asset(&mut self, p: Plane, encoded: &Plane) -> AssetRef {
+        assert_eq!((p.width, p.height), (encoded.width, encoded.height), "编码值与图层尺寸一致");
+        let (w, h) = (p.width, p.height);
+        self.asset(AssetImage::Color(Arc::new(p)), w, h, encoded.data.iter().flatten().copied())
     }
 
     fn run(
@@ -344,7 +345,7 @@ fn 金样() {
         srgb,
     );
     // 像素图层与色卡宽高比不同，按长边原大、居中摆放
-    let sweep = o.pixel_asset(synth::hue_sweep_alpha());
+    let sweep = o.pixel_asset(synth::hue_sweep_alpha(), &synth::hue_sweep_alpha_encoded());
     let pixel = with_layers(vec![pixel_layer("L1", sweep.clone())]);
     o.run("layers", "pixel_layer", "色卡上叠色相扫描像素图层（透明度从左到右 0→1）", &checker, &pixel, srgb);
 

@@ -160,7 +160,21 @@ pub fn check_document(scene: &str, case: &str, json: &str) -> Option<Outcome> {
     match std::fs::read_to_string(&path) {
         // 仓库里的文本文件可能被换成 CRLF
         Ok(old) if old.replace("\r\n", "\n") == json => None,
-        Ok(_) => fail("编辑文档与 document.json 不同".into()),
+        Ok(old) => {
+            // 指出第一处不同，自动构建的日志里才看得出是哪里对不上
+            let old = old.replace("\r\n", "\n");
+            let at = old.lines().zip(json.lines()).position(|(a, b)| a != b);
+            let detail = match at {
+                Some(i) => format!(
+                    "第 {} 行：文件里是 {}，现在是 {}",
+                    i + 1,
+                    old.lines().nth(i).unwrap_or_default().trim(),
+                    json.lines().nth(i).unwrap_or_default().trim()
+                ),
+                None => format!("行数不同：文件 {} 行，现在 {} 行", old.lines().count(), json.lines().count()),
+            };
+            fail(format!("编辑文档与 document.json 不同（{detail}）"))
+        }
         Err(e) => fail(format!("读不到 document.json：{e}")),
     }
 }
