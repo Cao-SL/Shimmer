@@ -181,7 +181,7 @@
 项目描述、每张改过的照片各一个文件，都用原子写。写失败时改动留着，2 秒后重试，并发 `saveFailed`；重试成功发 `saveRecovered`。
 强制结束时丢失的最多是最后约 1 秒加一次写盘的时间（测试的门槛是 2 秒，见第 4 节）。
 
-### 2.9 给界面的命令（可能会变：N08 接界面时可能调整）
+### 2.9 给界面的命令（N08 已接上）
 
 应用外壳 `src/app/src-tauri/src/project_cmd.rs`（计划变更单 1）。逻辑在不依赖 tauri 的 `Hub` 里，命令只是转发；启动时 `manage`
 建文件访问层（装上平台的系统错误码表，第 3 节）、项目库（项目放"文档/浮光/项目"，命令行给了 `--data-dir` 时放 `<数据目录>/projects`）、
@@ -194,6 +194,9 @@
   `project_subscribe`（照片状态、保存失败事件，Channel）、`project_describe`、`project_scan`（事件走 Channel，返回扫描编号）、`project_scan_control`、
   `project_set_rating`、`project_set_flag`、`project_accept_replacement`、`project_relink`、`project_thumbnail`（二进制）、
   修法 `project_variants` / `project_create_variant` / `project_delete_variant` / `project_set_active_variant` / `project_rename_variant`，共 20 个。
+  N08 接界面时补了：`project_open_known`（按编号打开最近的项目）、`project_cards`（最近项目的概要，不打开项目）、`project_photo_ids`（令牌换照片编号）、
+  `projects_location` / `projects_location_set`、`settings_load` / `settings_save`、`startup_photos`（调试构建的 `--open`）；打开照片、预览、按编辑文档出缩略图和缓存在 `view_cmd.rs`，
+  界面用的缩略图是 `view_thumbnail`（见 `UI-主界面.md` 6.2、6.3）。
   错误是 `{code, message}`，与 `ProjectError` / `OpenError` 相同；另有 `unknownProject`、`unknownToken`、`unknownScan`、`invalidValue`。
 - **编辑只走 `edit_command`**（CORE-20261216-01 的通用操作接口，界面、测试、AI 同一个入口），不另开项目编辑命令。
   `Hub` 实现 `DocumentStore`：`DocRef { photoId, variantId }` 不带项目编号（照片编号是随机的 64 位，跨项目唯一），
@@ -301,7 +304,7 @@
 - 照片移走、改名后只能由用户指出新位置（`relink`）；自动找回留给 N10。
 - 撤销历史不保存，关掉项目后撤销不了以前的改动。
 - 资产（`assets/`）的存取这一版没有做（还没有用到资产的操作类型）；包里已有的资产目录原样保留。
-- 缩略图按原图出，不反映修法；要等 N06 能渲染。
+- 项目层的 `thumbnail` 按原图出，不反映修法；反映修法的缩略图由应用外壳的 `view_thumbnail` 渲染（同一个缓存）。
 - "是否在照片文件夹里"只按路径字面判断，不访问磁盘：符号链接、目录联接、Windows 的 8.3 短文件名（`PROGRA~1`）、
   macOS 上同一文件名的两种 Unicode 写法（NFC/NFD）认不出。前三种要解析真实路径（网络路径上可能卡住），
   最后一种要引入 Unicode 规范化的库（新依赖）；都留到 N10。这一道是"类型保证"之外的兜底，写类操作本来就不接受照片路径。
