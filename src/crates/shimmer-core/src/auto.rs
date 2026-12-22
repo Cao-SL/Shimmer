@@ -145,6 +145,7 @@ mod tests {
     /// GPU 与 CPU 用同一份参数，每个通道最多差 1 级（pow 的实现不同）。
     #[test]
     fn gpu_与_cpu_一致() {
+        let _one = crate::gpu::one_software_device_at_a_time();
         let Some(mut gpu) = software() else { return };
         let mut cpu = CpuRenderer::default();
         // 含坏像素和高光
@@ -168,6 +169,7 @@ mod tests {
     /// 设备丢失后自动重建，重建不了就用 CPU，结果始终正确。
     #[test]
     fn 设备丢失后继续出图() {
+        let _one = crate::gpu::one_software_device_at_a_time();
         let Some(_probe) = software() else { return };
         drop(_probe);
         let mut r = AutoRenderer::new(Some(AdapterChoice::Software));
