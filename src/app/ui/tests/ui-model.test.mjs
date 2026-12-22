@@ -398,7 +398,10 @@ test('子文件夹：列出这一层、逐层点进去、逐层回来并选中�
   await app.openProject('p-trip')
   await scanned(app, 'p-trip')
   assert.equal(app.state.project.photos.length, 5, '子文件夹不算照片')
-  assert.deepEqual(sortFolders(app.state.project.folders).map((f) => f.name.slice(0, 6).trim()), ['第 2 天', '第 10 天', '已经移走的文'].map((n) => n.slice(0, 6).trim()))
+  // 汉字和别的字谁排在前面随系统语言而变（中文系统"第"在"已"前，英文系统相反），这里只认定与系统语言无关的两点
+  const names = sortFolders(app.state.project.folders).map((f) => f.name.slice(0, 6).trim())
+  assert.deepEqual([...names].sort(), ['第 2 天', '第 10 天', '已经移走的文'].sort(), '三个子文件夹都列出来')
+  assert.ok(names.indexOf('第 2 天') < names.indexOf('第 10 天'), '名字里的数字按大小排：第 2 天在第 10 天前面')
   assert.equal(app.state.project.parent, null, '最上面一层没有"回到上一层"')
   assert.equal(app.takeGridFocus(), false, '从别处打开的不抢焦点')
   await app.openParent()
