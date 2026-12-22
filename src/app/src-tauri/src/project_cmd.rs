@@ -24,8 +24,8 @@ use shimmer_contract::{
 use shimmer_core::AdapterChoice;
 use shimmer_decode::DecodeCache;
 use shimmer_io::{
-    Fs, FsConfig, IoError, Library, LibraryConfig, Opts, PhotoView, Project, ProjectEvent, ProjectSummary, ScanControl,
-    ScanOptions, SourcePath, ThumbCache, Thumbnail, ThumbnailDecoder, WritableRoot,
+    ErrorKind, Fs, FsConfig, IoError, Library, LibraryConfig, Opts, PhotoView, Project, ProjectEvent, ProjectSummary,
+    ScanControl, ScanOptions, SourcePath, ThumbCache, Thumbnail, ThumbnailDecoder, WritableRoot,
     fingerprint::{is_pending, pending},
     project::{OpenError, PhotoVariants, ProjectError, ProjectErrorCode, VariantView},
     scan::{RASTER_EXTENSIONS, RAW_EXTENSIONS},
@@ -402,15 +402,26 @@ impl Hub {
 
     /// 原图的缩略图（没改过的照片）
     pub(crate) fn plain_thumbnail(&self, t: &ThumbTarget, photo_id: &str, edge: u32) -> R<Thumbnail> {
+        let mut fp = t.fingerprint.clone();
         if let Some(p) = &t.project {
-            return Ok(p.thumbnail(photo_id, None, edge)?);
+            let late = match p.thumbnail(photo_id, None, edge) {
+                Err(e) if e.io.as_ref().is_some_and(|i| i.kind == ErrorKind::Timeout) => e,
+                r => return Ok(r?),
+            };
+            // 访问层的期限是给读写文件定的。大尺寸 RAW 没有能用的内嵌预览时要整张解码，慢机器上会超过它：
+            // 照片还够得着就再等久一点（头一次解出来的已经在缓存里时马上就有）
+            if !self.local.as_ref().is_some_and(|l| l.exists(t.src.as_path(), PROBE)) {
+                return Err(late.into());
+            }
+            if let Some(e) = p.project_file().photos.into_iter().find(|e| e.id == photo_id) {
+                fp = e.fingerprint;
+            }
         }
         let (cache, decoder) = self.thumbs.as_ref().ok_or_else(|| CmdError::new("other", "缩略图没有接上"))?;
-        let mut fp = t.fingerprint.clone();
         if is_pending(&fp) {
             fp = self.lib().fs().quick_fingerprint(&t.src, Opts::default()).wait()?;
         }
-        Ok(cache.get_or_make(&t.src, &fp, edge, decoder.clone(), Opts::default()).wait()?)
+        Ok(cache.get_or_make(&t.src, &fp, edge, decoder.clone(), Opts::default().timeout(SLOW_THUMB)).wait()?)
     }
 
     /// 项目存放在哪里（只用来显示）
@@ -509,6 +520,8 @@ impl Hub {
 
 /// 看一个位置在不在时最多等多久：盘没插、共享目录断了时首页不能一直转圈
 const PROBE: Duration = Duration::from_secs(3);
+/// 出一张缩略图最多等多久（要整张解码的大尺寸 RAW）
+const SLOW_THUMB: Duration = Duration::from_secs(90);
 
 fn project_gone() -> CmdError {
     CmdError::new("unknownProject", "找不到这个项目")

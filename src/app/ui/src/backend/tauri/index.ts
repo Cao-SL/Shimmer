@@ -108,9 +108,15 @@ export class TauriBackend implements Backend {
     },
     describe: (ids: readonly string[]) => call<(ProjectSummary | null)[]>('project_cards', { ids }),
     scan: (projectId: string, onEvent: (e: ScanEvent) => void) => this.scan(projectId, onEvent),
-    setRating: async (projectId: string, photoId: string, rating: number) =>
-      photoItem(await call<RawPhoto>('project_set_rating', { projectId, photoId, rating })),
-    setFlag: async (projectId: string, photoId: string, flag: string) => photoItem(await call<RawPhoto>('project_set_flag', { projectId, photoId, flag })),
+    // 下面四条命令本身不返回照片，改完再取一次
+    setRating: async (projectId: string, photoId: string, rating: number) => {
+      await call('project_set_rating', { projectId, photoId, rating })
+      return this.photo(projectId, photoId)
+    },
+    setFlag: async (projectId: string, photoId: string, flag: string) => {
+      await call('project_set_flag', { projectId, photoId, flag })
+      return this.photo(projectId, photoId)
+    },
     createVariant: async (projectId: string, photoId: string) => {
       await call('project_create_variant', { projectId, photoId })
       return this.photo(projectId, photoId)
@@ -193,7 +199,6 @@ export class TauriBackend implements Backend {
     }
   }
 }
-
 
 /** 保存失败事件里的错误：可能是文件层的 {kind}，也可能带 code */
 function saveError(e: unknown): ShimmerError {

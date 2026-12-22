@@ -9,7 +9,8 @@ export function Sidebar() {
   const { app, t } = useServices()
   const route = useApp((s) => s.route)
   const project = useApp((s) => s.project)
-  const recent = useApp((s) => s.recent.items)
+  const recentItems = useApp((s) => s.recent.items)
+  const recent = recentItems.filter((r) => r.summary && r.id !== project?.summary.id).slice(0, SIDEBAR_RECENT)
   const current = (name: string, id?: string) =>
     route.name === name && (id === undefined || (route.name === 'grid' && route.projectId === id)) ? ('page' as const) : undefined
 
@@ -40,23 +41,20 @@ export function Sidebar() {
         </button>
       )}
       {recent.length > 0 && <div className="side-title">{t('nav.recent')}</div>}
-      {recent
-        .filter((r) => r.summary && r.id !== project?.summary.id)
-        .slice(0, SIDEBAR_RECENT)
-        .map((r) => (
-          <button
-            key={r.id}
-            type="button"
-            className="nav-item"
-            aria-current={current('grid', r.id)}
-            title={nameOf(r.summary!)}
-            data-user-attr=""
-            onClick={() => void app.openProject(r.id)}
-          >
-            {r.summary!.online ? <Icon.folder /> : <Icon.offline />}
-            <span className="nav-label" data-user="">{nameOf(r.summary!)}</span>
-          </button>
-        ))}
+      {recent.map((r) => (
+        <button
+          key={r.id}
+          type="button"
+          className="nav-item"
+          aria-current={current('grid', r.id)}
+          title={nameOf(r.summary!)}
+          data-user-attr=""
+          onClick={() => void app.openProject(r.id)}
+        >
+          {r.summary!.online ? <Icon.folder /> : <Icon.offline />}
+          <span className="nav-label" data-user="">{nameOf(r.summary!)}</span>
+        </button>
+      ))}
       <div className="spacer" />
       <button type="button" className="nav-item" aria-current={current('settings')} title={t('nav.settings')} onClick={() => app.navigate({ name: 'settings' })}>
         <Icon.settings />

@@ -50,7 +50,7 @@
   "home.noRecent": "No recent projects yet",
   "home.noRecentBody": "Open a folder or a few photos and they will show up here.",
   "home.offline": "Photo location is unreachable",
-  "home.looseLocation": "Photos opened one by one",
+  "home.looseLocation": "Picked from anywhere",
   "home.photoCount": "{n} photos",
   "home.missingProject": "Project not found",
   "home.missingProjectBody": "It may have been moved or deleted.",

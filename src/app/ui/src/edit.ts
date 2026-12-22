@@ -86,7 +86,7 @@ export function sliderGroups(registry: RegistryExport): SliderGroup[] {
 export const sliderKey = (s: { op: string; param: string }) => `${s.op}.${s.param}`
 
 /**
- * RAW 的白平衡（外壳的 photo_open 返回）：拍摄时的色温、色调和绝对值的范围。
+ * RAW 的白平衡（外壳的 view_open 返回）：拍摄时的色温、色调和绝对值的范围。
  * 已经成像的图（JPEG、PNG、TIFF、测试图）没有这一项，色温、色调滑块是相对值，写进调整图层。
  */
 export interface RawWhiteBalance {

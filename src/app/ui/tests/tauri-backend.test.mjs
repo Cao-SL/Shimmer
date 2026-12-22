@@ -173,3 +173,20 @@ test('项目事件分给各自的监听：照片状态、保存失败和恢复',
     { projectId: 'p', error: null },
   ])
 })
+
+test('打星、标旗、换修法的命令不返回照片：改完再取一次', async () => {
+  const now = photo('a')
+  const s = shell({
+    project_set_rating: ({ rating }) => ((now.rating = rating), null),
+    project_set_flag: ({ flag }) => ((now.flag = flag), null),
+    project_set_active_variant: ({ variantId }) => ((now.activeVariant = variantId), null),
+    project_describe: ({ ids }) => (ids[0] === 'a' ? [{ ...now }] : []),
+  })
+  const b = new TauriBackend(texts)
+  assert.equal((await b.project.setRating('p', 'a', 4)).rating, 4)
+  const flagged = await b.project.setFlag('p', 'a', 'pick')
+  assert.deepEqual([flagged.rating, flagged.flag, flagged.kind], [4, 'pick', 'photo'])
+  assert.equal((await b.project.setActiveVariant('p', 'a', 'w')).activeVariant, 'w')
+  assert.deepEqual(s.calls.map(([c]) => c).filter((c) => c !== 'project_describe'), ['project_set_rating', 'project_set_flag', 'project_set_active_variant'])
+  await assert.rejects(b.project.setRating('p', '没有', 1), BackendError)
+})

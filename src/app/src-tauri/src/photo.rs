@@ -231,7 +231,9 @@ pub fn open_path(
     let decode_start = Instant::now();
     let decoded = decoder.decode_file(path, Want::Image, cancel).map_err(|f| {
         let e = OpenError::decode(&f);
-        log::warn!("打开照片失败：{ext}，{}，{:.0} 毫秒", e.code, ms(start));
+        // 用户换了照片而取消的不算失败
+        let level = if matches!(f, Failure::Cancelled) { log::Level::Info } else { log::Level::Warn };
+        log::log!(level, "打开照片失败：{ext}，{}，{:.0} 毫秒", e.code, ms(start));
         e
     })?;
     let decode_ms = ms(decode_start);
