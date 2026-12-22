@@ -414,6 +414,7 @@ mod tests {
     /// 全部内置输出空间（矩阵+曲线、三维表两种形式都有），容差与上面的 V3 相同。
     #[test]
     fn gpu_与_cpu_一致_中性显示曲线() {
+        let _one = crate::gpu::one_software_device_at_a_time();
         use crate::color;
         use crate::source::{RawColor, SourceColor, SourceImage, SourceLayout};
         let gpu = match GpuPipeline::new(AdapterChoice::Software) {
@@ -464,6 +465,7 @@ mod tests {
     /// 相机矩阵用工作空间自己的（XYZ → Rec.2020），拍摄光源 3200 K，所以按拍摄设置也有一层补偿。
     #[test]
     fn gpu_与_cpu_一致_raw_白平衡() {
+        let _one = crate::gpu::one_software_device_at_a_time();
         use crate::color;
         use crate::source::{RawColor, SourceColor, SourceImage, SourceLayout};
         use shimmer_contract::document::WhiteBalanceMode;
