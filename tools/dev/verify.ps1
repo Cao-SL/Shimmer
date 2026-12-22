@@ -9,8 +9,8 @@
   缓存只记"通过"，键是：检查名 + 工具版本 + 该检查所有输入文件（git 跟踪的和未被忽略的新文件）的内容哈希。
   本地运行时整个过程持有编译锁（build-lock.ps1），另一个编译会排队等待。
   本地默认值（已设置的环境变量不覆盖；CI 环境不设置）：
-    CARGO_TARGET_DIR      .tmp\<分支>\target
-    npm_config_store_dir  .tmp\<分支>\pnpm-store；npm_config_cache_dir .tmp\<分支>\pnpm-cache
+    CARGO_TARGET_DIR      <主目录>\src\target（全机只有一份，所有分支和工作树共用，见 build-dirs.ps1）
+    npm_config_store_dir  <主目录>\src\target\pnpm-store；npm_config_cache_dir <主目录>\src\target\pnpm-cache（同样共用）
     TMP / TEMP            .tmp\<分支>\tmp
     CARGO_BUILD_JOBS      2（开发机 8 GB 内存）
   每次运行的日志在 .tmp\<分支>\verify\<RunId>\，CI 里直接输出。
@@ -30,10 +30,12 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 . (Join-Path $PSScriptRoot 'build-lock.ps1')
+. (Join-Path $PSScriptRoot 'build-dirs.ps1')
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $isCI = [bool]$env:CI -or [bool]$env:GITHUB_ACTIONS
-$isWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+# 不能叫 $isWindows：PowerShell 7 里 $IsWindows 是只读的内置变量（不分大小写），赋值会直接报错；自动构建用的就是 PowerShell 7
+$onWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
 if ($isCI) { $ShowOutput = $true }
@@ -48,9 +50,10 @@ $logDir = Join-Path $work "verify\$runId"
 New-Item -ItemType Directory -Force $logDir | Out-Null
 
 if (-not $isCI) {
-    if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = Join-Path $work 'target' }
-    if (-not $env:npm_config_store_dir) { $env:npm_config_store_dir = Join-Path $work 'pnpm-store' }
-    if (-not $env:npm_config_cache_dir) { $env:npm_config_cache_dir = Join-Path $work 'pnpm-cache' }
+    $shared = Get-ShimmerBuildDirs
+    if (-not $env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR = $shared.Target }
+    if (-not $env:npm_config_store_dir) { $env:npm_config_store_dir = $shared.Store }
+    if (-not $env:npm_config_cache_dir) { $env:npm_config_cache_dir = $shared.Cache }
     if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '2' }
     $tmp = Join-Path $work 'tmp'
     New-Item -ItemType Directory -Force $tmp | Out-Null
@@ -169,7 +172,7 @@ Add-Step 'contract-gen' (@('src/crates/shimmer-contract', 'docs/03-规范/契约
 
 Add-Step 'color-literals' @('src/app/ui/src', 'src/app/ui/index.html', 'tools/dev/check-color-literals.ps1') {
     param($log)
-    $ps = if ($isWindows) { 'powershell' } else { 'pwsh' }
+    $ps = if ($onWindows) { 'powershell' } else { 'pwsh' }
     $script = Join-Path $PSScriptRoot 'check-color-literals.ps1'
     Invoke-Logged $log $ps @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, '-SelfTest')
     Invoke-Logged $log $ps @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script)
@@ -187,7 +190,7 @@ Add-Step 'ui-build' $uiAll {
 
 Add-Step 'platform-independence' @('src/crates/shimmer-core', 'src/crates/shimmer-contract', 'src/crates/shimmer-io', 'tools/dev/check-platform-independence.ps1') {
     param($log)
-    $ps = if ($isWindows) { 'powershell' } else { 'pwsh' }
+    $ps = if ($onWindows) { 'powershell' } else { 'pwsh' }
     Invoke-Logged $log $ps @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'check-platform-independence.ps1'))
 }
 
@@ -230,6 +233,7 @@ if ($Mode -eq 'quick') {
 # ---------- 执行 ----------
 $lock = $null
 if (-not $isCI) { $lock = Enter-ShimmerBuildLock -What "verify $Mode（$branch）" }
+if (-not $isCI -and $env:CARGO_TARGET_DIR) { Sync-ShimmerTargetCheckout -Target $env:CARGO_TARGET_DIR -Checkout $repo }
 $results = New-Object System.Collections.Generic.List[object]
 $failed = $null
 $started = Get-Date
