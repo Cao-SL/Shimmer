@@ -32,7 +32,13 @@ export type RawCard = ProjectSummary
 
 /** 扫描事件（shimmer_io::ProjectScanEvent） */
 export type RawScanEvent =
-  | { readonly type: 'batch'; readonly photos: readonly RawPhoto[]; readonly others: readonly { readonly name: string; readonly kind: string }[] }
+  | {
+      readonly type: 'batch'
+      readonly photos: readonly RawPhoto[]
+      /** 子文件夹；token 是外壳发的路径令牌 */
+      readonly folders: readonly { readonly name: string; readonly token: string }[]
+      readonly others: readonly { readonly name: string; readonly kind: string }[]
+    }
   | { readonly type: 'done'; readonly photos: number; readonly offline: number }
   | { readonly type: 'failed'; readonly error: { readonly kind: string } }
   | { readonly type: 'checked' }

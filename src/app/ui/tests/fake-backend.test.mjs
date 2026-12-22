@@ -212,6 +212,26 @@ test('每个调用点都能注入错误，注入一次只生效一次；内核�
   okResult(await b.core.execute({ cmd: 'listOperations' }, null))
 })
 
+test('子文件夹的样例：两层，只在有的时候给；从里面能问到上一层', async () => {
+  const b = new FakeBackend({ latency: 0 })
+  const folders = async (id) => {
+    const got = []
+    await new Promise((resolve) => b.project.scan(id, (e) => (e.kind === 'batch' ? got.push(...e.folders) : resolve())))
+    return got
+  }
+  const top = await folders('p-trip')
+  assert.deepEqual(top.map((f) => f.kind), ['folder', 'folder', 'folder'])
+  const only = await b.project.openFolder(top.find((f) => f.name.startsWith('第 10 天')).token)
+  assert.equal(only.project.photoCount, 0)
+  assert.equal((await folders(only.project.id)).length, 1, '没有照片、只有子文件夹时也送一批')
+  const day = await b.project.openFolder(top.find((f) => f.name.startsWith('第 2 天')).token)
+  const [best] = await folders(day.project.id)
+  const inner = await b.project.openFolder(best.token)
+  assert.equal((await b.project.openFolder(inner.parent)).project.id, day.project.id)
+  assert.equal((await b.project.openFolder(day.parent)).project.id, 'p-trip')
+  assert.deepEqual([(await b.project.openProject('p-trip')).parent, await folders('p-weekend'), await folders('p-empty')], [null, [], []])
+})
+
 test('扫描分批送达，一万张的项目第一批先到', async () => {
   const b = new FakeBackend({ latency: 0 })
   const batches = []

@@ -1,6 +1,6 @@
 // 界面的应用模型：页面、本机设置、最近项目、当前项目和照片列表、提示条。
 // 只通过 Backend 接口取数据和改数据（V7）；不引用 React 和文字资源，方便 node --test 测"出错后界面还能用"（V10）。
-import type { PhotoItem, PhotoFlag, ProjectSummary, EngineInfo } from '../contract/project.ts'
+import { type EngineInfo, type FolderItem, folderId, type OpenedProject, type PhotoFlag, type PhotoItem, type ProjectSummary } from '../contract/project.ts'
 import { type ShimmerError, toShimmerError } from '../contract/errors.ts'
 import type { Backend, ScanHandle } from '../backend/api.ts'
 import type { MessageKey } from '../i18n.ts'
@@ -50,7 +50,11 @@ export interface ProjectView {
   readonly photos: readonly PhotoItem[]
   readonly scan: 'scanning' | 'done' | 'failed'
   readonly scanError: ShimmerError | null
-  /** 网格里当前选中的照片 */
+  /** 这一层的子文件夹；每个都是另一个项目，和照片分开放，张数、筛选、胶片条都不算它们 */
+  readonly folders: readonly FolderItem[]
+  /** 上一层文件夹的令牌；null 时界面没有"回到上一层" */
+  readonly parent: string | null
+  /** 网格里当前选中的照片或子文件夹 */
   readonly selected: string | null
 }
 
@@ -80,6 +84,9 @@ export class AppModel {
   private scanHandle: ScanHandle | null = null
   private saveTimer: ReturnType<typeof setTimeout> | null = null
   private noticeId = 0
+  /** 正在关的项目 → 关完的时候。马上又要打开它时先等一等，不然会因为锁还没放而变成只读 */
+  private readonly closing = new Map<string, Promise<void>>()
+  private gridFocus = false
   private readonly unsubscribe: (() => void)[] = []
 
   readonly backend: Backend
@@ -249,7 +256,7 @@ export class AppModel {
     if (path === null) return
     await this.guardOpen(async () => {
       const opened = await this.backend.project.openFolder(path)
-      this.startProject(opened.project, opened.readOnly)
+      this.startProject(opened)
       this.store.set({ route: { name: 'grid', projectId: opened.project.id } })
     })
   }
@@ -269,7 +276,7 @@ export class AppModel {
   async openPicked(paths: readonly string[]) {
     await this.guardOpen(async () => {
       const opened = await this.backend.project.openPhotos(paths)
-      this.startProject(opened.project, opened.readOnly)
+      this.startProject(opened)
       const first = opened.photoIds[0]
       this.store.set({ route: first ? { name: 'editor', projectId: opened.project.id, photoId: first } : { name: 'grid', projectId: opened.project.id } })
     })
@@ -277,10 +284,46 @@ export class AppModel {
 
   async openProject(projectId: string, route: Route = { name: 'grid', projectId }) {
     await this.guardOpen(async () => {
+      await this.closing.get(projectId)
       const opened = await this.backend.project.openProject(projectId)
-      this.startProject(opened.project, opened.readOnly)
+      this.startProject(opened)
       this.store.set({ route })
     }, projectId)
+  }
+
+  /** 点进子文件夹：它是另一个项目 */
+  async openSubfolder(folder: FolderItem) {
+    await this.walk(folder.token, null)
+  }
+
+  /** 回到上一层，选中刚离开的那个文件夹 */
+  async openParent() {
+    const p = this.state.project
+    if (p?.parent) await this.walk(p.parent, folderId(p.summary.name))
+  }
+
+  /** 在上下层文件夹之间走。打不开时留在原来的文件夹，不回首页 */
+  private async walk(token: string, selected: string | null) {
+    if (this.state.opening) return
+    this.store.set({ opening: true })
+    try {
+      // 不知道要去的是哪个项目，所以正在关的都等（平时最多一个）
+      await Promise.all(this.closing.values())
+      const opened = await this.backend.project.openFolder(token)
+      this.startProject(opened, selected, true)
+      this.store.set({ route: { name: 'grid', projectId: opened.project.id } })
+    } catch (e) {
+      this.notify('error', 'notice.openFailed', { error: toShimmerError(e), action: { key: 'action.retry', run: () => void this.walk(token, selected) } })
+    } finally {
+      this.store.set({ opening: false })
+    }
+  }
+
+  /** 刚在上下层之间走过：网格接着拿焦点，键盘可以一直走下去。问一次就清掉 */
+  takeGridFocus(): boolean {
+    const want = this.gridFocus
+    this.gridFocus = false
+    return want
   }
 
   private async guardOpen(run: () => Promise<void>, projectId?: string) {
@@ -298,11 +341,12 @@ export class AppModel {
     }
   }
 
-  private startProject(summary: ProjectSummary, readOnly: ProjectView['readOnly']) {
+  private startProject({ project: summary, readOnly, parent }: OpenedProject, selected: string | null = null, gridFocus = false) {
+    this.gridFocus = gridFocus
     this.scanHandle?.cancel()
     const previous = this.state.project?.summary.id
     if (previous && previous !== summary.id) void this.release(previous)
-    this.store.set({ project: { summary, readOnly, photos: [], scan: 'scanning', scanError: null, selected: null } })
+    this.store.set({ project: { summary, readOnly, photos: [], folders: [], parent, scan: 'scanning', scanError: null, selected } })
     if (readOnly === 'locked') this.notify('warning', 'notice.projectLocked')
     if (readOnly === 'newer-version') this.notify('warning', 'notice.projectNewer')
     this.updateSettings({ recent: touchRecent(this.state.settings.recent, summary.id, new Date().toISOString()) })
@@ -312,7 +356,7 @@ export class AppModel {
   rescan() {
     const p = this.state.project
     if (!p) return
-    this.store.set({ project: { ...p, photos: [], scan: 'scanning', scanError: null } })
+    this.store.set({ project: { ...p, photos: [], folders: [], scan: 'scanning', scanError: null } })
     this.scan(p.summary.id)
   }
 
@@ -320,7 +364,7 @@ export class AppModel {
     this.scanHandle = this.backend.project.scan(projectId, (e) => {
       const p = this.state.project
       if (!p || p.summary.id !== projectId) return
-      if (e.kind === 'batch') this.store.set({ project: { ...p, photos: [...p.photos, ...e.photos] } })
+      if (e.kind === 'batch') this.store.set({ project: { ...p, photos: [...p.photos, ...e.photos], folders: e.folders.length ? [...p.folders, ...e.folders] : p.folders } })
       else if (e.kind === 'done') this.store.set({ project: { ...p, scan: 'done' } })
       else {
         this.store.set({ project: { ...p, scan: 'failed', scanError: e.error } })
@@ -331,6 +375,13 @@ export class AppModel {
 
   /** 后端放掉一个不再用的项目：先等没发完的修改发完；这期间又打开了它就不关 */
   private async release(projectId: string) {
+    const done = this.closeNow(projectId).catch(() => {})
+    this.closing.set(projectId, done)
+    await done
+    if (this.closing.get(projectId) === done) this.closing.delete(projectId)
+  }
+
+  private async closeNow(projectId: string) {
     await this.beforeClose()
     if (this.state.project?.summary.id === projectId) return
     try {
@@ -350,9 +401,10 @@ export class AppModel {
 
   // ---------- 照片 ----------
 
-  select(photoId: string | null) {
+  /** 选中网格里的一张照片或一个子文件夹 */
+  select(id: string | null) {
     const p = this.state.project
-    if (p && p.selected !== photoId) this.store.set({ project: { ...p, selected: photoId } })
+    if (p && p.selected !== id) this.store.set({ project: { ...p, selected: id } })
   }
 
   photo(photoId: string): PhotoItem | undefined {

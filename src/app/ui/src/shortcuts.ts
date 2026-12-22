@@ -11,6 +11,7 @@ export type ShortcutId =
   | 'prevPhoto'
   | 'nextPhoto'
   | 'back'
+  | 'upFolder'
   | 'zoomFit'
   | 'zoom100'
   | 'zoomIn'
@@ -51,6 +52,7 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { id: 'prevPhoto', key: 'ArrowLeft', label: 'shortcut.prevPhoto', scope: ['editor'] },
   { id: 'nextPhoto', key: 'ArrowRight', label: 'shortcut.nextPhoto', scope: ['editor'] },
   { id: 'back', key: 'Escape', label: 'shortcut.back', scope: ['editor'] },
+  { id: 'upFolder', key: 'Escape', label: 'shortcut.upFolder', scope: ['grid'] },
   { id: 'zoomFit', key: '0', mod: true, label: 'shortcut.zoomFit', scope: ['editor'] },
   { id: 'zoom100', key: '1', mod: true, label: 'shortcut.zoom100', scope: ['editor'] },
   { id: 'zoomIn', key: '=', mod: true, label: 'shortcut.zoomIn', scope: ['editor'] },

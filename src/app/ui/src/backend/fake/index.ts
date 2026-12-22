@@ -15,10 +15,20 @@ import type {
   SaveStateEvent,
   ScanEvent,
 } from '../../contract/project.ts'
+import { folderItem } from '../../contract/project.ts'
 import type { RawWhiteBalance } from '../../edit.ts'
 import type { CommandError, EditDocument, Rect, Reply, Stage } from '../../contract/shimmer-contract.ts'
 import type { Backend, CoreCommand, DocRef, LayerLimit, PreviewFrame, PreviewRequest, ScanHandle } from '../api.ts'
-import { FAKE_PROJECTS, type FakePhoto, type FakeProject, LOOSE_PROJECT_ID, looseSummary, presetDocument } from './data.ts'
+import {
+  FAKE_GONE_FOLDERS,
+  FAKE_PROJECTS,
+  FAKE_SUBFOLDERS,
+  type FakePhoto,
+  type FakeProject,
+  LOOSE_PROJECT_ID,
+  looseSummary,
+  presetDocument,
+} from './data.ts'
 import { API_VERSION, documentEdited, emptyDocument, FakeDocEngine, type FakeViewer } from './engine.ts'
 import { FAKE_REGISTRY } from './registry.ts'
 import { applyPasses, histogram, planFromDocument, renderBase, type SceneSpec } from './scene.ts'
@@ -60,6 +70,7 @@ export interface FakeOptions {
 
 const STORAGE_KEY = 'shimmer.fake.settings'
 const FULL: Rect = { x: 0, y: 0, width: 1, height: 1 }
+const FOLDER_PREFIX = 'fake-folder:'
 const docKey = (ref: DocRef) => `${ref.photoId}/${ref.variantId}`
 
 /** 每条命令归到哪个注入点 */
@@ -120,7 +131,7 @@ export class FakeBackend implements Backend {
   constructor(opts: FakeOptions = {}) {
     this.storage = opts.storage ?? memoryStorage()
     this.latency = opts.latency ?? 1
-    for (const def of FAKE_PROJECTS) this.projects.set(def.summary.id, { def, summary: def.summary, photos: null, byId: new Map() })
+    for (const def of [...FAKE_PROJECTS, ...FAKE_SUBFOLDERS]) this.projects.set(def.summary.id, { def, summary: def.summary, photos: null, byId: new Map() })
     if (opts.fresh) this.storage.removeItem(STORAGE_KEY)
     else if (this.storage.getItem(STORAGE_KEY) === null) {
       // 假数据：第一次打开时"最近项目"里已经有几个项目，方便看首页
@@ -210,7 +221,7 @@ export class FakeBackend implements Backend {
   readonly project = {
     pickFolder: async () => {
       await this.gate('project.pick', 80)
-      return 'fake-folder:p-weekend'
+      return `${FOLDER_PREFIX}p-weekend`
     },
     pickPhotos: async () => {
       await this.gate('project.pick', 80)
@@ -218,7 +229,7 @@ export class FakeBackend implements Backend {
     },
     openFolder: async (path: string): Promise<OpenedProject> => {
       await this.gate('project.open', 150)
-      const id = path.startsWith('fake-folder:') ? path.slice('fake-folder:'.length) : ''
+      const id = path.startsWith(FOLDER_PREFIX) ? path.slice(FOLDER_PREFIX.length) : ''
       return this.open(id)
     },
     openPhotos: async (paths: readonly string[]) => {
@@ -241,7 +252,7 @@ export class FakeBackend implements Backend {
         ids.push(id)
       }
       state.summary = { ...looseSummary(photos.length), lastOpened: new Date().toISOString() }
-      return { project: state.summary, readOnly: null, photoIds: ids }
+      return { project: state.summary, readOnly: null, parent: null, photoIds: ids }
     },
     openProject: async (projectId: string): Promise<OpenedProject> => {
       await this.gate('project.open', 120)
@@ -371,7 +382,13 @@ export class FakeBackend implements Backend {
     if (!state) throw new BackendError({ code: 'not-found' })
     state.summary = { ...state.summary, lastOpened: new Date().toISOString() }
     const lock = state.def?.open
-    return { project: state.summary, readOnly: lock === 'locked' ? 'locked' : lock === 'newer-version' ? 'newer-version' : null }
+    // 真程序只在上一层以前打开过时才给；假数据里的子文件夹只能从上一层点进来，等于总是打开过
+    const parent = [...this.projects.values()].find((p) => p.def?.folders?.includes(projectId))
+    return {
+      project: state.summary,
+      readOnly: lock === 'locked' ? 'locked' : lock === 'newer-version' ? 'newer-version' : null,
+      parent: parent ? FOLDER_PREFIX + parent.summary.id : null,
+    }
   }
 
   private loadPhotos(state: ProjectState): FakePhoto[] {
@@ -403,9 +420,10 @@ export class FakeBackend implements Backend {
         }
         if (cancelled) return
         const photos = this.loadPhotos(state!)
+        const folders = next > 0 ? [] : (state!.def?.folders ?? []).map((id) => folderItem(this.projects.get(id)?.summary.name ?? FAKE_GONE_FOLDERS[id] ?? id, FOLDER_PREFIX + id))
         const batch = photos.slice(next, next + 500).map((p) => this.withEdited(p))
         next += batch.length
-        if (batch.length) onEvent({ kind: 'batch', photos: batch })
+        if (batch.length || folders.length) onEvent({ kind: 'batch', photos: batch, folders })
         if (next >= photos.length) onEvent({ kind: 'done', total: photos.length })
         else setTimeout(() => void tick(), 16 * this.latency)
       } catch (e) {

@@ -12,6 +12,7 @@ import type {
   SaveStateEvent,
   ScanEvent,
 } from '../../contract/project.ts'
+import { folderItem } from '../../contract/project.ts'
 import type { ShimmerError } from '../../contract/errors.ts'
 import type { Backend, DocRef, PreviewRequest, ScanHandle } from '../api.ts'
 import { otherItem, parseFrame, photoItem, type RawCard, type RawPhoto, type RawScanEvent, type RawSummary, readOnlyOf } from './convert.ts'
@@ -148,9 +149,13 @@ export class TauriBackend implements Backend {
 
   private async opened(s: RawSummary): Promise<OpenedProject> {
     this.photoIds.set(s.id, s.photoIds)
-    const [card] = await call<(RawCard | null)[]>('project_cards', { ids: [s.id] })
+    const [cards, parent] = await Promise.all([
+      call<(RawCard | null)[]>('project_cards', { ids: [s.id] }),
+      call<string | null>('project_parent', { projectId: s.id }),
+    ])
+    const card = cards[0]
     if (!card) throw toBackendError({ code: 'unknownProject' })
-    return { project: card, readOnly: readOnlyOf(s) }
+    return { project: card, readOnly: readOnlyOf(s), parent }
   }
 
   private async photo(projectId: string, photoId: string): Promise<PhotoItem> {
@@ -168,7 +173,7 @@ export class TauriBackend implements Backend {
       const missing = offline > 0 ? (this.photoIds.get(projectId) ?? []).filter((id) => !seen.has(id)) : []
       if (missing.length) {
         const photos = await call<RawPhoto[]>('project_describe', { projectId, ids: missing })
-        if (live && photos.length) onEvent({ kind: 'batch', photos: photos.map(photoItem) })
+        if (live && photos.length) onEvent({ kind: 'batch', photos: photos.map(photoItem), folders: [] })
       }
       if (live) onEvent(failed ? { kind: 'failed', error: failed } : { kind: 'done', total })
     }
@@ -181,7 +186,8 @@ export class TauriBackend implements Backend {
       if (e.type === 'batch') {
         for (const p of e.photos) seen.add(p.id)
         const photos = [...e.photos.map(photoItem), ...e.others.map(otherItem)]
-        if (photos.length) onEvent({ kind: 'batch', photos })
+        const folders = e.folders.map((f) => folderItem(f.name, f.token))
+        if (photos.length || folders.length) onEvent({ kind: 'batch', photos, folders })
       } else if (e.type === 'failed') failed = mapError({ code: 'io', io: e.error })
       else if (e.type === 'done') void finish(e.photos, e.offline).catch(fail)
     }

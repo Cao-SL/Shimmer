@@ -1,10 +1,11 @@
 // 照片网格（UI-02 2.1）：缩略图、星级、旗标，按星级和旗标筛选，按文件名或拍摄时间排序；
 // 视频和不支持的文件只显示文件名，可以隐藏；离线、打不开、内容被替换的照片有标记。
+// 子文件夹排在照片前面，双击或回车进入；从上一层来的可以用工具栏的返回按钮或 Esc 回去（变更单 1）。
 // 自己做虚拟滚动：只画看得见的几行，一万张也只有几十个单元格（V8）。
-// 键盘：方向键、Home/End、PageUp/PageDown 移动，回车打开，0～5 打星，P/X/U 旗标（讨论稿 UI-01 5.7）。
+// 键盘：方向键、Home/End、PageUp/PageDown 移动，回车打开，0～5 打星，P/X/U 旗标，Esc 回上一层（讨论稿 UI-01 5.7）。
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react'
-import type { PhotoItem, PhotoFlag } from '../contract/project.ts'
-import { filterSort, gridLayout, moveIndex, visibleRows } from '../model/grid.ts'
+import type { FolderItem, PhotoItem, PhotoFlag } from '../contract/project.ts'
+import { filterSort, gridLayout, moveIndex, sortFolders, visibleRows } from '../model/grid.ts'
 import { type FlagFilter, type SortKey, THUMB_SIZES } from '../model/settings.ts'
 import { Banner, Button, EmptyState, FlagView, IconButton, Select, Spinner, Stars, cx } from '../ui/controls.tsx'
 import { useApp, useServices } from '../ui/context.tsx'
@@ -13,13 +14,23 @@ import { Icon } from '../ui/icons.tsx'
 import { errorText } from '../ui/notices.tsx'
 import { Thumb } from '../ui/Thumb.tsx'
 
+type GridItem = FolderItem | PhotoItem
+
 export function GridScreen({ projectId }: { projectId: string }) {
   const { app, t, locale } = useServices()
   const project = useApp((s) => (s.project?.summary.id === projectId ? s.project : null))
   const opening = useApp((s) => s.opening)
   const prefs = useApp((s) => s.settings.grid)
   const photos = useMemo(() => (project ? filterSort(project.photos, prefs) : []), [project?.photos, prefs])
+  const folders = useMemo(() => sortFolders(project?.folders ?? []), [project?.folders])
+  const items = useMemo<GridItem[]>(() => [...folders, ...photos], [folders, photos])
   const total = project?.photos.length ?? 0
+  const parent = project?.parent ?? null
+
+  useShortcuts('grid', (id) => {
+    if (id !== 'upFolder' || !parent) return false
+    void app.openParent()
+  })
 
   if (!project) {
     return (
@@ -34,19 +45,27 @@ export function GridScreen({ projectId }: { projectId: string }) {
 
   const name = project.summary.kind === 'loose' ? t('project.loose') : project.summary.name
   const filtered = prefs.minRating > 0 || prefs.flag !== 'all' || !prefs.showOther
-  const openEditor = (p: PhotoItem) => {
-    if (p.kind !== 'photo') return
-    app.navigate({ name: 'editor', projectId, photoId: p.id })
+  const clearFilters = () => app.updateGrid({ minRating: 0, flag: 'all', showOther: true })
+  const open = (item: GridItem) => {
+    if (item.kind === 'folder') void app.openSubfolder(item)
+    else if (item.kind === 'photo') app.navigate({ name: 'editor', projectId, photoId: item.id })
   }
 
   return (
     <section className="view" aria-labelledby="grid-title">
       <header className="toolbar grid-toolbar">
+        {parent && (
+          <IconButton label={t('grid.up')} shortcut="Esc" onClick={() => void app.openParent()}>
+            <Icon.back />
+          </IconButton>
+        )}
         <h1 id="grid-title" data-user="">
           {name}
         </h1>
         <span className="hint num toolbar-count">
-          {project.scan === 'scanning' ? (
+          {opening && (parent || folders.length > 0) ? (
+            <Spinner label={t('grid.opening')} />
+          ) : project.scan === 'scanning' ? (
             <Spinner label={t('grid.scanning', { n: total.toLocaleString(locale) })} />
           ) : (
             t('grid.count', { shown: photos.length.toLocaleString(locale), total: total.toLocaleString(locale) })
@@ -97,7 +116,7 @@ export function GridScreen({ projectId }: { projectId: string }) {
           {t(project.readOnly === 'locked' ? 'grid.readOnlyLocked' : 'grid.readOnlyNewer')}
         </Banner>
       )}
-      {project.scan === 'failed' && project.photos.length > 0 && project.scanError && (
+      {project.scan === 'failed' && total + folders.length > 0 && project.scanError && (
         <Banner
           tone="error"
           actions={
@@ -109,7 +128,21 @@ export function GridScreen({ projectId }: { projectId: string }) {
           {t('grid.scanPartial')} {errorText(t, project.scanError)}
         </Banner>
       )}
-      {project.scan === 'failed' && project.photos.length === 0 ? (
+      {folders.length > 0 && photos.length === 0 && total > 0 && (
+        <Banner
+          tone="info"
+          actions={
+            filtered && (
+              <Button variant="ghost" onClick={clearFilters}>
+                {t('grid.clearFilters')}
+              </Button>
+            )
+          }
+        >
+          {t('grid.onlyFolders')}
+        </Banner>
+      )}
+      {project.scan === 'failed' && total + folders.length === 0 ? (
         <div className="content center">
           <EmptyState
             tone="error"
@@ -126,11 +159,11 @@ export function GridScreen({ projectId }: { projectId: string }) {
             }
           />
         </div>
-      ) : project.scan === 'done' && total === 0 ? (
+      ) : project.scan === 'done' && total === 0 && folders.length === 0 ? (
         <div className="content center">
           <EmptyState icon={<Icon.folder />} title={t('grid.emptyTitle')} body={t('grid.emptyBody')} actions={<Button onClick={() => void app.openFolder()}>{t('home.openFolder')}</Button>} />
         </div>
-      ) : photos.length === 0 && total > 0 ? (
+      ) : items.length === 0 && total > 0 ? (
         <div className="content center">
           <EmptyState
             icon={<Icon.grid />}
@@ -138,34 +171,38 @@ export function GridScreen({ projectId }: { projectId: string }) {
             body={t('grid.noMatchBody')}
             actions={
               filtered && (
-                <Button onClick={() => app.updateGrid({ minRating: 0, flag: 'all', showOther: true })}>{t('grid.clearFilters')}</Button>
+                <Button onClick={clearFilters}>{t('grid.clearFilters')}</Button>
               )
             }
           />
         </div>
       ) : (
-        <PhotoGrid projectId={projectId} photos={photos} selected={project.selected} readOnly={!!project.readOnly} onOpen={openEditor} />
+        <PhotoGrid projectId={projectId} items={items} selected={project.selected} readOnly={!!project.readOnly} onOpen={open} />
       )}
     </section>
   )
 }
 
+/** 格子的元素编号；文件夹名里可能有空格，不能直接用 */
+const cellId = (id: string) => `cell-${encodeURIComponent(id)}`
+
 function PhotoGrid({
   projectId,
-  photos,
+  items,
   selected,
   readOnly,
   onOpen,
 }: {
   projectId: string
-  photos: readonly PhotoItem[]
+  items: readonly GridItem[]
   selected: string | null
   readOnly: boolean
-  onOpen: (p: PhotoItem) => void
+  onOpen: (item: GridItem) => void
 }) {
   const { app, t } = useServices()
   const thumbSize = useApp((s) => s.settings.grid.thumbSize)
   const scroller = useRef<HTMLDivElement>(null)
+  const list = useRef<HTMLDivElement>(null)
   const size = useElementSize(scroller)
   const [scrollTop, setScrollTop] = useState(0)
   const frame = useRef(0)
@@ -174,13 +211,13 @@ function PhotoGrid({
     [],
   )
   const width = Math.max(0, size.width - metrics.pad * 2)
-  const layout = gridLayout(width, thumbSize, metrics.gap, metrics.info, photos.length)
+  const layout = gridLayout(width, thumbSize, metrics.gap, metrics.info, items.length)
   const { first, last } = visibleRows(Math.max(0, scrollTop - metrics.pad), size.height, layout.rowHeight, layout.rows)
-  const index = selected ? photos.findIndex((p) => p.id === selected) : -1
+  const index = selected ? items.findIndex((p) => p.id === selected) : -1
   const dpr = window.devicePixelRatio || 1
   const edge = Math.round(layout.cellWidth * dpr)
 
-  // 选中的照片滚进视野
+  // 选中的照片或文件夹滚进视野
   const reveal = (i: number) => {
     const el = scroller.current
     if (!el || i < 0) return
@@ -193,11 +230,22 @@ function PhotoGrid({
 
   useEffect(() => {
     if (index >= 0) reveal(index)
-    // 只在选中项变化时滚动
-  }, [selected])
+    // 只在选中项变化、或选中的那一项刚出现时滚动
+  }, [selected, index >= 0])
 
-  const current = index >= 0 ? photos[index] : undefined
-  const mark = (p: PhotoItem | undefined, f: (p: PhotoItem) => void) => {
+  // 刚在上下层之间走过：焦点留在网格上，键盘可以接着走
+  useEffect(() => {
+    if (app.takeGridFocus()) list.current?.focus({ preventScroll: true })
+  }, [app, projectId])
+
+  // 焦点已经在网格上、内容才到：选中第一项，不然看不出焦点在哪里
+  const empty = items.length === 0
+  useEffect(() => {
+    if (!empty && selected === null && document.activeElement === list.current) app.select(items[0]!.id)
+  }, [app, projectId, empty])
+
+  const current = index >= 0 ? items[index] : undefined
+  const mark = (p: GridItem | undefined, f: (p: PhotoItem) => void) => {
     if (p && p.kind === 'photo') f(p)
   }
 
@@ -220,10 +268,11 @@ function PhotoGrid({
       }}
     >
       <div
+        ref={list}
         role="listbox"
         aria-label={t('grid.label')}
         aria-multiselectable="false"
-        aria-activedescendant={current ? `cell-${current.id}` : undefined}
+        aria-activedescendant={current ? cellId(current.id) : undefined}
         tabIndex={0}
         className="grid"
         style={{ height: layout.totalHeight }}
@@ -234,35 +283,65 @@ function PhotoGrid({
             return
           }
           const pageRows = Math.max(1, Math.floor(size.height / layout.rowHeight))
-          const next = moveIndex(index, e.key, layout.columns, photos.length, pageRows)
+          const next = moveIndex(index, e.key, layout.columns, items.length, pageRows)
           if (next !== index || ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
             if (next === index && index >= 0) return
             e.preventDefault()
-            if (next >= 0) app.select(photos[next]!.id)
+            if (next >= 0) app.select(items[next]!.id)
           }
         }}
         onFocus={() => {
-          if (index < 0 && photos.length) app.select(photos[0]!.id)
+          if (index < 0 && items.length) app.select(items[0]!.id)
         }}
       >
         {Array.from({ length: Math.max(0, last - first + 1) }, (_, r) => first + r).flatMap((row) =>
-          photos.slice(row * layout.columns, (row + 1) * layout.columns).map((p, c) => (
-            <Cell
-              key={p.id}
-              projectId={projectId}
-              photo={p}
-              edge={edge}
-              selected={p.id === selected}
-              readOnly={readOnly}
-              style={{
+          items.slice(row * layout.columns, (row + 1) * layout.columns).map((p, c) => {
+            const common = {
+              selected: p.id === selected,
+              style: {
                 transform: `translate(${c * (layout.cellWidth + metrics.gap)}px, ${row * layout.rowHeight}px)`,
                 width: layout.cellWidth,
-              }}
-              onSelect={() => app.select(p.id)}
-              onOpen={() => onOpen(p)}
-            />
-          )),
+              },
+              onSelect: () => app.select(p.id),
+              onOpen: () => onOpen(p),
+            }
+            return p.kind === 'folder' ? (
+              <FolderCell key={p.id} folder={p} {...common} />
+            ) : (
+              <Cell key={p.id} projectId={projectId} photo={p} edge={edge} readOnly={readOnly} {...common} />
+            )
+          }),
         )}
+      </div>
+    </div>
+  )
+}
+
+function FolderCell({ folder, selected, style, onSelect, onOpen }: { folder: FolderItem; selected: boolean; style: CSSProperties; onSelect: () => void; onOpen: () => void }) {
+  const { t } = useServices()
+  return (
+    <div
+      id={cellId(folder.id)}
+      role="option"
+      aria-selected={selected}
+      aria-label={`${folder.name}, ${t('grid.folder')}`}
+      className={cx('cell', 'is-folder', selected && 'is-selected')}
+      style={style}
+      data-user-attr=""
+      onPointerDown={onSelect}
+      onDoubleClick={onOpen}
+    >
+      <div className="thumb">
+        <span className="thumb-img">
+          <span className="thumb-icon">
+            <Icon.folder />
+          </span>
+        </span>
+      </div>
+      <div className="cell-info">
+        <span className="cell-name" title={folder.name} data-user="" data-user-attr="">
+          {folder.name}
+        </span>
       </div>
     </div>
   )
@@ -300,7 +379,7 @@ function Cell({
   const kindLabel = photo.kind === 'video' ? t('photo.video') : photo.kind === 'other' ? t('photo.unsupported') : null
   return (
     <div
-      id={`cell-${photo.id}`}
+      id={cellId(photo.id)}
       role="option"
       aria-selected={selected}
       aria-label={[photo.fileName, kindLabel, status?.text].filter(Boolean).join(', ')}

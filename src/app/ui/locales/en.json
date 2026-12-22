@@ -80,6 +80,9 @@
   "grid.emptyBody": "There is nothing here Shimmer can open. Try another folder.",
   "grid.noMatchTitle": "No photos match the filters",
   "grid.noMatchBody": "Try a lower rating or a different flag filter.",
+  "grid.folder": "Folder",
+  "grid.up": "Up one folder",
+  "grid.onlyFolders": "No photos match the filters. Only folders are shown.",
   "grid.clearFilters": "Clear filters",
 
   "photo.offline": "Missing",
@@ -212,6 +215,7 @@
   "shortcut.prevPhoto": "Previous photo",
   "shortcut.nextPhoto": "Next photo",
   "shortcut.back": "Back to grid",
+  "shortcut.upFolder": "Up one folder",
   "shortcut.zoomFit": "Fit to window",
   "shortcut.zoom100": "100%",
   "shortcut.zoomIn": "Zoom in",

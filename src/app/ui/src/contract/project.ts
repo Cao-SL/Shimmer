@@ -65,15 +65,32 @@ export interface PhotoItem {
   readonly edited: boolean
 }
 
+/**
+ * 项目的照片文件夹里的一个子文件夹（只列这一层）。它自己是另一个项目，打开时把 token 交给 openFolder。
+ * id 只在这次列表里用（选中、画格子），和照片的编号不会重复。
+ */
+export interface FolderItem {
+  readonly kind: 'folder'
+  readonly id: string
+  readonly name: string
+  /** 不透明的路径令牌 */
+  readonly token: string
+}
+
+export const folderId = (name: string) => `folder/${name}`
+export const folderItem = (name: string, token: string): FolderItem => ({ kind: 'folder', id: folderId(name), name, token })
+
 export interface OpenedProject {
   readonly project: ProjectSummary
   /** 另一个实例正在写这个项目，或项目文件版本比程序新（IO-02 V7、V8） */
   readonly readOnly: null | 'locked' | 'newer-version'
+  /** 上一层文件夹的令牌；只有上一层以前在浮光里打开过才有，不会带用户去他没选过的文件夹 */
+  readonly parent: string | null
 }
 
 /** 扫描照片时分批送来的事件（IO-02 V10：先给第一批，可暂停和取消） */
 export type ScanEvent =
-  | { readonly kind: 'batch'; readonly photos: readonly PhotoItem[] }
+  | { readonly kind: 'batch'; readonly photos: readonly PhotoItem[]; readonly folders: readonly FolderItem[] }
   | { readonly kind: 'done'; readonly total: number }
   | { readonly kind: 'failed'; readonly error: ShimmerError }
 

@@ -123,6 +123,30 @@ test('打开和扫描：分批、视频等没有编号的文件、离线的已�
   assert.equal(events[2].error.code, 'offline')
 })
 
+test('子文件夹：跟着扫描事件送来，令牌原样交回去打开；上一层由外壳给', async () => {
+  const s = shell({
+    project_open_folder: ({ token }) => summary({ id: token === 't-sub' ? 'q' : 'p' }),
+    project_cards: ({ ids }) => ids.map((id) => ({ ...card, id })),
+    project_parent: ({ projectId }) => (projectId === 'q' ? 't-top' : null),
+    project_scan: () => 'scan1',
+  })
+  const b = new TauriBackend(texts)
+  assert.equal((await b.project.openFolder('t-top')).parent, null)
+  const events = []
+  b.project.scan('p', (e) => events.push(e))
+  const ch = s.channelOf('project_scan')
+  // 一批里可以只有文件夹
+  s.send(ch, { type: 'batch', photos: [], folders: [{ name: '第 2 天', token: 't-sub' }], others: [] })
+  s.send(ch, { type: 'done', listed: 1, ignored: 0, photos: 0, added: 0, offline: 0 })
+  await settle()
+  assert.deepEqual(events, [
+    { kind: 'batch', photos: [], folders: [{ kind: 'folder', id: 'folder/第 2 天', name: '第 2 天', token: 't-sub' }] },
+    { kind: 'done', total: 0 },
+  ])
+  const opened = await b.project.openFolder(events[0].folders[0].token)
+  assert.deepEqual([opened.project.id, opened.parent], ['q', 't-top'])
+})
+
 test('扫描：全在线时直接结束；取消后不再送事件', async () => {
   const s = shell({ project_scan: () => 'scan1' })
   const b = new TauriBackend(texts)

@@ -6,7 +6,7 @@ import { FakeBackend, FAULT_TARGETS } from '../src/backend/fake/index.ts'
 import { ALL_ERROR_CODES, BackendError } from '../src/contract/errors.ts'
 import { AppModel } from '../src/model/app.ts'
 import { EditorModel } from '../src/model/editor.ts'
-import { filterSort, gridLayout, moveIndex, visibleRows } from '../src/model/grid.ts'
+import { filterSort, gridLayout, moveIndex, sortFolders, visibleRows } from '../src/model/grid.ts'
 import { clampParam, formatParam, isEdited, parseParam, panelSpecs } from '../src/model/params.ts'
 import { DEFAULT_SETTINGS, RECENT_LIMIT, parseSettings, serializeSettings, touchRecent } from '../src/model/settings.ts'
 import { ThumbLoader } from '../src/model/thumbs.ts'
@@ -95,6 +95,12 @@ test('网格：文件名按数字顺序排，拍摄时间缺的排最后', () =>
   assert.deepEqual(filterSort(list, prefs({ sort: 'time' })).map((p) => p.id), ['z', 'x', 'y'])
 })
 
+test('网格：子文件夹按名字的数字顺序排', () => {
+  const list = ['第 10 天', '第 2 天', '第 1 天'].map((name) => ({ kind: 'folder', id: name, name, token: name }))
+  assert.deepEqual(sortFolders(list).map((f) => f.name), ['第 1 天', '第 2 天', '第 10 天'])
+  assert.equal(list[0].name, '第 10 天', '不改原来的列表')
+})
+
 test('网格：一万张时只画看得见的几行', () => {
   const g = gridLayout(1000, 180, 16, 28, 10000)
   assert.equal(g.columns, 5)
@@ -160,6 +166,8 @@ test('快捷键：输入框里打字不触发单键快捷键，页面范围生�
   assert.equal(matchShortcut(key('4'), 'grid', false, true), null)
   assert.equal(matchShortcut(key('4'), 'grid', false, false), 'rate4')
   assert.equal(matchShortcut(key('\\'), 'grid', false, false), null)
+  assert.equal(matchShortcut(key('Escape'), 'grid', false, false), 'upFolder')
+  assert.equal(matchShortcut(key('Escape'), 'editor', false, false), 'back')
   assert.equal(matchShortcut(key('o', { ctrlKey: true }), 'other', false, true), 'open')
 })
 
@@ -377,6 +385,112 @@ test('换项目、回首页时关掉前一个项目，先等修改发完', async
   assert.equal(closed[0][0], 'p-weekend')
   const doc = (await backend.core.execute({ cmd: 'getHistory' }, { photoId: 'w3', variantId: 'v1' })).result.history
   assert.ok(doc.canUndo)
+  app.dispose()
+})
+
+// ---------- 子文件夹（变更单 1） ----------
+
+const scanned = (app, id) => waitFor(() => app.state.project?.summary.id === id && app.state.project.scan === 'done', `打开 ${id}`)
+const folderNamed = (app, start) => app.state.project.folders.find((f) => f.name.startsWith(start))
+
+test('子文件夹：列出这一层、逐层点进去、逐层回来并选中刚离开的那个', async () => {
+  const { app } = await setup()
+  await app.openProject('p-trip')
+  await scanned(app, 'p-trip')
+  assert.equal(app.state.project.photos.length, 5, '子文件夹不算照片')
+  assert.deepEqual(sortFolders(app.state.project.folders).map((f) => f.name.slice(0, 6).trim()), ['第 2 天', '第 10 天', '已经移走的文'].map((n) => n.slice(0, 6).trim()))
+  assert.equal(app.state.project.parent, null, '最上面一层没有"回到上一层"')
+  assert.equal(app.takeGridFocus(), false, '从别处打开的不抢焦点')
+  await app.openParent()
+  assert.equal(app.state.project.summary.id, 'p-trip', '没有上一层时什么也不做')
+
+  await app.openSubfolder(folderNamed(app, '第 2 天'))
+  await scanned(app, 'p-trip-2')
+  assert.deepEqual(app.state.route, { name: 'grid', projectId: 'p-trip-2' })
+  assert.deepEqual([app.state.project.photos.length, app.state.project.folders.map((f) => f.name)], [8, ['精选']])
+  assert.equal(app.takeGridFocus(), true)
+  assert.equal(app.takeGridFocus(), false, '只给一次')
+
+  await app.openSubfolder(folderNamed(app, '精选'))
+  await scanned(app, 'p-trip-2-best')
+  assert.deepEqual([app.state.project.photos.length, app.state.project.folders.length], [3, 0])
+
+  await app.openParent()
+  await scanned(app, 'p-trip-2')
+  assert.equal(app.state.project.selected, folderNamed(app, '精选').id)
+  await app.openParent()
+  await scanned(app, 'p-trip')
+  assert.equal(app.state.project.selected, folderNamed(app, '第 2 天').id)
+  assert.deepEqual(app.state.notices, [])
+  app.dispose()
+})
+
+test('没有子文件夹的文件夹：没有条目，也没有上一层', async () => {
+  const { app } = await setup()
+  await openWeekend(app)
+  assert.deepEqual([app.state.project.folders, app.state.project.parent], [[], null])
+  app.dispose()
+})
+
+test('子文件夹：重新扫描不会列两遍；选中文件夹时打星标旗不起作用', async () => {
+  const { app } = await setup()
+  await app.openProject('p-trip')
+  await scanned(app, 'p-trip')
+  app.rescan()
+  assert.equal(app.state.project.folders.length, 0)
+  await scanned(app, 'p-trip')
+  assert.equal(app.state.project.folders.length, 3)
+  const f = folderNamed(app, '第 2 天')
+  app.select(f.id)
+  await app.setRating(f.id, 5)
+  assert.deepEqual(app.state.notices, [])
+  app.dispose()
+})
+
+test('子文件夹打不开：留在原来的文件夹，有提示，能重试', async () => {
+  const { app, backend } = await setup()
+  await app.openProject('p-trip')
+  await scanned(app, 'p-trip')
+  await app.openSubfolder(folderNamed(app, '已经移走'))
+  const notice = () => app.state.notices.find((n) => n.key === 'notice.openFailed')
+  assert.equal(notice().error.code, 'not-found')
+  assert.deepEqual([app.state.route.name, app.state.project.summary.id, app.state.project.photos.length, app.state.opening], ['grid', 'p-trip', 5, false])
+
+  backend.injectFault('project.open', 'offline')
+  await app.openSubfolder(folderNamed(app, '第 2 天'))
+  assert.equal(app.state.project.summary.id, 'p-trip')
+  app.state.notices.find((n) => n.error?.code === 'offline').action.run()
+  await scanned(app, 'p-trip-2')
+
+  backend.injectFault('project.open', 'offline')
+  await app.openParent()
+  assert.deepEqual([app.state.route.projectId, app.state.project.summary.id], ['p-trip-2', 'p-trip-2'], '回不去时也留在原处')
+  app.dispose()
+})
+
+test('进子文件夹后马上回来：等前一个关完再打开；正在打开时再点不重复打开', async () => {
+  const { app, backend } = await setup()
+  const log = []
+  let finish
+  const { openFolder } = backend.project
+  backend.project.openFolder = (token) => (log.push(`开 ${token}`), openFolder(token))
+  backend.project.close = async (id) => {
+    log.push(`关 ${id}`)
+    await new Promise((r) => (finish = r))
+    log.push(`关完 ${id}`)
+  }
+  await app.openProject('p-trip')
+  await scanned(app, 'p-trip')
+  const f = folderNamed(app, '第 2 天')
+  await Promise.all([app.openSubfolder(f), app.openSubfolder(f)])
+  await waitFor(() => finish, '开始关上一层')
+  const back = app.openParent()
+  await tick()
+  assert.deepEqual(log, [`开 ${f.token}`, '关 p-trip'])
+  finish()
+  await back
+  assert.deepEqual(log.slice(2, 4), ['关完 p-trip', '开 fake-folder:p-trip'])
+  assert.equal(app.state.project.summary.id, 'p-trip')
   app.dispose()
 })
 

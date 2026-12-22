@@ -81,6 +81,7 @@ export interface ProjectApi {
   pickFolder(): Promise<string | null>
   /** 系统的"选择照片"对话框，可多选 */
   pickPhotos(): Promise<readonly string[] | null>
+  /** 打开文件夹；子文件夹（扫描事件的 folders）和上一层（OpenedProject.parent）也用它，令牌是同一种 */
   openFolder(path: string): Promise<OpenedProject>
   /** 放进"散图"项目，返回这几张照片的编号 */
   openPhotos(paths: readonly string[]): Promise<OpenedProject & { readonly photoIds: readonly string[] }>
@@ -89,7 +90,7 @@ export interface ProjectApi {
   close(projectId: string): Promise<void>
   /** 按编号取项目概要；项目包已经不在的为 null（最近列表里要标出来） */
   describe(projectIds: readonly string[]): Promise<readonly (ProjectSummary | null)[]>
-  /** 分批列出照片；先给第一批 */
+  /** 分批列出照片和这一层的子文件夹；先给第一批 */
   scan(projectId: string, onEvent: (e: ScanEvent) => void): ScanHandle
   setRating(projectId: string, photoId: string, rating: number): Promise<PhotoItem>
   setFlag(projectId: string, photoId: string, flag: PhotoFlag): Promise<PhotoItem>

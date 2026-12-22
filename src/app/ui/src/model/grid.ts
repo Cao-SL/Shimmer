@@ -1,5 +1,5 @@
 // 照片网格的筛选、排序和虚拟滚动的计算。纯函数，node --test 直接测。
-import type { PhotoItem } from '../contract/project.ts'
+import type { FolderItem, PhotoItem } from '../contract/project.ts'
 import type { GridPrefs } from './settings.ts'
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
@@ -29,6 +29,9 @@ export function filterSort(photos: readonly PhotoItem[], prefs: GridPrefs): Phot
     return a.captureTime < b.captureTime ? -1 : 1
   })
 }
+
+/** 子文件夹按名字的数字顺序排（"第 2 天"在"第 10 天"前面），不受照片的筛选和排序影响 */
+export const sortFolders = (folders: readonly FolderItem[]): FolderItem[] => [...folders].sort((a, b) => collator.compare(a.name, b.name))
 
 export interface GridLayout {
   readonly columns: number

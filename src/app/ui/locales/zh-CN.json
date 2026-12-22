@@ -80,6 +80,9 @@
   "grid.emptyBody": "文件夹里没有浮光能打开的照片，换一个文件夹试试。",
   "grid.noMatchTitle": "没有符合筛选条件的照片",
   "grid.noMatchBody": "放宽星级或旗标的条件试试。",
+  "grid.folder": "文件夹",
+  "grid.up": "回到上一层",
+  "grid.onlyFolders": "照片都不符合筛选条件，下面只剩文件夹。",
   "grid.clearFilters": "清除筛选",
 
   "photo.offline": "原图不在",
@@ -212,6 +215,7 @@
   "shortcut.prevPhoto": "上一张",
   "shortcut.nextPhoto": "下一张",
   "shortcut.back": "返回网格",
+  "shortcut.upFolder": "回到上一层文件夹",
   "shortcut.zoomFit": "适合窗口",
   "shortcut.zoom100": "100%",
   "shortcut.zoomIn": "放大",

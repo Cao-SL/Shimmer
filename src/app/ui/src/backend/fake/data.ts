@@ -1,6 +1,6 @@
 // 一套固定的假项目和假照片，覆盖界面要处理的各种情况：正常、视频、不支持的格式、离线、打不开、
 // 内容被替换、文件名很长、带第二个图层、由更新版本保存（只读）、含不认识的操作、一万张的大项目、
-// 空文件夹、离线的共享目录、被另一个窗口占用的项目。全部是编出来的，不对应任何真实文件。
+// 空文件夹、离线的共享目录、被另一个窗口占用的项目、带两层子文件夹的文件夹。全部是编出来的，不对应任何真实文件。
 import type { EditDocument } from '../../contract/shimmer-contract.ts'
 import type { PhotoItem, PhotoKind, PhotoStatus, ProjectSummary } from '../../contract/project.ts'
 import { rng } from './scene.ts'
@@ -16,6 +16,8 @@ export interface FakeProject {
   readonly open: 'ok' | 'locked' | 'newer-version'
   /** 扫描时的情况 */
   readonly scan: 'ok' | 'offline'
+  /** 里面的子文件夹（项目编号，见 FAKE_SUBFOLDERS）；没有写就是没有 */
+  readonly folders?: readonly string[]
 }
 
 const DAY = 86_400_000
@@ -154,7 +156,55 @@ export const FAKE_PROJECTS: readonly FakeProject[] = [
     open: 'ok',
     scan: 'ok',
   },
+  {
+    summary: summary('p-trip', '云南之行', { photoCount: 5, lastOpened: new Date(BASE_TIME - 12 * DAY).toISOString(), coverPhotoId: 't1' }),
+    photos: () => numbered('t', 60, 5),
+    open: 'ok',
+    scan: 'ok',
+    folders: ['p-trip-10', 'p-trip-2', 'p-trip-gone'],
+  },
 ]
+
+const numbered = (prefix: string, seed: number, count: number) =>
+  Array.from({ length: count }, (_, i) => photo(`${prefix}${i + 1}`, seed + i, `DSC_${String(seed + i).padStart(4, '0')}.NEF`))
+
+/**
+ * "云南之行"下面的子文件夹。不在最近项目里，要从上一层点进去：
+ * 第 2 天有照片也有下一层；第 10 天只有子文件夹、没有照片；最后一个在列出来之后被移走了，点进去会失败。
+ */
+export const FAKE_SUBFOLDERS: readonly FakeProject[] = [
+  {
+    summary: summary('p-trip-2', '第 2 天 洱海', { locationLabel: '云南之行 › 第 2 天 洱海', photoCount: 8, coverPhotoId: 'u1' }),
+    photos: () => numbered('u', 70, 8),
+    open: 'ok',
+    scan: 'ok',
+    folders: ['p-trip-2-best'],
+  },
+  {
+    summary: summary('p-trip-2-best', '精选', { locationLabel: '第 2 天 洱海 › 精选', photoCount: 3, coverPhotoId: 'v1' }),
+    photos: () => numbered('v', 80, 3),
+    open: 'ok',
+    scan: 'ok',
+  },
+  {
+    summary: summary('p-trip-10', '第 10 天 玉龙雪山和蓝月谷（两台相机分开放，回来再合并整理）', {
+      locationLabel: '云南之行 › 第 10 天 玉龙雪山和蓝月谷（两台相机分开放，回来再合并整理）',
+      photoCount: 0,
+    }),
+    photos: () => [],
+    open: 'ok',
+    scan: 'ok',
+    folders: ['p-trip-10-a'],
+  },
+  {
+    summary: summary('p-trip-10-a', '相机 A', { photoCount: 2, coverPhotoId: 'x1' }),
+    photos: () => numbered('x', 90, 2),
+    open: 'ok',
+    scan: 'ok',
+  },
+]
+/** 列得出名字、打不开的子文件夹 */
+export const FAKE_GONE_FOLDERS: Readonly<Record<string, string>> = { 'p-trip-gone': '已经移走的文件夹' }
 
 /** "打开照片"进入的散图项目（IO-02 2.1 第 2 条） */
 export const LOOSE_PROJECT_ID = 'p-loose'

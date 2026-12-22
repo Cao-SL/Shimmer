@@ -398,6 +398,16 @@ button.card:hover {
   border-radius: var(--radius-md);
 }
 
+/* 子文件夹：没有画面，图标放大，和照片、虚线框的"不支持的文件"分得开 */
+.cell.is-folder .thumb-icon {
+  color: var(--color-text-secondary);
+}
+
+.cell.is-folder .thumb-icon .icon {
+  width: var(--space-7);
+  height: var(--space-7);
+}
+
 .badges {
   position: absolute;
   left: var(--space-1);
