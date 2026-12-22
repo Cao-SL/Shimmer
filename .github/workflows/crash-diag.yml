@@ -1,0 +1,53 @@
+# 临时排查（CORE-20261216-02）：GitHub 的 Windows 机器上 shimmer-core 的单元测试程序偶尔以 0xc0000005 退出。
+# 把测试程序按几种方式反复跑，统计哪种方式会崩，并尽量抓到调用栈。只在这个分支上、这两个文件改动时运行。
+# 查清以后连同 scripts/crash-diag.ps1 一起删掉。
+name: 崩溃排查（临时）
+
+on:
+  push:
+    branches: [CORE-20261216-02]
+    paths:
+      - .github/workflows/crash-diag.yml
+      - .github/workflows/scripts/crash-diag.ps1
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  RUST_VERSION: "1.100.1"
+
+jobs:
+  diag:
+    name: 反复跑图像内核单元测试（Windows）
+    runs-on: windows-latest
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # 只取产品构建存下的编译缓存，不另存
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            src/target
+          key: product-windows-latest-${{ hashFiles('src/Cargo.lock') }}
+          restore-keys: product-windows-latest-
+      - name: 工具链
+        run: |
+          rustup toolchain install $env:RUST_VERSION --profile minimal
+          rustup default $env:RUST_VERSION
+          rustc -vV
+      - name: 反复跑并统计
+        run: ./.github/workflows/scripts/crash-diag.ps1 -Rounds 40 -MinutesPerSet 8
