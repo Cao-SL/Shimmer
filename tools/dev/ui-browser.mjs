@@ -2,7 +2,8 @@
 // 用本机已经装好的 Edge 或 Chrome（无头模式）打开界面的生产构建（src/app/ui/dist，假数据），做截图和自动检查：
 //   shots     各页面 × 浅色/深色 × 1280/1600 × 中文/英文 的截图（UI-20261216-02 V3）
 //   text      英文界面不残留中文、文字不溢出不截断（V4；中文界面也查溢出）
-//   keyboard  只用键盘：打开文件夹 → 选照片 → 打星、标旗 → 进编辑 → 拖滑块 → 撤销 → 返回（V5），每一步焦点都可见
+//   keyboard  只用键盘：打开文件夹 → 选照片 → 打星、标旗 → 进编辑 → 拖滑块 → 撤销 → 返回（V5），每一步焦点都可见；
+//             再用键盘在子文件夹里进两层、逐层回来，焦点一直留在网格上（V13 的浏览器部分）
 //   perf      一万张照片的网格滚动：单元格数量、帧时间、内存（V8）
 //   mock      样稿 prototypes/ui-mock/index.html 的同尺寸截图，和正式界面并排的对照页 compare.html
 // 不下载浏览器，也不访问网络：页面由本脚本在 127.0.0.1 上提供，找不到浏览器就报错退出。
@@ -286,6 +287,10 @@ const PAGES = [
   { id: 'editor', hash: '#/edit/p-weekend/w2', mock: 'edit' },
   { id: 'settings', hash: '#/settings', mock: 'settings' },
   { id: 'states', hash: '#/dev/states', mock: null },
+  // 子文件夹（变更单 1）：最上面一层、里面一层（有返回按钮）、只有子文件夹没有照片的一层
+  { id: 'folders', hash: '#/grid/p-trip', mock: null, narrow: true },
+  { id: 'folders-sub', hash: '#/grid/p-trip-2', mock: null, narrow: true },
+  { id: 'folders-only', hash: '#/grid/p-trip-10', mock: null },
 ]
 const SIZES = [
   { w: 1280, h: 800 },
@@ -297,6 +302,8 @@ async function taskShots(page, report, withText) {
   const dir = path.join(OUT, 'shots')
   await mkdir(dir, { recursive: true })
   const audits = []
+  let count = 0
+  const shot = (file) => (count++, page.shot(path.join(dir, file)))
   for (const size of SIZES)
     for (const theme of THEMES)
       for (const lang of ['zh-CN', 'en'])
@@ -304,7 +311,7 @@ async function taskShots(page, report, withText) {
           await page.viewport(size.w, size.h)
           await page.fresh(p.hash, { lang, theme })
           const file = `${p.id}-${lang}-${theme}-${size.w}.png`
-          await page.shot(path.join(dir, file))
+          await shot(file)
           if (withText) {
             const a = await page.eval(TEXT_AUDIT)
             if (lang === 'zh-CN') a.cjk = []
@@ -322,20 +329,32 @@ async function taskShots(page, report, withText) {
       await page.fresh(`#/edit/p-weekend/${photo}`, { lang, theme: 'light' })
       await page.eval(`document.getElementById('insp-tab-record').click(), true`)
       await page.settle()
-      await page.shot(path.join(dir, `${name}-${lang}-light-1280.png`))
+      await shot(`${name}-${lang}-light-1280.png`)
       if (withText) {
         const a = await page.eval(TEXT_AUDIT)
         if (lang === 'zh-CN') a.cjk = []
         audits.push({ page: name, lang, theme: 'light', width: 1280, ...a })
       }
     }
+  // 照片都被筛掉、只剩子文件夹
+  for (const lang of ['zh-CN', 'en']) {
+    await page.fresh('#/grid/p-trip', { lang, theme: 'light' })
+    await page.eval(`window.__shimmer.app.updateGrid({ minRating: 5, flag: 'reject' }), true`)
+    await page.settle()
+    await shot(`folders-filtered-${lang}-light-1280.png`)
+    if (withText) {
+      const a = await page.eval(TEXT_AUDIT)
+      if (lang === 'zh-CN') a.cjk = []
+      audits.push({ page: 'folders-filtered', lang, theme: 'light', width: 1280, ...a })
+    }
+  }
   await page.viewport(900, 700)
-  for (const p of PAGES.slice(0, 3)) {
+  for (const p of PAGES.filter((x, i) => i < 3 || x.narrow)) {
     await page.fresh(p.hash, { lang: 'en', theme: 'light' })
-    await page.shot(path.join(dir, `${p.id}-en-light-900.png`))
+    await shot(`${p.id}-en-light-900.png`)
     if (withText) audits.push({ page: p.id, lang: 'en', theme: 'light', width: 900, ...(await page.eval(TEXT_AUDIT)) })
   }
-  report.shots = { dir: 'shots', count: SIZES.length * THEMES.length * 2 * PAGES.length + 5 }
+  report.shots = { dir: 'shots', count }
   if (withText) {
     const cjk = audits.flatMap((a) => a.cjk.map((c) => ({ page: a.page, width: a.width, ...c })))
     const overflow = audits.flatMap((a) => a.overflow.map((o) => ({ page: a.page, lang: a.lang, theme: a.theme, width: a.width, ...o })))
@@ -432,6 +451,54 @@ async function taskKeyboard(page, report) {
   }
   const invisible = focusLog.filter((f) => !f.visible)
   report.keyboard = { steps, focusStops: focusLog.length, invisibleFocus: invisible, pass: steps.every((s) => s.pass) && invisible.length === 0 && steps.length === 10 }
+}
+
+/** 只用键盘在子文件夹里进两层、逐层回来。每一步焦点都要在网格上、看得见，选中的那一格在视野里 */
+async function taskFolders(page, report) {
+  const steps = []
+  const read = () =>
+    page.eval(`(() => {
+      const p = window.__shimmer.app.state.project
+      const list = document.querySelector('[role=listbox]')
+      const cell = list && document.getElementById(list.getAttribute('aria-activedescendant'))
+      const r = cell?.getBoundingClientRect(), v = document.querySelector('.grid-scroller')?.getBoundingClientRect()
+      return {
+        folder: p.summary.name,
+        selected: cell?.querySelector('.cell-name')?.textContent.trim() ?? null,
+        inView: !!r && r.top >= v.top - 1 && r.bottom <= v.bottom + 1,
+        focused: !!list && document.activeElement === list,
+        folders: document.querySelectorAll('.cell.is-folder').length,
+        photos: p.photos.length,
+        up: !!document.querySelector('.grid-toolbar > button[aria-label="回到上一层"]'),
+      }
+    })()`)
+  const step = async (name, keys, want) => {
+    for (const k of keys) await page.key(k)
+    await page.settle()
+    const got = { ...(await read()), visible: (await page.eval(FOCUS_INFO)).visible }
+    const bad = Object.entries({ focused: true, visible: true, inView: true, ...want }).filter(([k, v]) => got[k] !== v)
+    steps.push({ name, pass: bad.length === 0, got, ...(bad.length ? { want: Object.fromEntries(bad) } : {}) })
+  }
+  await page.viewport(1280, 800)
+  await page.fresh('#/grid/p-weekend', { lang: 'zh-CN', theme: 'light' })
+  const plain = await read()
+  steps.push({ name: '没有子文件夹的文件夹：没有条目和返回按钮', pass: plain.folders === 0 && !plain.up, got: plain })
+  await page.fresh('#/grid/p-trip', { lang: 'zh-CN', theme: 'light' })
+  try {
+    for (let i = 0; i < 40 && !(await read()).focused; i++) await page.key('Tab')
+    await step('Tab 到网格，选中第一个子文件夹', [], { selected: '第 2 天 洱海', folders: 3, photos: 5, up: false })
+    await step('Esc 在最上面一层不起作用', ['Escape'], { folder: '云南之行' })
+    await step('回车进第一层', ['Enter'], { folder: '第 2 天 洱海', selected: '精选', folders: 1, photos: 8, up: true })
+    await step('回车进第二层', ['Enter'], { folder: '精选', folders: 0, photos: 3, up: true })
+    await step('Esc 回第一层，选中刚离开的', ['Escape'], { folder: '第 2 天 洱海', selected: '精选' })
+    await step('Esc 回最上面一层，选中刚离开的', ['Escape'], { folder: '云南之行', selected: '第 2 天 洱海', up: false })
+    await step('方向键移到下一个，进只有子文件夹的一层', ['ArrowRight', 'Enter'], { selected: '相机 A', folders: 1, photos: 0, up: true })
+    await step('Esc 回来', ['Escape'], { folder: '云南之行', folders: 3 })
+    await step('打不开的子文件夹：留在原处', ['ArrowRight', 'Enter'], { folder: '云南之行', selected: '已经移走的文件夹', folders: 3 })
+  } catch (e) {
+    steps.push({ name: '中断', pass: false, detail: String(e.message ?? e) })
+  }
+  report.folders = { steps, pass: steps.length === 10 && steps.every((s) => s.pass) }
 }
 
 async function taskPerf(page, report) {
@@ -581,6 +648,7 @@ const report = { browser: path.basename(exe), started: new Date().toISOString(),
 try {
   if (tasks.includes('shots') || tasks.includes('text')) await taskShots(page, report, tasks.includes('text'))
   if (tasks.includes('keyboard')) await taskKeyboard(page, report)
+  if (tasks.includes('keyboard')) await taskFolders(page, report)
   if (tasks.includes('perf')) await taskPerf(page, report)
   if (tasks.includes('mock')) await taskMock(page, report)
 } finally {
@@ -593,6 +661,6 @@ try {
   await sleep(500)
   await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }).catch(() => {})
 }
-const failed = [report.text && !report.text.pass && 'text', report.keyboard && !report.keyboard.pass && 'keyboard', errors.length && 'page-errors'].filter(Boolean)
-console.log(JSON.stringify({ out: OUT, text: report.text?.pass, cjk: report.text?.cjkResidue.length, overflow: report.text?.overflow.length, keyboard: report.keyboard?.pass, idle: report.perf?.idle, perf: report.perf?.passes?.map((p) => ({ p95: p.p95, cells: p.maxCells, heap: p.after.heapMB })), uiOnly: report.perf?.uiOnly?.map((p) => ({ p50: p.p50, p95: p.p95, worst: p.worst })), pageErrors: errors.length }, null, 1))
+const failed = [report.text && !report.text.pass && 'text', report.keyboard && !report.keyboard.pass && 'keyboard', report.folders && !report.folders.pass && 'folders', errors.length && 'page-errors'].filter(Boolean)
+console.log(JSON.stringify({ out: OUT, text: report.text?.pass, cjk: report.text?.cjkResidue.length, overflow: report.text?.overflow.length, keyboard: report.keyboard?.pass, folders: report.folders?.pass, idle: report.perf?.idle, perf: report.perf?.passes?.map((p) => ({ p95: p.p95, cells: p.maxCells, heap: p.after.heapMB })), uiOnly: report.perf?.uiOnly?.map((p) => ({ p50: p.p50, p95: p.p95, worst: p.worst })), pageErrors: errors.length }, null, 1))
 process.exit(failed.length ? 1 : 0)
