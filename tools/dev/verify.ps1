@@ -34,7 +34,8 @@ Set-StrictMode -Version 3
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $isCI = [bool]$env:CI -or [bool]$env:GITHUB_ACTIONS
-$isWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+# 不能叫 $isWindows：PowerShell 7 里 $IsWindows 是只读的内置变量（不分大小写），赋值会直接报错；自动构建用的就是 PowerShell 7
+$onWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
 if ($isCI) { $ShowOutput = $true }
@@ -165,7 +166,7 @@ Add-Step 'tokens' @('src/app/ui/tokens', 'src/app/src-tauri/src/tokens.rs') {
 
 Add-Step 'color-literals' @('src/app/ui/src', 'src/app/ui/index.html', 'tools/dev/check-color-literals.ps1') {
     param($log)
-    $ps = if ($isWindows) { 'powershell' } else { 'pwsh' }
+    $ps = if ($onWindows) { 'powershell' } else { 'pwsh' }
     $script = Join-Path $PSScriptRoot 'check-color-literals.ps1'
     Invoke-Logged $log $ps @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script, '-SelfTest')
     Invoke-Logged $log $ps @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script)
@@ -183,7 +184,7 @@ Add-Step 'ui-build' $uiAll {
 
 Add-Step 'platform-independence' @('src/crates/shimmer-core', 'src/crates/shimmer-contract', 'src/crates/shimmer-io', 'tools/dev/check-platform-independence.ps1') {
     param($log)
-    $ps = if ($isWindows) { 'powershell' } else { 'pwsh' }
+    $ps = if ($onWindows) { 'powershell' } else { 'pwsh' }
     Invoke-Logged $log $ps @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'check-platform-independence.ps1'))
 }
 
