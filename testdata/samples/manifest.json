@@ -1,0 +1,150 @@
+{
+  "source": "https://raw.pixls.us/",
+  "license_note": "只收录样张库中标明 CC0 的文件。RAW 原文件不入库：放在仓库外的样张缓存目录，用环境变量 SHIMMER_SAMPLES_DIR 指向它，测试按 sha256 校验。入库的只有本清单和缩到长边 1024 的参考输出（testdata/golden/samples/）",
+  "samples": [
+    {
+      "id": "sony-a7m5",
+      "file": "sony-a7m5.ARW",
+      "make": "Sony",
+      "model": "ILCE-7M5",
+      "mode": "14bit (3:2)",
+      "megapixels": 33,
+      "size_mb": 22.16,
+      "url": "https://raw.pixls.us/getfile.php/8846/nice/Sony%20-%20ILCE-7M5%20-%2014bit%20(3:2).ARW",
+      "sha256": "4e3a99cbcf2a348decaf3ca68c5de22b7a05eaa590f4e9184735c1f9c45213a7",
+      "license": "CC0-1.0"
+    },
+    {
+      "id": "sony-61mp",
+      "file": "sony-61mp.ARW",
+      "make": "Sony",
+      "model": "ILCE-7CR",
+      "mode": "14bit 14bit Compressed (3:2)",
+      "megapixels": 61.21,
+      "size_mb": 68,
+      "url": "https://raw.pixls.us/getfile.php/7035/nice/Sony%20-%20ILCE-7CR%20-%2014bit%2014bit%20Compressed%20(3:2).ARW",
+      "sha256": "f5096e8fbccf0842c8a57763cabd2836608f019eb7fd54f7b22260c2f5bc4da5",
+      "license": "CC0-1.0"
+    },
+    {
+      "id": "canon-r6m3-craw",
+      "file": "canon-r6m3-craw.CR3",
+      "make": "Canon",
+      "model": "EOS R6 Mark III",
+      "mode": "CRAW (3:2)",
+      "megapixels": 32.29,
+      "size_mb": 16.31,
+      "url": "https://raw.pixls.us/getfile.php/8962/nice/Canon%20-%20EOS%20R6%20Mark%20III%20-%20CRAW%20(3:2).CR3",
+      "sha256": "1395adbae77aaf0ea344fbe2eb2eb7ff825ccae815177cc499fb65e55eaaa495",
+      "license": "CC0-1.0"
+    },
+    {
+      "id": "canon-r6m3-raw",
+      "file": "canon-r6m3-raw.CR3",
+      "make": "Canon",
+      "model": "EOS R6 Mark III",
+      "mode": "RAW (3:2)",
+      "megapixels": 32.29,
+      "size_mb": 33.01,
+      "url": "https://raw.pixls.us/getfile.php/8961/nice/Canon%20-%20EOS%20R6%20Mark%20III%20-%20RAW%20(3:2).CR3",
+      "sha256": "e491e4bb960961b5fa299361bf698310a80cbe7b15d30d8dad3bb21bc5457dab",
+      "license": "CC0-1.0"
+    },
+    {
+      "id": "nikon-z6iii-8bit",
+      "file": "nikon-z6iii-8bit.NEF",
+      "make": "Nikon",
+      "model": "Z6_3",
+      "mode": "8bit compressed (3:2)",
+      "megapixels": 24.5,
+      "size_mb": 12.81,
+      "url": "https://raw.pixls.us/getfile.php/7811/nice/Nikon%20-%20Z6_3%20-%208bit%20compressed%20(3:2).NEF",
+      "sha256": "9ae7346adb3b16f011d1d3c11b4c7ae2ab0231c64111dff3fad8e28dd55353c8",
+      "license": "CC0-1.0"
+    },
+    {
+      "id": "nikon-zf-8bit",
+      "file": "nikon-zf-8bit.NEF",
+      "make": "Nikon",
+      "model": "Z f",
+      "mode": "8bit 8bit lossy compressed (3:2)",
+      "megapixels": 24.5,
+      "size_mb": 12.84,
+      "url": "https://raw.pixls.us/getfile.php/6887/nice/Nikon%20-%20Z%20f%20-%208bit%208bit%20lossy%20compressed%20(3:2).NEF",
+      "sha256": "98d6ca8e6c98048ca7ffed68ccaeda7b2b9f03807f0d320d97d5678db21748c2",
+      "license": "CC0-1.0"
+    },
+    {
+      "id": "nikon-zfc-lossless",
+      "file": "nikon-zfc-lossless.nef",
+      "make": "Nikon",
+      "model": "Z fc",
+      "mode": "12bit 12bit compressed (Lossless) (3:2)",
+      "megapixels": 20.88,
+      "size_mb": 18.91,
+      "url": "https://raw.pixls.us/getfile.php/4813/nice/Nikon%20-%20Z%20fc%20-%2012bit%2012bit%20compressed%20(Lossless)%20(3:2).nef",
+      "sha256": "e4cabbeaf818eaa77719158ca2f480fbbf413e694f3714b44f01d588bc7a9863",
+      "license": "CC0-1.0"
+    },
+    {
+      "id": "fuji-xt5-compressed",
+      "file": "fuji-xt5-compressed.RAF",
+      "make": "Fujifilm",
+      "model": "X-T5",
+      "mode": "14bit 14bit compressed (3:2)",
+      "megapixels": 40.9,
+      "size_mb": 26.74,
+      "url": "https://raw.pixls.us/getfile.php/6123/nice/Fujifilm%20-%20X-T5%20-%2014bit%2014bit%20compressed%20(3:2).RAF",
+      "sha256": "cddd7ae0c43f9280876e5fdcbdf8878718972ebd3d034d8affc8cfc6752d33dc",
+      "license": "CC0-1.0"
+    },
+    {
+      "id": "fuji-xt50-lossless",
+      "file": "fuji-xt50-lossless.RAF",
+      "make": "Fujifilm",
+      "model": "X-T50",
+      "mode": "14bit lossless compressed (3:2)",
+      "megapixels": 40.9,
+      "size_mb": 45.05,
+      "url": "https://raw.pixls.us/getfile.php/7806/nice/Fujifilm%20-%20X-T50%20-%2014bit%20lossless%20compressed%20(3:2).RAF",
+      "sha256": "2353162430a3d4e47ed4adf3e220f2ccdb1ef364a10528bb492432090d448894",
+      "license": "CC0-1.0"
+    },
+    {
+      "id": "panasonic-s5m2",
+      "file": "panasonic-s5m2.RW2",
+      "make": "Panasonic",
+      "model": "DC-S5M2",
+      "mode": "12bit (3:2)",
+      "megapixels": 24.04,
+      "size_mb": 35.48,
+      "url": "https://raw.pixls.us/getfile.php/7792/nice/Panasonic%20-%20DC-S5M2%20-%2012bit%20(3:2).RW2",
+      "sha256": "7480e44ed8557b71b1618e2d91c0f3eea58b60cb5a9196d2a1a552cfa509a1d2",
+      "license": "CC0-1.0"
+    },
+    {
+      "id": "om-om1m2",
+      "file": "om-om1m2.orf",
+      "make": "OM System",
+      "model": "OM-1 Mark II",
+      "mode": "16bit (4:3)",
+      "megapixels": 20.42,
+      "size_mb": 21.4,
+      "url": "https://raw.pixls.us/getfile.php/7262/nice/OM%20System%20-%20OM-1%20Mark%20II%20-%2016bit%20(4:3).orf",
+      "sha256": "d0fe58daf2f0bd749ecb18311e55408f0e7804de8e5e6580e815eae50d834cbd",
+      "license": "CC0-1.0"
+    },
+    {
+      "id": "leica-m240-dng",
+      "file": "leica-m240-dng.DNG",
+      "make": "Leica",
+      "model": "M (Typ 240)",
+      "mode": "16bit 16bit compressed (3:2)",
+      "megapixels": 23.94,
+      "size_mb": 28.75,
+      "url": "https://raw.pixls.us/getfile.php/2317/nice/Leica%20-%20M%20(Typ%20240)%20-%2016bit%2016bit%20compressed%20(3:2).DNG",
+      "sha256": "bf35a4da121f853cb644253b69515b441748f95fcbd6fdea2de025a76e6c24cd",
+      "license": "CC0-1.0"
+    }
+  ]
+}

@@ -5,13 +5,20 @@
 //! - `--data-dir <目录>`：程序自己的数据（日志、WebView2 数据）全部放进这个目录；
 //! - `--lang <zh-CN|en>`：界面语言，不给时跟随系统；
 //! - `--renderer <auto|cpu|software>`：渲染方式，默认 auto（有显卡用显卡，否则用 CPU）；
-//! - `--bench-drag <结果.json> [--repeats N] [--seconds S]`：只在用 `bench` 功能编译时有效，测完拖动延迟后退出。
+//! - `--bench-drag <结果.json> [--repeats N] [--seconds S]`：只在用 `bench` 功能编译时有效，测完拖动延迟后退出；
+//! - `--open <照片路径>`：**只在调试构建里有效**（CORE-20261216-02），界面就绪后直接打开这张照片，不弹对话框，
+//!   给自动冒烟和实机验收用；发布构建里不认这个参数（当作不认识的参数记一条警告）。
+mod edit; // CORE-20261216-01：通用操作接口
 mod engine;
+mod photo; // CORE-20261216-02：打开照片
 mod tokens;
 
+use edit::EditSession; // CORE-20261216-01
 use engine::{Engine, Request, Status};
-use serde::Serialize;
+use photo::{Opener, PhotoInfo};
+use serde::{Deserialize, Serialize};
 use shimmer_core::AdapterChoice;
+use shimmer_decode::DecodeCache;
 use shimmer_platform::{
     logging,
     paths::DataDirs,
@@ -33,6 +40,9 @@ struct Args {
     lang: Option<String>,
     renderer: Option<String>,
     bench: Option<Bench>,
+    /// 调试构建：启动后直接打开的照片（`--open`）
+    #[cfg(debug_assertions)]
+    open: Option<PathBuf>,
 }
 
 #[derive(Clone, Serialize)]
@@ -59,6 +69,19 @@ fn parse_args(args: impl Iterator<Item = String>) -> (Args, Vec<String>) {
             "--bench-drag" => bench_out = value().map(PathBuf::from),
             "--repeats" => repeats = value().and_then(|v| v.parse().ok()).unwrap_or(repeats),
             "--seconds" => seconds = value().and_then(|v| v.parse().ok()).unwrap_or(seconds),
+            // 发布构建里也要把路径吃掉：不认识的参数会写进日志，路径里可能有用户名
+            "--open" => {
+                let path = value().map(PathBuf::from);
+                #[cfg(debug_assertions)]
+                {
+                    a.open = path;
+                }
+                #[cfg(not(debug_assertions))]
+                {
+                    let _ = path;
+                    unknown.push("--open（只在调试构建里有效）".into());
+                }
+            }
             _ => unknown.push(arg),
         }
     }
@@ -75,6 +98,22 @@ struct Shell {
     presenter: Arc<dyn PreviewPresenter<Wry>>,
     lang: Option<String>,
     bench: Option<Bench>,
+    #[cfg(debug_assertions)]
+    startup_photo: Option<PathBuf>,
+}
+
+impl Shell {
+    /// 调试构建里 `--open` 给的照片
+    #[cfg(debug_assertions)]
+    fn startup_photo(&self) -> Option<PathBuf> {
+        self.startup_photo.clone()
+    }
+
+    /// 发布构建里永远没有
+    #[cfg(not(debug_assertions))]
+    fn startup_photo(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 #[derive(Serialize)]
@@ -85,11 +124,66 @@ struct AppInfo {
     lang: Option<String>,
     preview: PreviewKind,
     bench: Option<Bench>,
+    /// 调试构建带了 `--open`：界面就绪后调用 photo_open（startup）
+    startup_photo: bool,
 }
 
 #[tauri::command]
 fn app_info(shell: State<Shell>) -> AppInfo {
-    AppInfo { version: VERSION, lang: shell.lang.clone(), preview: shell.presenter.kind(), bench: shell.bench.clone() }
+    AppInfo {
+        version: VERSION,
+        lang: shell.lang.clone(),
+        preview: shell.presenter.kind(),
+        bench: shell.bench.clone(),
+        startup_photo: shell.startup_photo().is_some(),
+    }
+}
+
+/// 打开照片的请求。对话框的标题和类型名由界面按语言给出。
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenRequest {
+    title: String,
+    filter: String,
+    /// 打开启动参数 `--open` 给的照片（只在调试构建里有）
+    #[serde(default)]
+    startup: bool,
+}
+
+/// 打开照片（CORE-20261216-02）：选一张照片 → 解码 → 换掉画面，内存文档和撤销历史从头开始。
+/// 取消选择时返回 null；打不开时返回原因代码（`shimmer_decode::reason`，界面按语言取一句话，不给解码库的原文），
+/// 已经打开的照片和文档不受影响。
+/// 在后台线程执行（解码要几秒，系统对话框也不能在主线程上等）。
+#[tauri::command(async)]
+fn photo_open(
+    window: WebviewWindow,
+    shell: State<'_, Shell>,
+    session: State<'_, EditSession>,
+    opener: State<'_, Opener>,
+    request: OpenRequest,
+) -> Result<Option<PhotoInfo>, String> {
+    let path = if request.startup {
+        let p = shell.startup_photo();
+        if let Some(p) = &p {
+            log::info!("调试：按 --open 打开照片（{}）", photo::extension(p));
+        }
+        p
+    } else {
+        use tauri_plugin_dialog::DialogExt;
+        let picked = window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title(request.title)
+            .add_filter(request.filter, shimmer_decode::EXTENSIONS)
+            .blocking_pick_file();
+        picked.and_then(|f| f.into_path().ok())
+    };
+    let Some(path) = path else { return Ok(None) };
+    let opened = opener.open(&path).map_err(|e| e.reason.to_string())?;
+    session.reset();
+    shell.engine.set_photo(Arc::new(opened.photo));
+    Ok(Some(opened.info))
 }
 
 /// 网页（重新）加载后调用一次。同步命令，在主线程执行（WebView2 的要求）。
@@ -105,9 +199,10 @@ fn preview_attach(
     Ok(())
 }
 
+/// 出一帧。界面在修改命令有了回复之后才请求，这里取到的文档已经包含那次修改。
 #[tauri::command]
-fn preview_request(shell: State<Shell>, request: Request) {
-    shell.engine.submit(request);
+fn preview_request(shell: State<Shell>, session: State<EditSession>, request: Request) {
+    shell.engine.submit(request, session.document());
 }
 
 #[tauri::command]
@@ -153,13 +248,19 @@ fn main() {
         _ => Some(AdapterChoice::Hardware),
     };
 
-    let builder = tauri::Builder::default();
+    // CORE-20261216-01；CORE-20261216-02 起内存文档用内核标好"有算法"的登记表
+    let builder =
+        tauri::Builder::default().manage(EditSession::with_registry(Arc::new(shimmer_core::viewer::registry())));
+    // CORE-20261216-02：系统文件对话框，只在 Rust 里调用（photo_open），不给网页开权限
+    let builder = builder.plugin(tauri_plugin_dialog::init());
     #[cfg(feature = "bench")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         app_info,
         preview_attach,
         preview_request,
         preview_ack,
+        edit::edit_command, // CORE-20261216-01
+        photo_open,         // CORE-20261216-02
         window_ready,
         log_error,
         bench_save
@@ -170,6 +271,8 @@ fn main() {
         preview_attach,
         preview_request,
         preview_ack,
+        edit::edit_command, // CORE-20261216-01
+        photo_open,         // CORE-20261216-02
         window_ready,
         log_error
     ]);
@@ -207,7 +310,16 @@ fn main() {
             let presenter: Arc<dyn PreviewPresenter<Wry>> = Arc::from(preview::create(&handle));
             log::info!("预览通道：{:?}", presenter.kind());
             let engine = Engine::start(presenter.clone(), renderer);
-            app.manage(Shell { engine, presenter, lang: args.lang.clone(), bench: args.bench.clone() });
+            app.manage(Shell {
+                engine,
+                presenter,
+                lang: args.lang.clone(),
+                bench: args.bench.clone(),
+                #[cfg(debug_assertions)]
+                startup_photo: args.open.clone(),
+            });
+            // CORE-20261216-02：解码缓存放在缓存目录的 decoded 子目录（`--data-dir` 时在它里面）
+            app.manage(Opener::new(Some(DecodeCache::new(data.cache.join("decoded")))));
 
             // 网页出错没能调用 window_ready 时，也要让用户看到窗口
             std::thread::spawn(move || {
@@ -246,6 +358,16 @@ mod tests {
         assert_eq!(a.lang.as_deref(), Some("en"));
         assert_eq!(a.renderer.as_deref(), Some("cpu"));
         assert_eq!(unknown, ["-psn_0_1"]);
+    }
+
+    /// CORE-20261216-02：`--open` 只在调试构建里认（测试按调试构建编译）
+    #[test]
+    #[cfg(debug_assertions)]
+    fn 调试构建认得启动时打开照片的参数() {
+        let (a, unknown) = parse("--open D:/x/a.nef --lang en");
+        assert!(unknown.is_empty());
+        assert_eq!(a.open, Some(PathBuf::from("D:/x/a.nef")));
+        assert_eq!(a.lang.as_deref(), Some("en"));
     }
 
     #[test]

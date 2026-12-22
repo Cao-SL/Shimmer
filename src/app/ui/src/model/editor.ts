@@ -95,7 +95,7 @@ export class EditorModel {
     return this.app.backend
   }
 
-  private async run<K extends Outcome['kind']>(ref: DocRef | null, command: Command & { coalesce?: string }, kind: K) {
+  private async run<K extends Outcome['kind']>(ref: DocRef | null, command: Command, kind: K) {
     return unwrap(await this.backend.core.execute(command, ref), kind)
   }
 

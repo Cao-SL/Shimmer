@@ -1,0 +1,92 @@
+{
+  "format": "shimmer.edit",
+  "formatVersion": "1.0",
+  "canvas": {
+    "x": 0.0,
+    "y": 0.0,
+    "width": 1.0,
+    "height": 1.0
+  },
+  "develop": {
+    "decode": {
+      "highlights": "clip"
+    },
+    "color": {
+      "profile": "auto",
+      "whiteBalance": {
+        "mode": "asShot"
+      }
+    },
+    "lens": {
+      "enabled": false,
+      "distortion": true,
+      "vignetting": true,
+      "chromaticAberration": true
+    }
+  },
+  "layers": [
+    {
+      "id": "base",
+      "name": "基础调整",
+      "enabled": true,
+      "opacity": 1.0,
+      "blendMode": "normal",
+      "source": {
+        "by": "user"
+      },
+      "content": {
+        "kind": "adjustment",
+        "operations": []
+      }
+    },
+    {
+      "id": "L1",
+      "name": "",
+      "enabled": true,
+      "opacity": 1.0,
+      "blendMode": "normal",
+      "mask": {
+        "parts": [
+          {
+            "mode": "add",
+            "feather": 0.07,
+            "shape": {
+              "kind": "bitmap",
+              "asset": {
+                "hash": "sha256:15323f5021894e75ec5308063214464e802db9d9018000580a564d949ad182c8",
+                "mediaType": "image/png",
+                "width": 128,
+                "height": 96
+              }
+            }
+          }
+        ]
+      },
+      "source": {
+        "by": "user"
+      },
+      "content": {
+        "kind": "adjustment",
+        "operations": [
+          {
+            "id": "L1c",
+            "type": "adjust.color",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "saturation": -100.0,
+              "vibrance": 0.0
+            },
+            "source": {
+              "by": "user"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "geometry": {
+    "quarterTurns": 0
+  },
+  "nextId": 1
+}

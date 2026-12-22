@@ -217,7 +217,7 @@ impl Renderer for GpuRenderer {
     }
 }
 
-fn instance() -> wgpu::Instance {
+pub(crate) fn instance() -> wgpu::Instance {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.flags = wgpu::InstanceFlags::empty();
     // FXC 是 Windows 自带的；DXC 要随软件附带。其他平台忽略这一项
@@ -225,7 +225,7 @@ fn instance() -> wgpu::Instance {
     wgpu::Instance::new(desc)
 }
 
-fn enumerate(instance: &wgpu::Instance) -> Vec<wgpu::Adapter> {
+pub(crate) fn enumerate(instance: &wgpu::Instance) -> Vec<wgpu::Adapter> {
     let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
     adapters.sort_by_key(|a| match a.get_info().device_type {
         wgpu::DeviceType::DiscreteGpu => 0,
@@ -236,7 +236,7 @@ fn enumerate(instance: &wgpu::Instance) -> Vec<wgpu::Adapter> {
     adapters
 }
 
-fn describe(adapter: &wgpu::Adapter) -> AdapterInfo {
+pub(crate) fn describe(adapter: &wgpu::Adapter) -> AdapterInfo {
     let i = adapter.get_info();
     AdapterInfo {
         name: i.name,
@@ -249,7 +249,7 @@ fn describe(adapter: &wgpu::Adapter) -> AdapterInfo {
 }
 
 /// 不用 wgpu 自带的 create_buffer_init：设备丢失时它会 panic。
-fn uniform<T: Pod>(device: &wgpu::Device, queue: &wgpu::Queue, value: &T) -> wgpu::Buffer {
+pub(crate) fn uniform<T: Pod>(device: &wgpu::Device, queue: &wgpu::Queue, value: &T) -> wgpu::Buffer {
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
         size: size_of::<T>() as u64,

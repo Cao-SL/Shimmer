@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "渐变图（含 0～4 的高光带），影调 shadows_plus80",
+  "id": "tone/shadows_plus80",
+  "render_version": 1,
+  "size": [
+    256,
+    187
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

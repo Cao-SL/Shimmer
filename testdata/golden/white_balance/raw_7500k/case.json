@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "色卡当 RAW，7500 K、色调 0",
+  "id": "white_balance/raw_7500k",
+  "render_version": 2,
+  "size": [
+    256,
+    161
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

@@ -22,10 +22,10 @@ import type {
   Rect,
   RegistryExport,
   Reply,
+  Stage,
   UnknownContent,
   Warning,
 } from '../../contract/shimmer-contract.ts'
-import type { CoreCommand } from '../api.ts'
 
 export const API_VERSION = '1.0'
 
@@ -34,8 +34,8 @@ export const HISTORY_LIMIT = 10_000
 
 /** 看类命令交给"内核"做；假数据层用程序画的图实现 */
 export interface FakeViewer {
-  preview(doc: EditDocument, region: Rect, width: number, height: number, upToLayer: string | null): PreviewImage
-  measure(doc: EditDocument, region: Rect, metrics: readonly Metric[], upToLayer: string | null): Measurements
+  preview(doc: EditDocument, region: Rect, width: number, height: number, stage: Stage): PreviewImage
+  measure(doc: EditDocument, region: Rect, metrics: readonly Metric[], stage: Stage): Measurements
 }
 
 class Fail extends Error {
@@ -51,7 +51,7 @@ const fail = (code: CommandError['code'], field?: string, args?: Record<string, 
 
 const EDIT_COMMANDS = new Set(['addLayer', 'removeLayer', 'moveLayer', 'setLayer', 'setMask', 'setOperation', 'removeOperation', 'setDevelop', 'setGeometry', 'batch'])
 
-/** 每种命令允许的字段（契约：多余或拼错的字段被拒绝）。coalesce 是协调方定的、N05 将加的字段 */
+/** 每种命令允许的字段（契约：多余或拼错的字段被拒绝）；修改命令另外都可以带 coalesce */
 const FIELDS: Record<string, readonly string[]> = {
   listOperations: [],
   getDocument: [],
@@ -68,8 +68,8 @@ const FIELDS: Record<string, readonly string[]> = {
   setDevelop: ['develop'],
   setGeometry: ['geometry'],
   batch: ['commands', 'label'],
-  renderPreview: ['region', 'width', 'height', 'upToLayer'],
-  measure: ['region', 'metrics', 'upToLayer'],
+  renderPreview: ['region', 'width', 'height', 'stage'],
+  measure: ['region', 'metrics', 'stage'],
 }
 const KNOWN_LAYER_KINDS = ['adjustment', 'retouch', 'pixel']
 const BLEND_MODES = ['normal', 'multiply', 'screen', 'overlay', 'softLight', 'darken', 'lighten', 'color', 'luminosity']
@@ -145,7 +145,7 @@ export class FakeDocEngine {
   }
 
   /** 和 Engine::handle_json 等价：一条命令进、一个回复出 */
-  handle(command: CoreCommand): Reply {
+  handle(command: Command): Reply {
     try {
       return { apiVersion: API_VERSION, ok: true, result: this.execute(command) }
     } catch (e) {
@@ -154,9 +154,9 @@ export class FakeDocEngine {
     }
   }
 
-  private execute(command: CoreCommand): Outcome {
+  private execute(command: Command): Outcome {
     this.checkShape(command, '')
-    const c = command as Command
+    const c = command
     switch (c.cmd) {
       case 'listOperations':
         return { kind: 'operations', registry: this.registry }
@@ -174,13 +174,13 @@ export class FakeDocEngine {
         const v = this.viewer ?? fail('notImplemented')
         this.checkRegion(c.region, 'region')
         if (!(c.width >= 1 && c.width <= 16384 && c.height >= 1 && c.height <= 16384)) fail('invalidValue', 'width')
-        return { kind: 'preview', image: v.preview(this.doc, c.region, c.width, c.height, this.upTo(c.upToLayer)) }
+        return { kind: 'preview', image: v.preview(this.doc, c.region, c.width, c.height, this.stage(c.stage)) }
       }
       case 'measure': {
         const v = this.viewer ?? fail('notImplemented')
         if (!c.metrics.length) fail('invalidCommand', 'metrics')
         if (c.region) this.checkRegion(c.region, 'region')
-        return { kind: 'measurements', measurements: v.measure(this.doc, c.region ?? FULL, c.metrics, this.upTo(c.upToLayer)) }
+        return { kind: 'measurements', measurements: v.measure(this.doc, c.region ?? FULL, c.metrics, this.stage(c.stage)) }
       }
       default:
         return this.edit(command)
@@ -189,7 +189,7 @@ export class FakeDocEngine {
 
   // ---------- 改 ----------
 
-  private edit(command: CoreCommand): Outcome {
+  private edit(command: Command): Outcome {
     if (this.access.mode === 'readOnly') fail('readOnly', undefined, { reason: this.access.reason })
     const draft = structuredClone(this.doc)
     const warnings: Warning[] = []
@@ -206,9 +206,11 @@ export class FakeDocEngine {
       this.apply(draft, command, warnings, created, '')
     }
     const changed = JSON.stringify(draft) !== JSON.stringify(this.doc)
-    const key = command.coalesce ?? null
+    const key = ('coalesce' in command ? command.coalesce : null) ?? null
+    let coalesced = false
     if (changed) {
       const merge = key !== null && key === this.lastCoalesce && this.position === this.entries.length && this.position > 0
+      coalesced = merge
       if (merge && JSON.stringify(draft) === JSON.stringify(this.states[this.position - 1])) {
         // 拖回了这一步开始前的样子：这一步从历史里拿掉，同一次拖动再拖就新开一步
         this.entries.pop()
@@ -234,12 +236,11 @@ export class FakeDocEngine {
     } else if (key === null || key !== this.lastCoalesce) {
       this.lastCoalesce = null
     }
-    // 空的 createdIds、warnings 省略（和内核的回复一致）
+    // 空的 createdIds、warnings、unknown 和为假的 coalesced 省略（和内核的回复一致）
     const result: EditResult = {
-      revision: this.revision,
+      ...this.state(),
       changed,
-      canUndo: this.canUndo(),
-      canRedo: this.canRedo(),
+      ...(coalesced ? { coalesced } : {}),
       ...(created.length ? { createdIds: created } : {}),
       ...(warnings.length ? { warnings } : {}),
     }
@@ -258,7 +259,19 @@ export class FakeDocEngine {
     this.doc = this.states[this.position]!
     this.revision++
     this.lastCoalesce = null
-    return { kind: 'edited', revision: this.revision, changed: true, canUndo: this.canUndo(), canRedo: this.canRedo() }
+    return { kind: 'edited', ...this.state(), changed: true }
+  }
+
+  /** 修改、撤销、重做之后的共同状态 */
+  private state(): Omit<EditResult, 'changed'> {
+    const unknown = this.unknown()
+    return {
+      revision: this.revision,
+      canUndo: this.canUndo(),
+      canRedo: this.canRedo(),
+      access: this.access,
+      ...(unknown.length ? { unknown } : {}),
+    }
   }
 
   private canUndo() {
@@ -442,7 +455,7 @@ export class FakeDocEngine {
 
   // ---------- 检查 ----------
 
-  private checkShape(c: CoreCommand, prefix: string) {
+  private checkShape(c: Command, prefix: string) {
     if (!c || typeof c !== 'object' || typeof (c as { cmd?: unknown }).cmd !== 'string') fail('invalidCommand', `${prefix}cmd`)
     const allowed = FIELDS[c.cmd] ?? fail('invalidCommand', `${prefix}cmd`)
     for (const key of Object.keys(c)) {
@@ -457,10 +470,10 @@ export class FakeDocEngine {
     if (!ok) fail('invalidValue', field)
   }
 
-  private upTo(id: string | null | undefined): string | null {
-    if (id == null) return null
-    if (!this.doc.layers.some((l) => l.id === id)) fail('unknownLayer', 'upToLayer')
-    return id
+  private stage(s: Stage | undefined): Stage {
+    const stage = s ?? { kind: 'full' }
+    if (stage.kind === 'upToLayer' && !this.doc.layers.some((l) => l.id === stage.layerId)) fail('unknownLayer', 'stage.layerId')
+    return stage
   }
 
   /** 文档里不认识的内容（原样保留，渲染时跳过） */

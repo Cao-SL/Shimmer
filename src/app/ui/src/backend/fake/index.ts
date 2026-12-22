@@ -3,7 +3,7 @@
 // 内核的调用注入契约错误码时，回复 ok 为 false；注入文件层的错误码时，当作送不到、抛异常。
 import { BackendError, type ErrorCode, isIoError } from '../../contract/errors.ts'
 import type { CacheInfo, EngineInfo, OpenedProject, PhotoItem, PhotoFlag, PhotoStatus, PhotoStatusEvent, ProjectSummary, ScanEvent } from '../../contract/project.ts'
-import type { CommandError, EditDocument, Rect, Reply } from '../../contract/shimmer-contract.ts'
+import type { CommandError, EditDocument, Rect, Reply, Stage } from '../../contract/shimmer-contract.ts'
 import type { Backend, CoreCommand, DocRef, LayerLimit, PreviewFrame, PreviewRequest, ScanHandle } from '../api.ts'
 import { FAKE_PROJECTS, type FakePhoto, type FakeProject, LOOSE_PROJECT_ID, looseSummary, presetDocument } from './data.ts'
 import { API_VERSION, documentEdited, emptyDocument, FakeDocEngine, type FakeViewer } from './engine.ts'
@@ -71,6 +71,9 @@ function toBase64(bytes: Uint8ClampedArray): string {
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
   return btoa(s)
 }
+
+/** 契约的"看哪一步" → 实时预览的图层范围 */
+const layersOf = (s: Stage): LayerLimit => (s.kind === 'full' ? 'all' : s.kind === 'original' ? 'none' : { layerId: s.layerId })
 
 interface ProjectState {
   def: FakeProject | null
@@ -436,12 +439,12 @@ export class FakeBackend implements Backend {
   /** 引擎的"看"类命令（renderPreview、measure）用这张照片的合成图 */
   private newEngine(p: FakePhoto, doc: EditDocument): FakeDocEngine {
     const viewer: FakeViewer = {
-      preview: (d, region, width, height, upTo) => {
-        const f = this.render(p, d, region, width, height, upTo === null ? 'all' : { layerId: upTo }, false)
+      preview: (d, region, width, height, stage) => {
+        const f = this.render(p, d, region, width, height, layersOf(stage), false)
         return { width: f.width, height: f.height, pixelFormat: 'rgba8Srgb', data: toBase64(f.pixels) }
       },
-      measure: (d, region, metrics, upTo) => {
-        const f = this.render(p, d, region, 192, 128, upTo === null ? 'all' : { layerId: upTo }, true)
+      measure: (d, region, metrics, stage) => {
+        const f = this.render(p, d, region, 192, 128, layersOf(stage), true)
         const m = metrics.find((x) => x.metric === 'histogram')
         return m && m.metric === 'histogram' ? { histogram: histogram(f.pixels, m.bins ?? 256) } : {}
       },

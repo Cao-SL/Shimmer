@@ -17,10 +17,10 @@ export interface DocRef {
 }
 
 /**
- * 合并键：连续几条带相同合并键的修改合成一步撤销（一次拖动用一个键；连续按键 0.7 秒内复用同一个键）。
- * 协调方定的方案是 N05 给所有修改命令加可选字段 coalesce；生成的类型里有了之后，这里的交叉类型就是多余的，可以去掉。
+ * 发给内核的命令。修改命令可以带合并键 coalesce：连续几条带相同合并键的修改合成一步撤销
+ * （一次拖动用一个键；连续按键 0.7 秒内复用同一个键）。
  */
-export type CoreCommand = Command & { readonly coalesce?: string }
+export type CoreCommand = Command
 
 export interface CoreApi {
   /**

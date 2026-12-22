@@ -12,10 +12,22 @@ license-file.workspace = true
 [dependencies]
 anyhow.workspace = true
 bytemuck.workspace = true
+# CORE-20261216-02 新增：色彩空间转换表（只编 Little CMS 2 核心，MIT）
+lcms2.workspace = true
 log.workspace = true
+# CORE-20261216-02 新增：位图蒙版、像素图层的资产是 PNG
+png.workspace = true
 pollster.workspace = true
 serde.workspace = true
+# CORE-20261216-02 新增：渲染的输入是契约的编辑文档，看类命令按契约的 Viewer 接口实现
+shimmer-contract.workspace = true
 wgpu.workspace = true
+
+# CORE-20261216-02 新增：金样测试读写参考图、写 case.json
+[dev-dependencies]
+serde_json.workspace = true
+# 金样里生成的资产按内容算 SHA-256，作资产引用的哈希
+sha2.workspace = true
 
 [lints]
 workspace = true

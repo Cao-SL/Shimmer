@@ -4,12 +4,21 @@
 import { invoke } from '@tauri-apps/api/core'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { runBench } from '../bench.ts'
+import type { Reply } from '../contract/shimmer-contract.ts'
+import { BASE_LAYER, EXPOSURE, TONE } from '../edit.ts'
 import { translator } from '../i18n.ts'
 import { pickLocale } from '../locale.ts'
 import { type AppInfo, inShell, logError, windowReady } from '../platform.ts'
 import { type EngineStatus, type FrameRecord, Preview } from '../preview.ts'
 
-const EXPOSURE = { min: -5, max: 5, step: 0.01 }
+const RANGE = { min: -5, max: 5, step: 0.01 }
+
+interface PendingEdit {
+  value: number
+  coalesce: string
+  seq: number
+  release: boolean
+}
 
 export function DevPreview({ info, standalone }: { info: AppInfo | null; standalone?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null)
@@ -41,7 +50,7 @@ export function DevPreview({ info, standalone }: { info: AppInfo | null; standal
       let shown = !standalone
       ready.onStatus = (s) => {
         setStatus(s)
-        if (s.state === 'ready') ready.submit({ exposure: Number(slider.current?.value ?? 0) }, true)
+        if (s.state === 'ready') ready.submit(true)
         if (s.state === 'failed' && standalone) void windowReady(t('app.title'))
       }
       ready.onFrame = (f) => {
@@ -61,7 +70,36 @@ export function DevPreview({ info, standalone }: { info: AppInfo | null; standal
     await invoke('bench_save', { result })
   }
 
-  const submit = (value: number, release: boolean) => preview.current?.submit({ exposure: value }, release)
+  // 外壳按编辑文档出图（CORE-20261216-02）：先改测试图的文档，有了回复再请求画面。
+  // 一次拖动一个合并键；还没发出去的只留最新的一条。
+  const gesture = useRef<string>(undefined)
+  const pending = useRef<PendingEdit>(undefined)
+  const pumping = useRef(false)
+  const pump = async () => {
+    if (pumping.current) return
+    pumping.current = true
+    try {
+      for (let next = pending.current; next; next = pending.current) {
+        pending.current = undefined
+        const cmd = { cmd: 'setOperation', layerId: BASE_LAYER, type: TONE, params: { [EXPOSURE]: next.value }, coalesce: next.coalesce }
+        const reply = JSON.parse(await invoke<string>('edit_command', { request: JSON.stringify(cmd) })) as Reply
+        if (!reply.ok) logError(`预览测试页的修改没有成功：${reply.error?.code}`)
+        preview.current?.request(next.seq, next.release)
+      }
+    } catch (e) {
+      logError(String(e))
+    } finally {
+      pumping.current = false
+    }
+  }
+  const submit = (value: number, release: boolean) => {
+    const seq = preview.current?.mark(release)
+    if (seq === undefined) return
+    const coalesce = (gesture.current ??= crypto.randomUUID())
+    if (release) gesture.current = undefined
+    pending.current = { value, coalesce, seq, release: release || (pending.current?.release ?? false) }
+    void pump()
+  }
 
   const statusLine = () => {
     if (!inShell) return t('preview.needsShell')
@@ -103,9 +141,9 @@ export function DevPreview({ info, standalone }: { info: AppInfo | null; standal
               id="exposure"
               type="range"
               className="slider"
-              min={EXPOSURE.min}
-              max={EXPOSURE.max}
-              step={EXPOSURE.step}
+              min={RANGE.min}
+              max={RANGE.max}
+              step={RANGE.step}
               value={exposure}
               disabled={status.state !== 'ready'}
               onInput={(e) => {

@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "圆形蒙版，羽化 0.1",
+  "id": "mask/bitmap_feather",
+  "render_version": 1,
+  "size": [
+    256,
+    161
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

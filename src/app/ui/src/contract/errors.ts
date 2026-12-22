@@ -40,6 +40,7 @@ const CORE_CODES: Record<CoreErrorCode, true> = {
   nothingToRedo: true,
   notImplemented: true,
   viewerFailed: true,
+  unknownDocument: true,
 }
 export const CORE_ERROR_CODES = Object.keys(CORE_CODES) as CoreErrorCode[]
 
