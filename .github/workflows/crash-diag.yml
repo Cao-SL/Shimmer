@@ -1,7 +1,7 @@
 # 临时排查（CORE-20261216-02）：GitHub 的 Windows 机器上 shimmer-core 的单元测试程序偶尔以 0xc0000005 退出。
-# 两次崩溃都出在产品构建里、新机器第一次跑的时候；在同一台机器上反复跑 160 遍一次都没崩。
-# 第二版开 12 台新机器各照产品构建跑一遍验证，1 台崩了，调用栈在微软的软件渲染器（d3d10warp.dll）给着色器做即时编译的线程里。
-# 这一版在一台机器上反复跑会建显卡设备的测试，每遍先清掉系统的着色器缓存，比较"同时跑"和"一个一个跑"。
+# 已查到：崩在微软的软件渲染器（d3d10warp.dll）给着色器做即时编译的线程里，只在新机器第一次跑时出现，
+# 当时总有几个建显卡设备的测试同时在跑。修法是让这几个测试排队跑。
+# 这一版做对照：各开 20 台新机器，一半跑修之后的提交，一半跑修之前的提交，每台只跑一遍图像内核的单元测试。
 # 只在这个分支上、这两个文件改动时运行。查清以后连同 scripts/crash-diag.ps1 一起删掉。
 name: 崩溃排查（临时）
 
@@ -26,10 +26,15 @@ env:
   NODE_VERSION: "22"
 
 jobs:
-  stress:
-    name: 清缓存反复跑显卡测试（Windows）
+  cold:
+    name: ${{ matrix.variant }} 样本 ${{ matrix.sample }}
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [fixed, control]
+        sample: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     defaults:
       run:
         shell: pwsh
@@ -37,6 +42,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # control 是加排队之前的提交
+          ref: ${{ matrix.variant == 'control' && 'bad2f3d1dcb5bf9ce0f3cb568cd530fbfd4af6d2' || github.sha }}
       # 只取产品构建存下的编译缓存，不另存
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -59,5 +66,14 @@ jobs:
       - name: 设置崩溃转储
         continue-on-error: true
         run: ./.github/workflows/scripts/crash-diag.ps1 -Mode prepare
-      - name: 清缓存反复跑并统计
-        run: ./.github/workflows/scripts/crash-diag.ps1 -Mode stress -Rounds 40 -MinutesPerSet 9
+      - name: 编译图像内核的单元测试
+        run: |
+          cargo test --manifest-path src/Cargo.toml --locked -p shimmer-core --lib --no-run
+          if ($LASTEXITCODE -ne 0) { throw "编译失败（退出码 $LASTEXITCODE）" }
+      - name: 跑一遍
+        run: |
+          cargo test --manifest-path src/Cargo.toml --locked -p shimmer-core --lib
+          if ($LASTEXITCODE -ne 0) { throw "测试程序没有正常结束（cargo 退出码 $LASTEXITCODE）" }
+      - name: 读崩溃转储
+        if: failure()
+        run: ./.github/workflows/scripts/crash-diag.ps1 -Mode dumps -Label '${{ matrix.variant }} 样本 ${{ matrix.sample }}'
