@@ -43,7 +43,8 @@
 | `schemars` | 契约模块（`shimmer-contract`，`CORE-20261216-01` 引入） | 由 Rust 类型生成契约的 JSON Schema（再由此生成 TypeScript 类型） | 不联网 |
 | `anyhow` | 各包 | 错误信息 | 不联网 |
 | `log` | 各包 | 日志接口（日志写到本机文件，不上传） | 不联网 |
-| `tauri-plugin-dialog` | 应用外壳（`IO-20261216-02` 变更单 1 引入；`CORE-20261216-02` 空壳应用的"打开照片"也用，两个分支合到一起时这一行只保留一处） | 系统的"选择文件夹 / 选择照片"对话框（Windows 系统文件对话框，macOS NSOpenPanel）；只在 Rust 里调用，没有给网页开权限（不加 capabilities），不初始化 `tauri-plugin-fs`。连带 `rfd`（MIT）、`tauri-plugin-fs`、`tauri-plugin`（MIT OR Apache-2.0） | 不联网 |
+| `twox-hash` | 文件访问层 | 照片指纹和缩略图缓存的键（XXH3）；只开 `std`、`xxhash3_64`、`xxhash3_128`，不带默认的随机数依赖 | 不联网 |
+| `tauri-plugin-dialog` | 应用外壳（`IO-20261216-02` 变更单 1 引入；`CORE-20261216-02` 的"打开照片"也用） | 系统的"选择文件夹 / 选择照片"对话框（Windows 系统文件对话框，macOS NSOpenPanel）；只在 Rust 里调用，没有给网页开权限（不加 capabilities），不初始化 `tauri-plugin-fs`。连带 `rfd`（MIT）、`tauri-plugin-fs`、`tauri-plugin`（MIT OR Apache-2.0） | 不联网 |
 | `webview2-com` | 平台层（Windows） | 创建 WebView2 环境、共享内存预览通道 | 不联网 |
 | `windows` | 平台层（Windows） | Windows 系统接口 | 不联网 |
 | `windows-version` | 平台层（Windows） | 读系统版本写进日志 | 不联网 |
@@ -66,7 +67,7 @@
 
 <!-- deps-inventory:begin 由 tools/dev/deps-inventory.mjs 生成，不要手改 -->
 
-### Rust 依赖（305 个，含编译工具和测试用的包）
+### Rust 依赖（306 个，含编译工具和测试用的包）
 
 | 包 | 版本 | 许可证 | 平台 |
 |---|---|---|---|
@@ -315,6 +316,7 @@
 | toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | Windows、macOS |
 | toml_parser | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | Windows、macOS |
 | toml_writer | 1.2.0+spec-1.1.0 | MIT OR Apache-2.0 | Windows、macOS |
+| twox-hash | 2.1.5 | MIT | Windows、macOS |
 | typeid | 1.0.3 | MIT OR Apache-2.0 | Windows、macOS |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | Windows、macOS |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | Windows、macOS |

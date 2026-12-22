@@ -11,6 +11,7 @@
 mod edit; // CORE-20261216-01：通用操作接口
 mod engine;
 mod photo; // CORE-20261216-02：打开照片
+mod project_cmd; // IO-20261216-02
 mod tokens;
 
 use edit::EditSession; // CORE-20261216-01
@@ -251,8 +252,6 @@ fn main() {
     // CORE-20261216-01；CORE-20261216-02 起内存文档用内核标好"有算法"的登记表
     let builder =
         tauri::Builder::default().manage(EditSession::with_registry(Arc::new(shimmer_core::viewer::registry())));
-    // CORE-20261216-02：系统文件对话框，只在 Rust 里调用（photo_open），不给网页开权限
-    let builder = builder.plugin(tauri_plugin_dialog::init());
     #[cfg(feature = "bench")]
     let builder = builder.invoke_handler(tauri::generate_handler![
         app_info,
@@ -263,6 +262,27 @@ fn main() {
         photo_open,         // CORE-20261216-02
         window_ready,
         log_error,
+        // IO-20261216-02：项目与照片（编辑走上面的 edit_command）
+        project_cmd::project_pick_folder,
+        project_cmd::project_pick_photos,
+        project_cmd::project_open_folder,
+        project_cmd::project_open_photos,
+        project_cmd::project_open_project,
+        project_cmd::project_close,
+        project_cmd::project_subscribe,
+        project_cmd::project_describe,
+        project_cmd::project_scan,
+        project_cmd::project_scan_control,
+        project_cmd::project_set_rating,
+        project_cmd::project_set_flag,
+        project_cmd::project_accept_replacement,
+        project_cmd::project_relink,
+        project_cmd::project_thumbnail,
+        project_cmd::project_variants,
+        project_cmd::project_create_variant,
+        project_cmd::project_delete_variant,
+        project_cmd::project_set_active_variant,
+        project_cmd::project_rename_variant,
         bench_save
     ]);
     #[cfg(not(feature = "bench"))]
@@ -274,9 +294,32 @@ fn main() {
         edit::edit_command, // CORE-20261216-01
         photo_open,         // CORE-20261216-02
         window_ready,
+        // IO-20261216-02：项目与照片（编辑走上面的 edit_command）
+        project_cmd::project_pick_folder,
+        project_cmd::project_pick_photos,
+        project_cmd::project_open_folder,
+        project_cmd::project_open_photos,
+        project_cmd::project_open_project,
+        project_cmd::project_close,
+        project_cmd::project_subscribe,
+        project_cmd::project_describe,
+        project_cmd::project_scan,
+        project_cmd::project_scan_control,
+        project_cmd::project_set_rating,
+        project_cmd::project_set_flag,
+        project_cmd::project_accept_replacement,
+        project_cmd::project_relink,
+        project_cmd::project_thumbnail,
+        project_cmd::project_variants,
+        project_cmd::project_create_variant,
+        project_cmd::project_delete_variant,
+        project_cmd::project_set_active_variant,
+        project_cmd::project_rename_variant,
         log_error
     ]);
 
+    // 系统文件对话框：只在 Rust 里调用（选文件夹、选照片），不给网页开权限
+    let builder = builder.plugin(tauri_plugin_dialog::init()).on_window_event(project_cmd::on_window_event);
     let result = builder
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -320,6 +363,7 @@ fn main() {
             });
             // CORE-20261216-02：解码缓存放在缓存目录的 decoded 子目录（`--data-dir` 时在它里面）
             app.manage(Opener::new(Some(DecodeCache::new(data.cache.join("decoded")))));
+            project_cmd::manage(app, &data, args.data_dir.is_some())?; // IO-20261216-02：项目库，并给 edit_command 装上按照片和修法找文档
 
             // 网页出错没能调用 window_ready 时，也要让用户看到窗口
             std::thread::spawn(move || {

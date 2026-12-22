@@ -26,8 +26,10 @@ shimmer-contract.workspace = true
 shimmer-core.workspace = true
 shimmer-platform.workspace = true
 tauri.workspace = true
-# CORE-20261216-02：空壳应用"打开照片"（解码子进程 shimmer-decode-worker 须与主程序放在同一目录）
+# CORE-20261216-02：打开照片（解码子进程 shimmer-decode-worker 须与主程序放在同一目录）
 shimmer-decode.workspace = true
+# IO-20261216-02：项目与照片的命令（project_cmd.rs）
+shimmer-io.workspace = true
 tauri-plugin-dialog.workspace = true
 
 # CORE-20261216-02：打开照片的测试用程序生成的 PNG

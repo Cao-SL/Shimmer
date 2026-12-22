@@ -90,7 +90,6 @@ impl EditSession {
     }
 
     /// 装上按编号取文档的实现（N07）。
-    #[allow(dead_code)] // 本分支没有调用方；N07（IO-20261216-02）在应用启动时调用
     pub fn set_store(&self, store: Arc<dyn DocumentStore>) {
         *self.store.write().unwrap_or_else(|e| e.into_inner()) = Some(store);
     }

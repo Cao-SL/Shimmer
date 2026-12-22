@@ -50,9 +50,6 @@ windows-sys = "0.61"
 shimmer-raw-sys = { path = "crates/shimmer-raw-sys" }
 # CORE-20261216-02 空壳应用"打开照片"：主进程一侧的解码器（应用外壳用）
 shimmer-decode = { path = "crates/shimmer-decode" }
-# CORE-20261216-02 空壳应用"打开照片"的系统文件对话框。与 IO-20261216-02 变更单 1 引入的是同一个依赖、同一版本
-# （许可证 MIT OR Apache-2.0，已按 ADR-0005 核查），只在 Rust 里调用、不给网页开权限。两个分支合到一起时只保留一处
-tauri-plugin-dialog = "2.9"
 cc = { version = "1.2", features = ["parallel"] }
 libc = "0.2"
 # 只编 Little CMS 2 核心（MIT），不带 GPL-3 的 fast_float、threaded 插件（ADR-0007 第 4 条）
@@ -62,6 +59,12 @@ sha2 = "0.11"
 tiff = { version = "0.11", default-features = false, features = ["deflate", "lzw", "jpeg"] }
 zune-core = "0.5"
 zune-jpeg = "0.5.15"
+# IO-20261216-02 新增（文件访问层与项目包）。合并时整块保留
+shimmer-io = { path = "crates/shimmer-io" }
+# 照片指纹和缩略图缓存的键用 XXH3-128：纯 Rust、不带默认功能时无依赖、不联网；许可证 MIT
+twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_64", "xxhash3_128"] }
+# IO-20261216-02 变更单 1：系统的"选择文件夹 / 选择照片"对话框（Windows 用系统文件对话框，macOS 用 NSOpenPanel）；CORE-20261216-02 的"打开照片"也用。只在 Rust 里调用、不给网页开权限；许可证 MIT OR Apache-2.0
+tauri-plugin-dialog = "2.9"
 # CORE-20261216-01 新增：契约的唯一模型模块，以及由 Rust 类型生成 JSON Schema 的库
 shimmer-contract = { path = "crates/shimmer-contract" }
 schemars = { version = "1", default-features = false, features = ["derive", "std"] }

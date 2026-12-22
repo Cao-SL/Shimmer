@@ -2848,6 +2848,7 @@ dependencies = [
  "shimmer-contract",
  "shimmer-core",
  "shimmer-decode",
+ "shimmer-io",
  "shimmer-platform",
  "tauri",
  "tauri-build",
@@ -2905,6 +2906,14 @@ dependencies = [
 [[package]]
 name = "shimmer-io"
 version = "0.0.1"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+ "shimmer-contract",
+ "shimmer-io",
+ "twox-hash",
+]
 
 [[package]]
 name = "shimmer-net-check"
@@ -2924,6 +2933,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "shimmer-io",
  "tauri",
  "webview2-com",
  "windows",
@@ -3702,6 +3712,12 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+
+[[package]]
+name = "twox-hash"
+version = "2.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "typeid"

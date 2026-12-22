@@ -1,14 +1,30 @@
 [package]
 name = "shimmer-io"
-description = "文件访问与项目包（N07 填内容）"
+description = "文件访问层与项目包：所有文件读写的统一入口，原图只读"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license-file.workspace = true
 
+[features]
+# 故障注入的底层（FaultBackend）和替换底层的入口 Fs::with_backend。
+# 只给测试用；正式构建不开这个特性，所以正式版里没有注入入口。
+fault-injection = []
+
 # 平台无关：不得有 [target.*] 依赖，不得引用平台专用的包（tools/dev/check-platform-independence.ps1 检查）
 [dependencies]
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# 项目包的文件格式（project.json、edit.json、exports.json）和编辑引擎都来自契约模块，这里只管读写磁盘
+shimmer-contract.workspace = true
+twox-hash.workspace = true
+
+[dev-dependencies]
+# 集成测试（tests/）要用故障注入的底层：对自己开启 fault-injection 特性
+shimmer-io = { path = ".", features = ["fault-injection"] }
+serde_json.workspace = true
 
 [lints]
 workspace = true
