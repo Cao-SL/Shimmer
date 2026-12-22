@@ -226,7 +226,11 @@ if ($Mode -eq 'quick') {
     }
 } else {
     Add-Step 'rust-test' (@('src', 'tests', 'tools/dev/net-check') + $uiAll) {
-        param($log) Invoke-Logged $log 'cargo' @('test', '--manifest-path', $manifest, '--workspace', '--locked')
+        param($log)
+        $testArgs = @('test', '--manifest-path', $manifest, '--workspace', '--locked')
+        # 自动构建里一个测试程序失败后接着跑完其余的：macOS 只能在 GitHub 上跑，一次要看到全部失败，不然修一个才露出下一个
+        if ($Mode -eq 'ci') { $testArgs += '--no-fail-fast' }
+        Invoke-Logged $log 'cargo' $testArgs
     }
 }
 
