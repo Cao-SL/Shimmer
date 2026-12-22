@@ -61,8 +61,10 @@ export function Canvas({
   const [frameError, setFrameError] = useState<ShimmerError | null>(null)
   const [drawn, setDrawn] = useState(false)
   const dpr = window.devicePixelRatio || 1
-  const srcW = photo.width ?? 3000
-  const srcH = photo.height ?? 2000
+  // 打开之后以解码出来的尺寸为准；打开之前列表里可能还没有尺寸，先按 3:2 摆个位置
+  const info = useEditor((s) => s.photo)
+  const srcW = info?.width ?? photo.width ?? 3000
+  const srcH = info?.height ?? photo.height ?? 2000
 
   // ---------- 几何 ----------
   // 适合窗口时四周留一圈边距（和样稿一样），放大后铺满画布
@@ -92,6 +94,7 @@ export function Canvas({
       do {
         dirty.current = false
         const { geom: g, compare: c, lowRes: low } = latest.current
+        const ref = editor.state.ref
         if (g.cssW < 1 || g.cssH < 1) break
         const k = low ? 0.5 : 1
         const w = Math.max(1, Math.round(g.cssW * dpr * k))
@@ -99,13 +102,14 @@ export function Canvas({
         try {
           const edited = c === 'hold' ? null : await editor.preview(g.region, w, h, 'all')
           const original = c === 'off' ? null : await editor.preview(g.region, w, h, 'none')
-          if (dirty.current) continue
+          // 这期间换了照片：这一帧是上一张的，不画
+          if (dirty.current || editor.state.ref !== ref) continue
           paint(after.current, edited ?? original)
           paint(before.current, c === 'split' ? original : null)
           setFrameError(null)
           setDrawn(true)
         } catch (e) {
-          setFrameError(toShimmerError(e))
+          if (editor.state.ref === ref) setFrameError(toShimmerError(e))
         }
       } while (dirty.current)
     } finally {
@@ -139,14 +143,15 @@ export function Canvas({
         <EmptyState
           tone="error"
           icon={offline ? <Icon.offline /> : <Icon.imageOff />}
-          title={t(offline ? 'editor.originalMissing' : photo.status === 'unreadable' ? 'editor.unreadable' : 'editor.loadFailed')}
+          title={t(offline ? 'editor.originalMissing' : photo.status === 'unreadable' || errorMessage?.code === 'photoUnopenable' ? 'editor.unreadable' : 'editor.loadFailed')}
           body={offline ? t('editor.originalMissingBody') : errorMessage ? errorText(t, errorMessage) : undefined}
           actions={
             status === 'failed' || frameError ? (
               <Button
                 onClick={() => {
                   setFrameError(null)
-                  if (status === 'failed') editor.retry()
+                  // cancelled：后端已经换到别的照片，要重新打开这一张
+                  if (status === 'failed' || frameError?.code === 'cancelled') editor.retry()
                   else void render()
                 }}
               >

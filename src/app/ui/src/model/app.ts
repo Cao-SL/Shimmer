@@ -83,6 +83,8 @@ export class AppModel {
   private readonly unsubscribe: (() => void)[] = []
 
   readonly backend: Backend
+  /** 关闭项目之前要等的事（编辑页把还没发完的修改发完），由 EditorModel 设 */
+  beforeClose: () => Promise<void> = async () => {}
 
   constructor(backend: Backend) {
     this.backend = backend
@@ -132,6 +134,14 @@ export class AppModel {
         this.patchPhoto(e.photoId, { status: e.status })
       }),
       this.backend.app.onEngineInfo((engine) => this.store.set({ engine })),
+      // 保存失败要一直提醒，恢复了就收起来
+      this.backend.project.onSaveState((e) => {
+        if (e.error) this.notify('error', 'notice.saveFailed', { error: e.error, sticky: true })
+        else if (this.state.notices.some((n) => n.key === 'notice.saveFailed')) {
+          this.store.set((s) => ({ notices: s.notices.filter((n) => n.key !== 'notice.saveFailed') }))
+          this.notify('success', 'notice.saveRecovered')
+        }
+      }),
     )
     void this.backend.app.engineInfo().then(
       (engine) => this.store.set({ engine }),
@@ -252,7 +262,11 @@ export class AppModel {
       this.notify('error', 'notice.pickFailed', { error: toShimmerError(e) })
       return
     }
-    if (!paths?.length) return
+    if (paths?.length) await this.openPicked(paths)
+  }
+
+  /** 打开已经选好的照片（令牌） */
+  async openPicked(paths: readonly string[]) {
     await this.guardOpen(async () => {
       const opened = await this.backend.project.openPhotos(paths)
       this.startProject(opened.project, opened.readOnly)
@@ -286,10 +300,12 @@ export class AppModel {
 
   private startProject(summary: ProjectSummary, readOnly: ProjectView['readOnly']) {
     this.scanHandle?.cancel()
+    const previous = this.state.project?.summary.id
+    if (previous && previous !== summary.id) void this.release(previous)
     this.store.set({ project: { summary, readOnly, photos: [], scan: 'scanning', scanError: null, selected: null } })
     if (readOnly === 'locked') this.notify('warning', 'notice.projectLocked')
     if (readOnly === 'newer-version') this.notify('warning', 'notice.projectNewer')
-    if (summary.kind === 'folder') this.updateSettings({ recent: touchRecent(this.state.settings.recent, summary.id, new Date().toISOString()) })
+    this.updateSettings({ recent: touchRecent(this.state.settings.recent, summary.id, new Date().toISOString()) })
     this.scan(summary.id)
   }
 
@@ -313,9 +329,22 @@ export class AppModel {
     })
   }
 
+  /** 后端放掉一个不再用的项目：先等没发完的修改发完；这期间又打开了它就不关 */
+  private async release(projectId: string) {
+    await this.beforeClose()
+    if (this.state.project?.summary.id === projectId) return
+    try {
+      await this.backend.project.close(projectId)
+    } catch {
+      // 没打开或已经关了，不影响界面
+    }
+  }
+
   closeProject() {
     this.scanHandle?.cancel()
+    const id = this.state.project?.summary.id
     this.store.set({ project: null, route: { name: 'home' } })
+    if (id) void this.release(id)
     void this.refreshRecent()
   }
 
@@ -339,6 +368,14 @@ export class AppModel {
     const photos = p.photos.slice()
     photos[i] = { ...photos[i]!, ...patch }
     this.store.set({ project: { ...p, photos } })
+  }
+
+  /** 一种修法改过没有；网格上的"已修改"标记看有没有任何一种改过 */
+  markVariantEdited(photoId: string, variantId: string, edited: boolean) {
+    const p = this.photo(photoId)
+    if (!p) return
+    const variants = p.variants.map((v) => (v.id === variantId ? { ...v, edited } : v))
+    this.patchPhoto(photoId, { variants, edited: variants.some((v) => v.edited) })
   }
 
   bumpThumb(photoId: string) {
@@ -382,10 +419,27 @@ export class AppModel {
     try {
       const entry = await this.backend.project.createVariant(p.summary.id, photoId)
       this.patchPhoto(photoId, entry)
+      this.bumpThumb(photoId)
       return entry
     } catch (e) {
       this.notify('error', 'notice.variantFailed', { error: toShimmerError(e) })
       return null
+    }
+  }
+
+  /** 换当前修法：编辑页先换过去，后端记下来，网格的缩略图跟着换。项目只读时只是看看，不记 */
+  async setActiveVariant(photoId: string, variantId: string) {
+    const p = this.state.project
+    const before = this.photo(photoId)
+    if (!p || !before || before.activeVariant === variantId) return
+    this.patchPhoto(photoId, { activeVariant: variantId })
+    if (p.readOnly) return
+    try {
+      const entry = await this.backend.project.setActiveVariant(p.summary.id, photoId, variantId)
+      this.patchPhoto(photoId, { variants: entry.variants, activeVariant: entry.activeVariant })
+      this.bumpThumb(photoId)
+    } catch (e) {
+      this.notify('error', 'notice.variantSwitchFailed', { error: toShimmerError(e) })
     }
   }
 

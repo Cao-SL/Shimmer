@@ -4,7 +4,9 @@
 // - 点数值可以直接输入，回车确认，Esc 放弃；超出硬范围的输入不接受并提示；
 // - 值超出建议范围时滑块停在端点，数值旁边给出提示；
 // - 填充从默认值画到当前值。
+// - 绝对色温（RAW）的滑轨是对数刻度，输入框照样输 K 值。
 import { type CSSProperties, useEffect, useId, useRef, useState } from 'react'
+import { KELVIN_STEPS, kelvinToPosition, positionToKelvin } from '../edit.ts'
 import type { SliderSpec } from '../model/params.ts'
 import { newGesture } from '../model/editor.ts'
 import { clampParam, formatParam, outsideSoft, parseParam } from '../model/params.ts'
@@ -71,7 +73,10 @@ export function SliderRow({ label, spec, value, disabled, onChange, onGesture, w
   }
 
   const [lo, hi] = spec.soft
-  const pos = (v: number) => ((Math.min(hi, Math.max(lo, v)) - lo) / (hi - lo)) * 100
+  const range = spec.kelvin
+    ? { min: 0, max: KELVIN_STEPS, step: 1, at: (v: number) => kelvinToPosition(v, [lo, hi]), value: (p: number) => positionToKelvin(p, [lo, hi]) }
+    : { min: lo, max: hi, step: spec.step, at: (v: number) => Math.min(hi, Math.max(lo, v)), value: (p: number) => p }
+  const pos = (v: number) => ((range.at(v) - range.min) / (range.max - range.min)) * 100
   const from = pos(spec.default)
   const to = pos(shown)
   const fill = { '--fill-from': `${Math.min(from, to)}%`, '--fill-to': `${Math.max(from, to)}%` } as CSSProperties
@@ -99,10 +104,10 @@ export function SliderRow({ label, spec, value, disabled, onChange, onGesture, w
         type="range"
         className="slider"
         style={fill}
-        min={lo}
-        max={hi}
-        step={spec.step}
-        value={Math.min(hi, Math.max(lo, shown))}
+        min={range.min}
+        max={range.max}
+        step={range.step}
+        value={range.at(shown)}
         disabled={disabled}
         aria-valuetext={formatParam(shown, spec)}
         onPointerDown={() => begin(true)}
@@ -118,7 +123,7 @@ export function SliderRow({ label, spec, value, disabled, onChange, onGesture, w
           keyTimer.current = setTimeout(end, KEY_IDLE_MS)
         }}
         onBlur={() => end()}
-        onChange={(e) => send(Number(e.currentTarget.value))}
+        onChange={(e) => send(range.value(Number(e.currentTarget.value)))}
         onDoubleClick={() => {
           end()
           if (shown !== spec.default) onChange(spec.default, null)

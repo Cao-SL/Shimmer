@@ -91,7 +91,7 @@ function RecentCard({ item }: { item: RecentItem }) {
         {s.coverPhotoId ? <Thumb projectId={s.id} photo={{ id: s.coverPhotoId, kind: 'photo', status: 'ok' }} edge={COVER_EDGE} /> : <Icon.folder />}
       </span>
       <span className="card-meta">
-        <b className="ellipsis" data-user="">{s.name}</b>
+        <b className="ellipsis" data-user="">{s.kind === 'loose' ? t('project.loose') : s.name}</b>
         <span className="card-line" id={`recent-${s.id}`}>
           <Location summary={s} />
         </span>
@@ -115,7 +115,7 @@ function Location({ summary }: { summary: ProjectSummary }) {
   return (
     <>
       {summary.storage === 'shared' ? <Icon.folder /> : <Icon.local />}
-      <span className="ellipsis" data-user="">{summary.locationLabel}</span>
+      <span className="ellipsis" data-user="">{summary.kind === 'loose' ? t('home.looseLocation') : summary.locationLabel}</span>
     </>
   )
 }

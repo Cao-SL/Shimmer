@@ -4,10 +4,13 @@
 // 不带文档，所以一串修改做完后再用 getDocument 取一次最新的文档。
 import type { DocRef, LayerLimit, PreviewFrame } from '../backend/api.ts'
 import { type ShimmerError, BackendError, toShimmerError } from '../contract/errors.ts'
+import type { PhotoInfo } from '../contract/project.ts'
+import { rawWhiteBalanceOf, withRawWhiteBalance } from '../edit.ts'
 import type {
   Access,
   BlendMode,
   Command,
+  DevelopSettings,
   EditDocument,
   Histogram,
   Operation,
@@ -20,7 +23,7 @@ import type {
 } from '../contract/shimmer-contract.ts'
 import type { MessageKey } from '../i18n.ts'
 import type { AppModel } from './app.ts'
-import { BASE_LAYER_ID, defaultParams, isEdited, layerOps } from './params.ts'
+import { BASE_LAYER_ID, defaultParams, isDevelopEdited, isEdited, layerOps } from './params.ts'
 import { Store } from './store.ts'
 
 /** 界面显示的文档状态：getDocument 的结果加上能否撤销重做 */
@@ -39,6 +42,8 @@ export interface EditorState {
   readonly status: 'idle' | 'loading' | 'ready' | 'failed'
   readonly error: ShimmerError | null
   readonly doc: DocView | null
+  /** 打开着的照片的尺寸、RAW 白平衡、解码提示 */
+  readonly photo: PhotoInfo | null
   readonly registry: RegistryExport | null
   /** 最近一次修改里超出建议范围的参数（"操作类型/参数名"） */
   readonly outsideSoft: readonly string[]
@@ -76,15 +81,27 @@ export function unwrap<K extends Outcome['kind']>(reply: Reply, kind: K): Extrac
   return r as Extract<Outcome, { kind: K }>
 }
 
+/** 白平衡改回拍摄时的设置，其余冲洗设置原样 */
+const asShot = (develop: DevelopSettings | undefined): DevelopSettings => ({
+  ...develop,
+  color: { ...develop?.color, whiteBalance: { mode: 'asShot' } },
+})
+
 export class EditorModel {
-  readonly store = new Store<EditorState>({ ref: null, projectId: null, status: 'idle', error: null, doc: null, registry: null, outsideSoft: [] })
+  readonly store = new Store<EditorState>({ ref: null, projectId: null, status: 'idle', error: null, doc: null, photo: null, registry: null, outsideSoft: [] })
   private readonly app: AppModel
   private queue: Pending[] = []
   private thumbTimer: ReturnType<typeof setTimeout> | null = null
+  private readonly thumbsDue = new Set<string>()
   private running = false
+  /** 第几次打开；快速来回切换照片时，前面几次的结果作废 */
+  private openSeq = 0
+  /** 已经发出去、文档还没重新取回来的冲洗设置 */
+  private sentDevelop: { readonly ref: DocRef; readonly develop: DevelopSettings } | null = null
 
   constructor(app: AppModel) {
     this.app = app
+    app.beforeClose = () => this.idle()
   }
 
   get state() {
@@ -112,30 +129,45 @@ export class EditorModel {
     }
   }
 
+  /** 打开一份文档和它的照片。上一份还没发完的修改照样发完，不丢 */
   async open(projectId: string, photoId: string, variantId: string) {
     const ref = { photoId, variantId }
     if (sameRef(this.state.ref, ref) && this.state.status !== 'failed') return
-    this.queue = this.queue.filter((p) => sameRef(p.ref, ref))
-    this.store.set({ ref, projectId, status: 'loading', error: null, doc: null, outsideSoft: [] })
+    const seq = ++this.openSeq
+    this.store.set({ ref, projectId, status: 'loading', error: null, doc: null, photo: null, outsideSoft: [] })
     try {
       const registry = this.state.registry ?? (await this.run(null, { cmd: 'listOperations' }, 'operations')).registry
+      if (seq !== this.openSeq) return
+      const opening = this.backend.view.open(projectId, photoId)
+      opening.catch(() => {})
       const doc = await this.fetchDoc(ref)
-      if (!sameRef(this.state.ref, ref)) return
-      this.store.set({ registry, doc, status: 'ready' })
+      let photo: PhotoInfo
+      try {
+        photo = await opening
+      } catch (e) {
+        // 照片打不开时修改记录照样能看（不能改）
+        if (seq === this.openSeq) this.store.set({ registry, doc })
+        throw e
+      }
+      if (seq !== this.openSeq) return
+      this.store.set({ registry, doc, photo, status: 'ready' })
     } catch (e) {
-      if (!sameRef(this.state.ref, ref)) return
+      if (seq !== this.openSeq) return
       this.store.set({ status: 'failed', error: toShimmerError(e) })
     }
   }
 
+  /** 重新打开当前这一份 */
   retry() {
     const { ref, projectId } = this.state
-    if (ref && projectId) void this.open(projectId, ref.photoId, ref.variantId)
+    if (!ref || !projectId) return
+    this.store.set({ status: 'failed' })
+    void this.open(projectId, ref.photoId, ref.variantId)
   }
 
   close() {
-    this.queue = []
-    this.store.set({ ref: null, projectId: null, status: 'idle', doc: null, error: null })
+    this.openSeq++
+    this.store.set({ ref: null, projectId: null, status: 'idle', doc: null, photo: null, error: null })
   }
 
   // ---------- 修改 ----------
@@ -167,12 +199,32 @@ export class EditorModel {
     this.modify({ cmd: 'setLayer', layerId, ...props }, gesture ? `${gesture}|layer|${layerId}` : null)
   }
 
-  /** 删掉基础调整图层上的所有操作和其他所有图层，回到原图（一步撤销） */
+  /** RAW 的色温（K）、色调：绝对值，写进冲洗设置。只给一个时另一个不变；gesture 同 setParams */
+  setRawWhiteBalance(value: { readonly kelvin?: number; readonly tint?: number }, gesture: string | null = null) {
+    const { ref, doc, photo } = this.state
+    if (!ref || !doc || !photo?.raw) return
+    // setDevelop 整组替换，要接着最近一次发的（或排着队的）往下改，不能用还没更新的文档
+    const queued = this.queue.findLast((p) => p.cmd.cmd === 'setDevelop' && sameRef(p.ref, ref))?.cmd
+    const sent = this.sentDevelop && sameRef(this.sentDevelop.ref, ref) ? this.sentDevelop.develop : undefined
+    const develop = (queued?.cmd === 'setDevelop' ? queued.develop : undefined) ?? sent ?? doc.document.develop
+    const now = rawWhiteBalanceOf({ ...doc.document, ...(develop ? { develop } : {}) }, photo.raw)
+    const next = withRawWhiteBalance(develop, value.kelvin ?? now.kelvin, value.tint ?? now.tint, photo.raw)
+    this.modify({ cmd: 'setDevelop', develop: next }, gesture ? `${gesture}|develop` : null)
+  }
+
+  /** RAW 的白平衡回到拍摄时的设置，其余冲洗设置不动 */
+  resetRawWhiteBalance() {
+    const develop = this.state.doc?.document.develop
+    this.modify({ cmd: 'setDevelop', develop: asShot(develop) })
+  }
+
+  /** 冲洗设置的白平衡复位，删掉基础调整图层上的所有操作和其他所有图层，回到原图（一步撤销） */
   resetAll() {
     const doc = this.state.doc?.document
     const ref = this.state.ref
     if (!doc || !ref) return
     const commands: EditCommand[] = []
+    if (isDevelopEdited(doc)) commands.push({ cmd: 'setDevelop', develop: asShot(doc.develop) })
     for (const l of doc.layers) {
       if (l.id === BASE_LAYER_ID) for (const o of layerOps(l)) commands.push({ cmd: 'removeOperation', layerId: l.id, opId: o.id })
       else commands.push({ cmd: 'removeLayer', layerId: l.id })
@@ -182,20 +234,19 @@ export class EditorModel {
 
   undo() {
     const ref = this.state.ref
-    if (!ref || !this.state.doc?.history.canUndo) return
+    if (!ref || this.state.status !== 'ready' || !this.state.doc?.history.canUndo) return
     this.enqueue({ ref, cmd: { cmd: 'undo' }, coalesce: null, context: 'notice.undoFailed' })
   }
 
   redo() {
     const ref = this.state.ref
-    if (!ref || !this.state.doc?.history.canRedo) return
+    if (!ref || this.state.status !== 'ready' || !this.state.doc?.history.canRedo) return
     this.enqueue({ ref, cmd: { cmd: 'redo' }, coalesce: null, context: 'notice.undoFailed' })
   }
 
   private modify(cmd: EditCommand, coalesce: string | null = null) {
-    const ref = this.state.ref
-    const doc = this.state.doc
-    if (!ref || !doc) return
+    const { ref, doc, status } = this.state
+    if (!ref || !doc || status !== 'ready') return
     if (doc.access.mode !== 'editable') {
       this.app.notify('warning', 'notice.documentReadOnly')
       return
@@ -211,8 +262,8 @@ export class EditorModel {
         last.cmd = { ...last.cmd, params: { ...last.cmd.params, ...p.cmd.params } }
         return
       }
-      if (last.cmd.cmd === 'setLayer' && p.cmd.cmd === 'setLayer') {
-        last.cmd = { ...last.cmd, ...p.cmd }
+      if ((last.cmd.cmd === 'setLayer' && p.cmd.cmd === 'setLayer') || (last.cmd.cmd === 'setDevelop' && p.cmd.cmd === 'setDevelop')) {
+        last.cmd = { ...last.cmd, ...p.cmd } as EditCommand
         return
       }
     }
@@ -235,26 +286,30 @@ export class EditorModel {
         const p = this.queue.shift()!
         try {
           const command = p.coalesce ? { ...p.cmd, coalesce: p.coalesce } : p.cmd
+          this.sentDevelop = p.cmd.cmd === 'setDevelop' ? { ref: p.ref, develop: p.cmd.develop } : p.cmd.cmd === 'setOperation' ? this.sentDevelop : null
           const result = await this.run(p.ref, command, 'edited')
-          if (!sameRef(this.state.ref, p.ref)) continue
-          const type = p.cmd.cmd === 'setOperation' ? p.cmd.type : ''
-          const outsideSoft = (result.warnings ?? [])
-            .filter((w) => w.code === 'outsideSuggestedRange' && w.field)
-            .map((w) => `${type}/${w.field!.replace(/^params\./, '')}`)
-          const doc = this.state.doc
-          if (doc) this.store.set({ doc: { ...doc, history: { canUndo: result.canUndo, canRedo: result.canRedo } }, outsideSoft })
           if (result.changed) stale = p.ref
+          const doc = this.state.doc
+          if (doc && sameRef(this.state.ref, p.ref)) {
+            const type = p.cmd.cmd === 'setOperation' ? p.cmd.type : ''
+            const outsideSoft = (result.warnings ?? [])
+              .filter((w) => w.code === 'outsideSuggestedRange' && w.field)
+              .map((w) => `${type}/${w.field!.replace(/^params\./, '')}`)
+            this.store.set({ doc: { ...doc, history: { canUndo: result.canUndo, canRedo: result.canRedo } }, outsideSoft })
+          }
         } catch (e) {
-          if (!sameRef(this.state.ref, p.ref)) continue
           this.app.notify('error', p.context, { error: toShimmerError(e) })
+          this.sentDevelop = null
           // 出错后重新取一次文档，界面和后端保持一致
           stale = p.ref
         }
-        // 一串修改都发完了再取文档：拖动中不为每一步都取
-        if (stale && !this.queue.length) {
+        // 一串修改都发完了（或者接下来是另一份文档的）再取文档：拖动中不为每一步都取
+        const next = this.queue[0]
+        if (stale && (!next || !sameRef(next.ref, stale))) {
           const ref = stale
           stale = null
           await this.refresh(ref)
+          this.sentDevelop = null
         }
       }
     } finally {
@@ -265,10 +320,10 @@ export class EditorModel {
   private async refresh(ref: DocRef) {
     try {
       const doc = await this.fetchDoc(ref)
-      if (!sameRef(this.state.ref, ref)) return
-      this.store.set({ doc })
-      this.app.patchPhoto(ref.photoId, { edited: isEdited(doc.document) })
+      // 已经离开这张照片时也要更新网格上的标记和缩略图
+      this.app.markVariantEdited(ref.photoId, ref.variantId, isEdited(doc.document))
       this.scheduleThumb(ref.photoId)
+      if (sameRef(this.state.ref, ref) && this.state.doc) this.store.set({ doc })
     } catch (e) {
       // 取不到就保留现在显示的
       if (sameRef(this.state.ref, ref)) this.app.notify('error', 'notice.editFailed', { error: toShimmerError(e) })
@@ -277,8 +332,12 @@ export class EditorModel {
 
   /** 停手一会儿再让缩略图重画，拖动中不反复重画 */
   private scheduleThumb(photoId: string) {
+    this.thumbsDue.add(photoId)
     if (this.thumbTimer) clearTimeout(this.thumbTimer)
-    this.thumbTimer = setTimeout(() => this.app.bumpThumb(photoId), THUMB_REFRESH_MS)
+    this.thumbTimer = setTimeout(() => {
+      for (const id of this.thumbsDue) this.app.bumpThumb(id)
+      this.thumbsDue.clear()
+    }, THUMB_REFRESH_MS)
   }
 
   // ---------- 显示 ----------

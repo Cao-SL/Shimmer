@@ -1,0 +1,201 @@
+// Backend 的真实实现：每个方法调用一条外壳命令（src/app/src-tauri 的 edit.rs、project_cmd.rs、view_cmd.rs）。
+// 这里只做两件事：把外壳的形状换成界面的形状（convert.ts），把错误换成结构化错误（errors.ts）。
+import { Channel, invoke } from '@tauri-apps/api/core'
+import type {
+  EngineInfo,
+  OpenedProject,
+  PhotoInfo,
+  PhotoItem,
+  PhotoStatus,
+  PhotoStatusEvent,
+  ProjectSummary,
+  SaveStateEvent,
+  ScanEvent,
+} from '../../contract/project.ts'
+import type { ShimmerError } from '../../contract/errors.ts'
+import type { Backend, DocRef, PreviewRequest, ScanHandle } from '../api.ts'
+import { otherItem, parseFrame, photoItem, type RawCard, type RawPhoto, type RawScanEvent, type RawSummary, readOnlyOf } from './convert.ts'
+import { TauriCore } from './core.ts'
+import { mapError, toBackendError } from './errors.ts'
+
+/** 系统对话框里的文字，按界面语言给 */
+export interface DialogTexts {
+  readonly pickFolder: string
+  readonly pickPhotos: string
+  readonly photoFilter: string
+  readonly pickProjectsLocation: string
+}
+
+/** 外壳的项目事件（shimmer_io::ProjectEvent） */
+type RawProjectEvent =
+  | { readonly type: 'photoStatus'; readonly projectId: string; readonly photoId: string; readonly status: PhotoStatus }
+  | { readonly type: 'saveFailed'; readonly projectId: string; readonly error: unknown }
+  | { readonly type: 'saveRecovered'; readonly projectId: string }
+
+async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(command, args)
+  } catch (e) {
+    throw toBackendError(e)
+  }
+}
+
+export class TauriBackend implements Backend {
+  readonly kind = 'tauri' as const
+  readonly core = new TauriCore()
+  private readonly texts: () => DialogTexts
+  private readonly statusListeners = new Set<(e: PhotoStatusEvent) => void>()
+  private readonly saveListeners = new Set<(e: SaveStateEvent) => void>()
+  private readonly engineListeners = new Set<(e: EngineInfo) => void>()
+  /** 项目里登记过的照片编号：文件夹连不上时扫描不会列出它们，要另外取 */
+  private readonly photoIds = new Map<string, readonly string[]>()
+
+  private listening = false
+
+  constructor(texts: () => DialogTexts) {
+    this.texts = texts
+  }
+
+  /** 第一次有人监听时才向外壳订阅：外壳只留最后一个订阅者，开发时 React 会多建一个不用的实例 */
+  private listen<T>(set: Set<T>, l: T): () => void {
+    if (!this.listening) this.subscribe()
+    this.listening = true
+    set.add(l)
+    return () => void set.delete(l)
+  }
+
+  private subscribe() {
+    const project = new Channel<RawProjectEvent>()
+    project.onmessage = (e) => {
+      if (e.type === 'photoStatus') for (const l of this.statusListeners) l({ projectId: e.projectId, photoId: e.photoId, status: e.status })
+      else if (e.type === 'saveFailed') this.saveState(e.projectId, saveError(e.error))
+      else if (e.type === 'saveRecovered') this.saveState(e.projectId, null)
+    }
+    void invoke('project_subscribe', { events: project }).catch(() => {})
+    const engine = new Channel<EngineInfo>()
+    engine.onmessage = (e) => {
+      for (const l of this.engineListeners) l(e)
+    }
+    void invoke('engine_subscribe', { events: engine }).catch(() => {})
+  }
+
+  private saveState(projectId: string, error: ShimmerError | null) {
+    for (const l of this.saveListeners) l({ projectId, error })
+  }
+
+  readonly view = {
+    open: (projectId: string, photoId: string) => call<PhotoInfo>('view_open', { projectId, photoId }),
+    preview: async (doc: DocRef, request: PreviewRequest) => parseFrame(await call('view_preview', { doc, request })),
+  }
+
+  readonly project = {
+    pickFolder: () => call<string | null>('project_pick_folder', { title: this.texts().pickFolder }),
+    pickPhotos: async () => {
+      const t = this.texts()
+      const tokens = await call<string[]>('project_pick_photos', { title: t.pickPhotos, filter: t.photoFilter })
+      return tokens.length ? tokens : null
+    },
+    openFolder: async (token: string) => this.opened(await call<RawSummary>('project_open_folder', { token })),
+    openPhotos: async (tokens: readonly string[]) => {
+      const opened = await this.opened(await call<RawSummary>('project_open_photos', { tokens }))
+      const ids = await call<(string | null)[]>('project_photo_ids', { projectId: opened.project.id, tokens })
+      return { ...opened, photoIds: ids.filter((id) => id !== null) }
+    },
+    openProject: async (projectId: string) => this.opened(await call<RawSummary>('project_open_known', { projectId })),
+    close: async (projectId: string) => {
+      this.photoIds.delete(projectId)
+      await call<void>('project_close', { projectId })
+    },
+    describe: (ids: readonly string[]) => call<(ProjectSummary | null)[]>('project_cards', { ids }),
+    scan: (projectId: string, onEvent: (e: ScanEvent) => void) => this.scan(projectId, onEvent),
+    setRating: async (projectId: string, photoId: string, rating: number) =>
+      photoItem(await call<RawPhoto>('project_set_rating', { projectId, photoId, rating })),
+    setFlag: async (projectId: string, photoId: string, flag: string) => photoItem(await call<RawPhoto>('project_set_flag', { projectId, photoId, flag })),
+    createVariant: async (projectId: string, photoId: string) => {
+      await call('project_create_variant', { projectId, photoId })
+      return this.photo(projectId, photoId)
+    },
+    setActiveVariant: async (projectId: string, photoId: string, variantId: string) => {
+      await call('project_set_active_variant', { projectId, photoId, variantId })
+      return this.photo(projectId, photoId)
+    },
+    thumbnail: async (projectId: string, photoId: string, variantId: string | null, edge: number) =>
+      parseFrame(await call('view_thumbnail', { projectId, photoId, variantId, longEdge: edge })),
+    onPhotoStatus: (l: (e: PhotoStatusEvent) => void) => this.listen(this.statusListeners, l),
+    onSaveState: (l: (e: SaveStateEvent) => void) => this.listen(this.saveListeners, l),
+  }
+
+  readonly app = {
+    loadSettings: () => call<unknown>('settings_load'),
+    saveSettings: (value: unknown) => call<void>('settings_save', { value }),
+    projectsLocation: () => call<string>('projects_location'),
+    pickProjectsLocation: async () => {
+      const token = await call<string | null>('project_pick_folder', { title: this.texts().pickProjectsLocation })
+      return token === null ? null : call<string>('projects_location_set', { token })
+    },
+    cacheInfo: async () => ({ bytes: await call<number>('cache_info') }),
+    clearCache: async () => ({ bytes: await call<number>('cache_clear') }),
+    engineInfo: () => call<EngineInfo>('engine_info'),
+    onEngineInfo: (l: (e: EngineInfo) => void) => this.listen(this.engineListeners, l),
+    startupPhotos: () => call<string[]>('startup_photos'),
+  }
+
+  private async opened(s: RawSummary): Promise<OpenedProject> {
+    this.photoIds.set(s.id, s.photoIds)
+    const [card] = await call<(RawCard | null)[]>('project_cards', { ids: [s.id] })
+    if (!card) throw toBackendError({ code: 'unknownProject' })
+    return { project: card, readOnly: readOnlyOf(s) }
+  }
+
+  private async photo(projectId: string, photoId: string): Promise<PhotoItem> {
+    const [p] = await call<RawPhoto[]>('project_describe', { projectId, ids: [photoId] })
+    if (!p) throw toBackendError({ code: 'unknownPhoto' })
+    return photoItem(p)
+  }
+
+  private scan(projectId: string, onEvent: (e: ScanEvent) => void): ScanHandle {
+    let live = true
+    let failed: ShimmerError | null = null
+    const seen = new Set<string>()
+    const finish = async (total: number, offline: number) => {
+      // 文件夹连不上、照片被移走时扫描列不到它们，但编辑记录和缩略图还在，照样显示
+      const missing = offline > 0 ? (this.photoIds.get(projectId) ?? []).filter((id) => !seen.has(id)) : []
+      if (missing.length) {
+        const photos = await call<RawPhoto[]>('project_describe', { projectId, ids: missing })
+        if (live && photos.length) onEvent({ kind: 'batch', photos: photos.map(photoItem) })
+      }
+      if (live) onEvent(failed ? { kind: 'failed', error: failed } : { kind: 'done', total })
+    }
+    const fail = (e: unknown) => {
+      if (live) onEvent({ kind: 'failed', error: toBackendError(e).error })
+    }
+    const events = new Channel<RawScanEvent>()
+    events.onmessage = (e) => {
+      if (!live) return
+      if (e.type === 'batch') {
+        for (const p of e.photos) seen.add(p.id)
+        const photos = [...e.photos.map(photoItem), ...e.others.map(otherItem)]
+        if (photos.length) onEvent({ kind: 'batch', photos })
+      } else if (e.type === 'failed') failed = mapError({ code: 'io', io: e.error })
+      else if (e.type === 'done') void finish(e.photos, e.offline).catch(fail)
+    }
+    const id = call<string>('project_scan', { projectId, events })
+    id.catch(fail)
+    // 扫描已经结束时外壳会说"没有这次扫描"，不用管
+    const control = (action: string) => void id.then((scanId) => call('project_scan_control', { scanId, action })).catch(() => {})
+    return {
+      cancel: () => {
+        live = false
+        control('cancel')
+      },
+      pause: () => control('pause'),
+      resume: () => control('resume'),
+    }
+  }
+}
+
+
+/** 保存失败事件里的错误：可能是文件层的 {kind}，也可能带 code */
+function saveError(e: unknown): ShimmerError {
+  return e && typeof e === 'object' && !('code' in e) ? mapError({ code: 'io', io: e }) : mapError(e)
+}

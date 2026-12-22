@@ -1,4 +1,5 @@
 // 左侧栏：首页、当前项目的照片、最近项目、设置（讨论稿 UI-01 5.4）。窄窗口时只显示图标。
+import type { ProjectSummary } from '../contract/project.ts'
 import { LogoMark, Icon } from '../ui/icons.tsx'
 import { useApp, useServices } from '../ui/context.tsx'
 
@@ -12,7 +13,8 @@ export function Sidebar() {
   const current = (name: string, id?: string) =>
     route.name === name && (id === undefined || (route.name === 'grid' && route.projectId === id)) ? ('page' as const) : undefined
 
-  const projectName = project ? (project.summary.kind === 'loose' ? t('project.loose') : project.summary.name) : null
+  const nameOf = (s: ProjectSummary) => (s.kind === 'loose' ? t('project.loose') : s.name)
+  const projectName = project ? nameOf(project.summary) : null
   return (
     <nav className="sidebar" aria-label={t('nav.label')}>
       <div className="sidebar-head">
@@ -47,12 +49,12 @@ export function Sidebar() {
             type="button"
             className="nav-item"
             aria-current={current('grid', r.id)}
-            title={r.summary!.name}
+            title={nameOf(r.summary!)}
             data-user-attr=""
             onClick={() => void app.openProject(r.id)}
           >
             {r.summary!.online ? <Icon.folder /> : <Icon.offline />}
-            <span className="nav-label" data-user="">{r.summary!.name}</span>
+            <span className="nav-label" data-user="">{nameOf(r.summary!)}</span>
           </button>
         ))}
       <div className="spacer" />

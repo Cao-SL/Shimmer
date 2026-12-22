@@ -11,6 +11,8 @@ export interface SliderSpec {
   readonly soft: readonly [number, number]
   readonly default: number
   readonly step: number
+  /** 绝对色温（RAW）：滑块按对数刻度，读数带 K */
+  readonly kelvin?: boolean
 }
 
 export const isNumberParam = (p: ParamSpec): p is ParamSpec & { value: NumberKind } => p.value.type === 'number'
@@ -46,6 +48,7 @@ const MINUS = '−'
 
 /** 两头对称的参数（例如 −100～100）显示正负号；负号用真正的减号 */
 export function formatParam(value: number, spec: SliderSpec): string {
+  if (spec.kelvin) return `${Math.round(value)} K`
   const text = Math.abs(value).toFixed(decimals(spec.step))
   const signed = spec.soft[0] < 0 && spec.soft[1] > 0
   if (Number(text) === 0) return text
@@ -55,7 +58,8 @@ export function formatParam(value: number, spec: SliderSpec): string {
 
 /** 解析输入框里的文字：允许 + 号、减号的几种写法、逗号小数点；不是数字时返回 null */
 export function parseParam(text: string, spec: SliderSpec): number | null {
-  const s = text.trim().replace(/[−–－]/g, '-').replace(/＋/g, '+').replace(',', '.')
+  const plain = spec.kelvin ? text.replace(/\s*k\s*$/i, '') : text
+  const s = plain.trim().replace(/[−–－]/g, '-').replace(/＋/g, '+').replace(',', '.')
   if (!/^[+-]?(\d+\.?\d*|\.\d+)$/.test(s)) return null
   const n = Number(s)
   if (!Number.isFinite(n)) return null
@@ -113,7 +117,10 @@ export function defaultParams(spec: OperationSpec): Record<string, number> {
   return out
 }
 
-/** 文档有没有改动：基础调整图层里有操作，或者有别的图层 */
+/** 冲洗设置有没有改过。界面只改得了白平衡，所以只看它 */
+export const isDevelopEdited = (doc: EditDocument) => (doc.develop?.color?.whiteBalance?.mode ?? 'asShot') !== 'asShot'
+
+/** 文档有没有改动：改过冲洗设置，基础调整图层里有操作，或者有别的图层 */
 export function isEdited(doc: EditDocument): boolean {
-  return doc.layers.some((l) => l.id !== BASE_LAYER_ID || layerOps(l).length > 0)
+  return isDevelopEdited(doc) || doc.layers.some((l) => l.id !== BASE_LAYER_ID || layerOps(l).length > 0)
 }

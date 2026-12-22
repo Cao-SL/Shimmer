@@ -1,8 +1,8 @@
-// 界面上的项目、照片、扫描事件的数据形状。
-//
-// 【临时】按 IO-20261216-02 需求计划（项目包与文件访问）手写，2b 换成 N07 提供的项目命令和事件的类型。
+// 界面上的项目、照片、扫描事件的数据形状。外壳命令给的形状（shimmer-io 的 PhotoView 等）由
+// backend/tauri/convert.ts 换成这里的；ProjectSummary、PhotoInfo、EngineInfo 与外壳的字段一一对应。
 // 注意和契约里的 PhotoEntry（project.json 里的一条，带原图的绝对路径和指纹）不是一回事：这里的 PhotoItem
 // 是给界面看的一张照片，不带路径；星级和旗标的取值与契约相同。
+import type { RawWhiteBalance } from '../edit.ts'
 import type { ShimmerError } from './errors.ts'
 import type { PhotoFlag } from './shimmer-contract.ts'
 
@@ -38,6 +38,8 @@ export interface Variant {
   readonly id: string
   /** 空字符串时界面显示"修法 N" */
   readonly name: string
+  /** 这种修法不是空的 */
+  readonly edited: boolean
 }
 
 export interface PhotoItem {
@@ -55,7 +57,10 @@ export interface PhotoItem {
   readonly rating: number
   readonly flag: PhotoFlag
   readonly status: PhotoStatus
+  /** 修改记录读不了时是空的 */
   readonly variants: readonly Variant[]
+  /** 当前修法：网格的缩略图按它画，进编辑页先打开它 */
+  readonly activeVariant: string | null
   /** 改过（任何一种修法不是空的）时为 true，网格上加个小标记 */
   readonly edited: boolean
 }
@@ -71,6 +76,22 @@ export type ScanEvent =
   | { readonly kind: 'batch'; readonly photos: readonly PhotoItem[] }
   | { readonly kind: 'done'; readonly total: number }
   | { readonly kind: 'failed'; readonly error: ShimmerError }
+
+/** 打开（解码）一张照片后才知道的信息 */
+export interface PhotoInfo {
+  readonly width: number
+  readonly height: number
+  /** RAW 的白平衡（拍摄值和范围）；已经成像的图没有，色温滑块是相对值 */
+  readonly raw: RawWhiteBalance | null
+  /** 解码时的提示，例如"照片数据不完整"。由解码程序直接给出，目前只有中文 */
+  readonly warnings: readonly string[]
+}
+
+/** 自动保存失败（error 是原因，数据还在内存里、会自动重试）或恢复（error 为 null） */
+export interface SaveStateEvent {
+  readonly projectId: string
+  readonly error: ShimmerError | null
+}
 
 /** 浏览时照片状态变了（被删除、恢复、换了内容） */
 export interface PhotoStatusEvent {

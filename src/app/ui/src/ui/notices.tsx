@@ -2,6 +2,7 @@
 import { useEffect } from 'react'
 import { isKnownError, messageArgs, type ShimmerError } from '../contract/errors.ts'
 import type { Translate } from '../i18n.ts'
+import { openFailureReason } from '../openFailure.ts'
 import type { Notice } from '../model/app.ts'
 import { cx } from './controls.tsx'
 import { useApp, useServices } from './context.tsx'
@@ -12,6 +13,7 @@ const AUTO_DISMISS_MS = { success: 4000, info: 6000, warning: 9000, error: 12000
 /** 错误的说明文字：按错误码取；这个版本不认识的错误码（来自更新的内核）按"失败"处理，显示错误码 */
 export function errorText(t: Translate, error: ShimmerError): string {
   if (!isKnownError(error.code)) return t('error.unknownCode', { code: error.code })
+  if (error.code === 'photoUnopenable') return t('error.photoUnopenable', { reason: t(`open.reason.${openFailureReason(error.args?.reason)}`) })
   return t(`error.${error.code}`, messageArgs(error.args))
 }
 

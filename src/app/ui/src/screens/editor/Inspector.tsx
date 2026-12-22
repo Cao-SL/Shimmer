@@ -8,7 +8,21 @@ import { useEffect, useRef, useState } from 'react'
 import type { BlendMode, Layer, Operation, OperationSpec, RegistryExport, UnknownContent } from '../../contract/shimmer-contract.ts'
 import type { MessageKey } from '../../i18n.ts'
 import { type DocView, newGesture } from '../../model/editor.ts'
-import { BASE_LAYER_ID, changedParams, formatParam, isNumberParam, layerKind, layerOps, localized, opParam, panelSpecs, sliderSpec } from '../../model/params.ts'
+import { type RawWhiteBalance, rawWhiteBalanceOf, TEMPERATURE, WHITE_BALANCE } from '../../edit.ts'
+import {
+  BASE_LAYER_ID,
+  changedParams,
+  formatParam,
+  isDevelopEdited,
+  isNumberParam,
+  layerKind,
+  layerOps,
+  localized,
+  opParam,
+  panelSpecs,
+  type SliderSpec,
+  sliderSpec,
+} from '../../model/params.ts'
 import { Banner, Group, IconButton, Select, Tabs, cx } from '../../ui/controls.tsx'
 import { useApp, useEditor, useServices } from '../../ui/context.tsx'
 import { tokenColor } from '../../ui/hooks.ts'
@@ -19,7 +33,7 @@ export type InspectorTab = 'adjust' | 'record'
 
 /** 这份文档现在能不能改：文档本身只读（来自更新的版本、内容有问题），或者项目被另一个窗口占用 */
 function useReadOnly(): boolean {
-  const docReadOnly = useEditor((s) => s.doc?.access.mode === 'readOnly')
+  const docReadOnly = useEditor((s) => s.status !== 'ready' || s.doc?.access.mode === 'readOnly')
   const projectReadOnly = useApp((s) => !!s.project?.readOnly)
   return docReadOnly || projectReadOnly
 }
@@ -57,7 +71,8 @@ export function Inspector({ tab, onTab, onGesture }: { tab: InspectorTab; onTab:
       )}
       {doc && doc.unknown.length > 0 && <Banner tone="info">{t('editor.unknownContent', { n: doc.unknown.length })}</Banner>}
       <div className="pane" role="tabpanel" id={`insp-panel-${tab}`} aria-labelledby={`insp-tab-${tab}`} tabIndex={-1}>
-        {status !== 'ready' || !doc ? null : tab === 'adjust' ? <AdjustPane onGesture={onGesture} /> : <RecordPane />}
+        {/* 照片打不开（原图连不上、解不开）时没有画面可调，修改记录照样能看 */}
+        {!doc || status === 'loading' ? null : tab === 'record' ? <RecordPane /> : status === 'ready' ? <AdjustPane onGesture={onGesture} /> : null}
       </div>
     </aside>
   )
@@ -65,10 +80,17 @@ export function Inspector({ tab, onTab, onGesture }: { tab: InspectorTab; onTab:
 
 // ---------- 调整 ----------
 
+/** RAW 的色温、色调滑块：绝对值，默认是拍摄时的值 */
+const rawSpec = (name: string, base: SliderSpec, raw: RawWhiteBalance): SliderSpec =>
+  name === TEMPERATURE
+    ? { hard: raw.kelvin, soft: raw.kelvin, default: raw.asShotKelvin, step: 10, kelvin: true }
+    : { hard: raw.tint, soft: raw.tint, default: raw.asShotTint, step: base.step }
+
 function AdjustPane({ onGesture }: { onGesture: (active: boolean) => void }) {
   const { app, editor, t, locale } = useServices()
   const doc = useEditor((s) => s.doc)!
   const registry = useEditor((s) => s.registry)
+  const raw = useEditor((s) => s.photo?.raw ?? null)
   const collapsed = useApp((s) => s.settings.collapsedGroups)
   const readOnly = useReadOnly()
   const english = locale === 'en'
@@ -99,7 +121,9 @@ function AdjustPane({ onGesture }: { onGesture: (active: boolean) => void }) {
         const op = ops.find((o) => o.type === spec.type)
         // 同类型但版本比这个程序新的操作不认识，不能调
         const unknown = !!op && isUnknownOp(doc, layer.id, op)
-        const modified = !!op && changedParams(op, spec).length > 0
+        // RAW 的白平衡是冲洗设置里的绝对值，不走调整图层；别的图层上的白平衡仍是相对值
+        const wb = raw && spec.type === WHITE_BALANCE && layer.id === BASE_LAYER_ID ? { raw, now: rawWhiteBalanceOf(doc.document, raw) } : null
+        const modified = wb ? isDevelopEdited(doc.document) : !!op && changedParams(op, spec).length > 0
         const name = localized(spec.name, locale)
         return (
           <Group
@@ -112,26 +136,39 @@ function AdjustPane({ onGesture }: { onGesture: (active: boolean) => void }) {
               <button
                 type="button"
                 className="chip"
-                disabled={!modified || readOnly || unknown}
-                onClick={() => op && editor.resetOp(layer.id, op)}
+                disabled={!modified || readOnly || (!wb && unknown)}
+                onClick={() => (wb ? editor.resetRawWhiteBalance() : op && editor.resetOp(layer.id, op))}
                 aria-label={t('adjust.resetGroup', { name })}
               >
                 {t('adjust.reset')}
               </button>
             }
           >
-            {spec.params.filter(isNumberParam).map((p) => (
-              <SliderRow
-                key={p.name}
-                label={localized(p.label, locale)}
-                spec={sliderSpec(p)!}
-                wide={english}
-                disabled={readOnly || unknown || (!!op && op.enabled === false)}
-                value={opParam(op, p)}
-                onGesture={onGesture}
-                onChange={(v, gesture) => editor.setParams(layer.id, spec.type, { [p.name]: v }, gesture)}
-              />
-            ))}
+            {spec.params.filter(isNumberParam).map((p) =>
+              wb ? (
+                <SliderRow
+                  key={p.name}
+                  label={localized(p.label, locale)}
+                  spec={rawSpec(p.name, sliderSpec(p)!, wb.raw)}
+                  wide={english}
+                  disabled={readOnly}
+                  value={p.name === TEMPERATURE ? wb.now.kelvin : wb.now.tint}
+                  onGesture={onGesture}
+                  onChange={(v, gesture) => editor.setRawWhiteBalance(p.name === TEMPERATURE ? { kelvin: v } : { tint: v }, gesture)}
+                />
+              ) : (
+                <SliderRow
+                  key={p.name}
+                  label={localized(p.label, locale)}
+                  spec={sliderSpec(p)!}
+                  wide={english}
+                  disabled={readOnly || unknown || (!!op && op.enabled === false)}
+                  value={opParam(op, p)}
+                  onGesture={onGesture}
+                  onChange={(v, gesture) => editor.setParams(layer.id, spec.type, { [p.name]: v }, gesture)}
+                />
+              ),
+            )}
           </Group>
         )
       })}
@@ -225,7 +262,8 @@ function RecordPane() {
   const readOnly = useReadOnly()
   const layers = doc.document.layers
   const multi = layers.length > 1
-  const empty = !multi && layers.every((l) => layerOps(l).length === 0)
+  const developed = isDevelopEdited(doc.document)
+  const empty = !multi && !developed && layers.every((l) => layerOps(l).length === 0)
   return (
     <div className="record">
       <ul className="list" aria-label={t('record.label')}>
@@ -236,6 +274,7 @@ function RecordPane() {
             <small>{t('record.originalHint')}</small>
           </span>
         </li>
+        {developed && <DevelopStep readOnly={readOnly} />}
       </ul>
       {empty && <p className="hint record-empty">{t('record.empty')}</p>}
       {layers.map((l, i) =>
@@ -250,6 +289,30 @@ function RecordPane() {
         </div>
       )}
     </div>
+  )
+}
+
+/** RAW 冲洗的白平衡：不是一步操作，不能开关，复位就是回到拍摄时的设置 */
+function DevelopStep({ readOnly }: { readOnly: boolean }) {
+  const { editor, t, locale } = useServices()
+  const wb = useEditor((s) => s.doc?.document.develop?.color?.whiteBalance)
+  const spec = useEditor((s) => s.registry?.operations.find((o) => o.type === WHITE_BALANCE))
+  const title = t('record.develop')
+  const parts = (spec?.params ?? []).filter(isNumberParam).flatMap((p) => {
+    const v = p.name === TEMPERATURE ? wb?.temperature : wb?.tint
+    if (typeof v !== 'number') return []
+    return `${localized(p.label, locale)} ${formatParam(v, { ...sliderSpec(p)!, kelvin: p.name === TEMPERATURE })}`
+  })
+  return (
+    <li className="item">
+      <span className="item-text">
+        <b>{title}</b>
+        <small>{parts.join(' · ')}</small>
+      </span>
+      <IconButton label={t('record.resetStep', { name: title })} className="sm" disabled={readOnly} onClick={() => editor.resetRawWhiteBalance()}>
+        <Icon.reset />
+      </IconButton>
+    </li>
   )
 }
 

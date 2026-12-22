@@ -37,7 +37,8 @@ const photo = (id: string, seed: number, fileName: string, opts: Partial<FakePho
     rating: 0,
     flag: 'none',
     status: 'ok',
-    variants: [{ id: 'v1', name: '' }],
+    variants: [{ id: 'v1', name: '', edited: false }],
+    activeVariant: 'v1',
     edited: false,
     ...opts,
   }
@@ -51,6 +52,7 @@ const other = (id: string, fileName: string, kind: PhotoKind): FakePhoto => ({
   height: null,
   sizeBytes: kind === 'video' ? 412e6 : 2.4e6,
   variants: [],
+  activeVariant: null,
 })
 
 function weekendPhotos(): FakePhoto[] {

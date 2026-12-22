@@ -1,0 +1,175 @@
+// 真实后端的适配层（src/backend/tauri/）：外壳的数据和错误换成界面的形状。
+// 外壳用一个假的 __TAURI_INTERNALS__ 代替；回来的数据照外壳命令的形状手写（字段名由外壳自己的测试核对）。
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { TauriBackend } from '../src/backend/tauri/index.ts'
+import { parseFrame } from '../src/backend/tauri/convert.ts'
+import { mapError } from '../src/backend/tauri/errors.ts'
+import { ALL_ERROR_CODES, BackendError } from '../src/contract/errors.ts'
+
+/** 装一个假外壳：handlers 是命令名 → 处理函数，返回收到的调用和往通道发事件的办法 */
+function shell(handlers) {
+  const callbacks = new Map()
+  const calls = []
+  let id = 0
+  globalThis.window = {
+    __TAURI_INTERNALS__: {
+      transformCallback: (f) => (callbacks.set(++id, f), id),
+      unregisterCallback: (i) => callbacks.delete(i),
+      invoke: async (cmd, args) => {
+        calls.push([cmd, args])
+        if (handlers[cmd]) return handlers[cmd](args)
+        return null
+      },
+    },
+  }
+  const next = new Map()
+  const send = (channel, message) => {
+    const index = next.get(channel.id) ?? 0
+    next.set(channel.id, index + 1)
+    callbacks.get(channel.id)({ index, message })
+  }
+  const channelOf = (cmd) => calls.find(([c]) => c === cmd)[1].events
+  return { calls, send, channelOf }
+}
+const texts = () => ({ pickFolder: '选文件夹', pickPhotos: '选照片', photoFilter: '照片', pickProjectsLocation: '选位置' })
+const settle = () => new Promise((r) => setTimeout(r, 0))
+
+const photo = (id, extra = {}) => ({
+  id,
+  fileName: `${id}.ARW`,
+  kind: 'raw',
+  format: 'ARW',
+  captureTime: null,
+  width: null,
+  height: null,
+  sizeBytes: 5,
+  rating: 0,
+  flag: 'none',
+  status: 'ok',
+  variants: [{ id: 'v', name: '修法 1', edited: false }],
+  activeVariant: 'v',
+  edited: false,
+  ...extra,
+})
+const summary = (extra = {}) => ({ id: 'p', name: '周末', sources: [], photoCount: 2, photoIds: ['a', 'b'], tookOverLock: false, ...extra })
+const card = { id: 'p', name: '周末', kind: 'folder', locationLabel: 'D › 周末', storage: 'local', online: true, photoCount: 2, lastOpened: null, cover: 'a' }
+
+test('错误换成界面认识的代码，不带路径和原文', () => {
+  const io = (kind) => mapError({ code: 'io', message: 'x', io: { kind, op: 'read', path: 'D:\\私人\\a.ARW', retryable: true } })
+  assert.deepEqual(io('permissionDenied'), { code: 'permission' })
+  assert.deepEqual(io('notFound'), { code: 'not-found' })
+  assert.deepEqual(io('diskFull'), { code: 'disk-full' })
+  assert.deepEqual(io('以后的新分类'), { code: 'other' })
+  assert.deepEqual(mapError({ code: 'photoUnopenable', message: 'x', reason: 'timeout' }), { code: 'photoUnopenable', args: { reason: 'timeout' } })
+  assert.deepEqual(mapError({ code: 'unknownProject', message: 'x' }), { code: 'not-found' })
+  assert.deepEqual(mapError({ code: 'editsUnreadable' }), { code: 'corrupt' })
+  for (const raw of [null, 'x', new Error('x'), { code: 7 }, { code: '没见过的' }]) assert.deepEqual(mapError(raw), { code: 'other' })
+  for (const code of ['unknownToken', 'unknownPhoto', 'unknownVariant', 'unknownScan', 'lastVariant', 'invalidInput', 'unreadable', 'readOnly', 'cancelled', 'unsupportedVersion', 'invalidValue'])
+    assert.ok(ALL_ERROR_CODES.includes(mapError({ code }).code) && mapError({ code }).code !== 'other', code)
+})
+
+test('一帧像素：头和长度对得上才认', () => {
+  const buf = new ArrayBuffer(16 + 2 * 3 * 4)
+  const head = new DataView(buf)
+  head.setUint32(0, 2, true)
+  head.setUint32(4, 3, true)
+  head.setFloat32(8, 12.5, true)
+  new Uint8Array(buf)[16] = 200
+  const f = parseFrame(buf)
+  assert.deepEqual([f.width, f.height, f.renderMs, f.pixels.length, f.pixels[0]], [2, 3, 12.5, 24, 200])
+  assert.throws(() => parseFrame(buf.slice(0, 30)), BackendError)
+  assert.throws(() => parseFrame(new ArrayBuffer(3)), BackendError)
+  assert.throws(() => parseFrame([1, 2]), BackendError)
+})
+
+test('命令：修改带上照片和修法，外壳的错误变成结构化错误', async () => {
+  const s = shell({
+    edit_command: ({ request }) => JSON.stringify({ apiVersion: '1.0', ok: true, result: { kind: 'history', echo: JSON.parse(request).cmd } }),
+    view_open: () => {
+      throw { code: 'photoUnopenable', message: '坏了', reason: 'corrupt' }
+    },
+  })
+  const b = new TauriBackend(texts)
+  const doc = { photoId: 'a', variantId: 'v' }
+  const reply = await b.core.execute({ cmd: 'getHistory' }, doc)
+  assert.equal(reply.result.echo, 'getHistory')
+  assert.deepEqual(s.calls.at(-1)[1].doc, doc)
+  await assert.rejects(b.view.open('p', 'a'), (e) => e.error.code === 'photoUnopenable' && e.error.args.reason === 'corrupt')
+})
+
+test('打开和扫描：分批、视频等没有编号的文件、离线的已知照片补上', async () => {
+  const s = shell({
+    project_open_folder: () => summary({ readOnly: { reason: 'newerVersion', message: '' } }),
+    project_cards: ({ ids }) => ids.map((id) => (id === 'p' ? card : null)),
+    project_scan: () => 'scan1',
+    project_describe: ({ ids }) => ids.map((id) => photo(id, { status: 'offline', activeVariant: '' })),
+  })
+  const b = new TauriBackend(texts)
+  const opened = await b.project.openFolder('t1')
+  assert.equal(opened.readOnly, 'newer-version')
+  assert.deepEqual(opened.project, card)
+
+  const events = []
+  b.project.scan('p', (e) => events.push(e))
+  const ch = s.channelOf('project_scan')
+  s.send(ch, { type: 'batch', photos: [photo('a')], folders: [], others: [{ name: '片段.mp4', kind: 'video' }, { name: '说明.txt', kind: 'other' }] })
+  s.send(ch, { type: 'failed', error: { kind: 'offline', op: 'list', path: 'X:\\', retryable: true } })
+  s.send(ch, { type: 'done', listed: 1, ignored: 0, photos: 1, added: 0, offline: 1 })
+  await settle()
+  assert.deepEqual(events.map((e) => e.kind), ['batch', 'batch', 'failed'])
+  assert.deepEqual(events[0].photos.map((p) => [p.fileName, p.kind, p.format]), [['a.ARW', 'photo', 'ARW'], ['片段.mp4', 'video', 'MP4'], ['说明.txt', 'other', 'TXT']])
+  assert.deepEqual(events[1].photos.map((p) => [p.id, p.status, p.activeVariant]), [['b', 'offline', null]])
+  assert.equal(events[2].error.code, 'offline')
+})
+
+test('扫描：全在线时直接结束；取消后不再送事件', async () => {
+  const s = shell({ project_scan: () => 'scan1' })
+  const b = new TauriBackend(texts)
+  const events = []
+  const h = b.project.scan('p', (e) => events.push(e))
+  const ch = s.channelOf('project_scan')
+  s.send(ch, { type: 'done', listed: 0, ignored: 0, photos: 0, added: 0, offline: 0 })
+  await settle()
+  assert.deepEqual(events, [{ kind: 'done', total: 0 }])
+  h.cancel()
+  s.send(ch, { type: 'batch', photos: [photo('a')], folders: [], others: [] })
+  await settle()
+  assert.equal(events.length, 1)
+  assert.deepEqual(s.calls.at(-1), ['project_scan_control', { scanId: 'scan1', action: 'cancel' }])
+})
+
+test('选照片：文件框的文字按界面语言给，没选是 null，打开后按编号给回来', async () => {
+  let picked = []
+  const s = shell({
+    project_pick_photos: () => picked,
+    project_open_photos: () => summary(),
+    project_cards: () => [{ ...card, kind: 'loose' }],
+    project_photo_ids: () => ['b', null],
+  })
+  const b = new TauriBackend(texts)
+  assert.equal(await b.project.pickPhotos(), null)
+  assert.deepEqual(s.calls.at(-1)[1], { title: '选照片', filter: '照片' })
+  picked = ['t1', 't2']
+  assert.deepEqual(await b.project.pickPhotos(), picked)
+  assert.deepEqual((await b.project.openPhotos(picked)).photoIds, ['b'])
+})
+
+test('项目事件分给各自的监听：照片状态、保存失败和恢复', () => {
+  const s = shell({})
+  const b = new TauriBackend(texts)
+  const got = []
+  b.project.onPhotoStatus((e) => got.push(e))
+  const off = b.project.onSaveState((e) => got.push(e))
+  const ch = s.channelOf('project_subscribe')
+  s.send(ch, { type: 'photoStatus', projectId: 'p', photoId: 'a', status: 'unreadable', reason: 'corrupt' })
+  s.send(ch, { type: 'saveFailed', projectId: 'p', error: { kind: 'diskFull', op: 'write', path: 'D:\\x', retryable: true } })
+  s.send(ch, { type: 'saveRecovered', projectId: 'p' })
+  off()
+  s.send(ch, { type: 'saveRecovered', projectId: 'p' })
+  assert.deepEqual(got, [
+    { projectId: 'p', photoId: 'a', status: 'unreadable' },
+    { projectId: 'p', error: { code: 'disk-full' } },
+    { projectId: 'p', error: null },
+  ])
+})

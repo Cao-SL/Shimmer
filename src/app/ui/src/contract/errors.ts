@@ -1,7 +1,8 @@
 // 后端返回的结构化错误。
 //
 // - 通用操作接口的错误码来自契约（shimmer-contract.ts 的 ErrorCode，由 N05 生成）。
-// - 文件访问层的分类【临时】照 IO-20261216-02 2.4 的分类表手写，N07 交付后换成它的类型。
+// - 文件访问层的分类对应 shimmer_io::ErrorKind（写法在 backend/tauri/errors.ts 里换）；另加一个
+//   photoUnopenable：照片解不开，args.reason 是原因代码（openFailure.ts）。
 // 界面按 code 取文字（locales 里的 error.<code>）；不认识的错误码按"失败"处理，显示通用说明和错误码，
 // 不显示后端给的 message（那是给开发者看的中文默认说明）。
 import type { ErrorCode as CoreErrorCode } from './shimmer-contract.ts'
@@ -44,8 +45,8 @@ const CORE_CODES: Record<CoreErrorCode, true> = {
 }
 export const CORE_ERROR_CODES = Object.keys(CORE_CODES) as CoreErrorCode[]
 
-/** 文件访问层的错误分类（IO-02 2.4）【临时】 */
-export const IO_ERROR_CODES = ['offline', 'timeout', 'permission', 'not-found', 'busy', 'cancelled', 'disk-full', 'corrupt', 'other'] as const
+/** 文件访问层的错误分类（IO-02 2.4），和打开照片失败 */
+export const IO_ERROR_CODES = ['offline', 'timeout', 'permission', 'not-found', 'busy', 'cancelled', 'disk-full', 'corrupt', 'other', 'photoUnopenable'] as const
 export type IoErrorCode = (typeof IO_ERROR_CODES)[number]
 
 export type ErrorCode = CoreErrorCode | IoErrorCode

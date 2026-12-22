@@ -3,11 +3,11 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { FakeBackend, FAULT_TARGETS } from '../src/backend/fake/index.ts'
-import { ALL_ERROR_CODES } from '../src/contract/errors.ts'
+import { ALL_ERROR_CODES, BackendError } from '../src/contract/errors.ts'
 import { AppModel } from '../src/model/app.ts'
 import { EditorModel } from '../src/model/editor.ts'
 import { filterSort, gridLayout, moveIndex, visibleRows } from '../src/model/grid.ts'
-import { clampParam, formatParam, parseParam, panelSpecs } from '../src/model/params.ts'
+import { clampParam, formatParam, isEdited, parseParam, panelSpecs } from '../src/model/params.ts'
 import { DEFAULT_SETTINGS, RECENT_LIMIT, parseSettings, serializeSettings, touchRecent } from '../src/model/settings.ts'
 import { ThumbLoader } from '../src/model/thumbs.ts'
 import { SHORTCUTS, matchShortcut, shortcutText } from '../src/shortcuts.ts'
@@ -283,6 +283,128 @@ test('编辑页：只读文档不发修改，给提示', async () => {
   app.dispose()
 })
 
+const WB = { asShotKelvin: 5200, asShotTint: 3, kelvin: [2000, 50000], tint: [-150, 150] }
+const whiteBalance = (ed) => ed.state.doc.document.develop?.color?.whiteBalance
+
+test('RAW：色温色调写进冲洗设置，拖动合成一步，两个滑块接着改不互相盖掉，能一起复位', async () => {
+  const { app, backend } = await setup()
+  await openWeekend(app)
+  backend.rawWhiteBalance.set('w3', WB)
+  const ed = new EditorModel(app)
+  await ed.open('p-weekend', 'w3', 'v1')
+  for (const kelvin of [5400, 5800, 6500]) ed.setRawWhiteBalance({ kelvin }, 'd1')
+  ed.setRawWhiteBalance({ tint: 12 }, 'd2')
+  await ed.idle()
+  assert.deepEqual([whiteBalance(ed).mode, whiteBalance(ed).temperature, whiteBalance(ed).tint], ['custom', 6500, 12])
+  assert.equal(app.photo('w3').edited, true)
+  assert.ok(isEdited(ed.state.doc.document))
+  ed.undo()
+  await ed.idle()
+  assert.equal(whiteBalance(ed).tint, 3)
+  ed.undo()
+  await ed.idle()
+  assert.equal(whiteBalance(ed)?.mode ?? 'asShot', 'asShot')
+  assert.equal(ed.state.doc.history.canUndo, false)
+  ed.setRawWhiteBalance({ kelvin: 4000 })
+  ed.setParams('base', 'adjust.tone', { exposure: 1 })
+  await ed.idle()
+  ed.resetAll()
+  await ed.idle()
+  assert.equal(isEdited(ed.state.doc.document), false)
+  assert.equal(app.photo('w3').edited, false)
+  app.dispose()
+})
+
+test('绝对色温：读数带 K，输入框接受带不带 K', () => {
+  const spec = { hard: [2000, 50000], soft: [2000, 50000], default: 5200, step: 10, kelvin: true }
+  assert.equal(formatParam(6500, spec), '6500 K')
+  assert.equal(parseParam('6500 K', spec), 6500)
+  assert.equal(parseParam('6500k', spec), 6500)
+  assert.equal(parseParam('6500', spec), 6500)
+})
+
+test('改完立刻换照片：还没发的修改不丢，网格上的标记照样更新', async () => {
+  const { app } = await setup()
+  await openWeekend(app)
+  const ed = new EditorModel(app)
+  await ed.open('p-weekend', 'w3', 'v1')
+  assert.equal(app.photo('w3').edited, false)
+  ed.setParams('base', 'adjust.tone', { exposure: 1 }, 'a')
+  ed.setParams('base', 'adjust.color', { vibrance: 20 }, 'b')
+  const opening = ed.open('p-weekend', 'w1', 'v1')
+  await opening
+  await ed.idle()
+  assert.equal(ed.state.ref.photoId, 'w1')
+  assert.equal(app.photo('w3').edited, true)
+  const doc = (await app.backend.core.execute({ cmd: 'getDocument' }, { photoId: 'w3', variantId: 'v1' })).result.document
+  assert.deepEqual(doc.layers[0].content.operations.map((o) => o.type).sort(), ['adjust.color', 'adjust.tone'])
+  app.dispose()
+})
+
+test('快速来回切换照片：只认最后一次，前面被取消的不影响', async () => {
+  const { app, backend } = await setup()
+  await openWeekend(app)
+  // 照后端的规矩：同时只开一张，后来的把前面的取消掉
+  let current = null
+  const real = backend.view.open
+  backend.view.open = async (projectId, photoId) => {
+    const me = (current = {})
+    await new Promise((r) => setTimeout(r, 5))
+    if (current !== me) throw new BackendError({ code: 'cancelled' })
+    return real(projectId, photoId)
+  }
+  const ed = new EditorModel(app)
+  await Promise.all([ed.open('p-weekend', 'w1', 'v1'), ed.open('p-weekend', 'w2', 'v1'), ed.open('p-weekend', 'w1', 'v1')])
+  assert.equal(ed.state.status, 'ready')
+  assert.equal(ed.state.ref.photoId, 'w1')
+  assert.equal(ed.state.error, null)
+  app.dispose()
+})
+
+test('换项目、回首页时关掉前一个项目，先等修改发完', async () => {
+  const { app, backend } = await setup()
+  await openWeekend(app)
+  const ed = new EditorModel(app)
+  const closed = []
+  backend.project.close = async (id) => void closed.push([id, ed.state.ref?.photoId ?? null, app.photo('w3')?.edited ?? null])
+  await ed.open('p-weekend', 'w3', 'v1')
+  ed.setParams('base', 'adjust.tone', { exposure: 1 })
+  await app.openProject('p-weekend')
+  await tick()
+  assert.deepEqual(closed, [], '重新打开同一个项目不关')
+  app.closeProject()
+  await waitFor(() => closed.length === 1, '关闭项目')
+  assert.equal(closed[0][0], 'p-weekend')
+  const doc = (await backend.core.execute({ cmd: 'getHistory' }, { photoId: 'w3', variantId: 'v1' })).result.history
+  assert.ok(doc.canUndo)
+  app.dispose()
+})
+
+test('自动保存失败一直提醒，恢复后收起', async () => {
+  const { app, backend } = await setup()
+  backend.setSaveState({ projectId: 'p-weekend', error: { code: 'disk-full' } })
+  const failed = app.state.notices.find((n) => n.key === 'notice.saveFailed')
+  assert.ok(failed.sticky && failed.error.code === 'disk-full')
+  backend.setSaveState({ projectId: 'p-weekend', error: null })
+  assert.ok(!app.state.notices.some((n) => n.key === 'notice.saveFailed'))
+  assert.ok(app.state.notices.some((n) => n.key === 'notice.saveRecovered'))
+  app.dispose()
+})
+
+test('新建修法后它成为当前修法；换修法记在后端', async () => {
+  const { app, backend } = await setup()
+  await openWeekend(app)
+  const entry = await app.createVariant('w3')
+  assert.equal(entry.variants.length, 2)
+  assert.equal(app.photo('w3').activeVariant, entry.variants[1].id)
+  await app.setActiveVariant('w3', 'v1')
+  assert.equal(app.photo('w3').activeVariant, 'v1')
+  backend.injectFault('project.variant', 'disk-full')
+  await app.setActiveVariant('w3', entry.variants[1].id)
+  assert.ok(app.state.notices.some((n) => n.key === 'notice.variantSwitchFailed'))
+  app.dispose()
+})
+
 // ---------- V10：每种错误注入每个接口 ----------
 
 // 每个接口：怎样触发、触发后界面上应该看到什么、清掉错误后再做一次能成功
@@ -346,6 +468,21 @@ const FLOWS = {
     async recover(ctx) {
       const h = await ed(ctx).histogram()
       assert.equal(h.luminance.length, 256)
+    },
+  },
+  'view.open': {
+    async run({ ed }) {
+      await ed.open('p-weekend', 'w1', 'v1')
+    },
+    // 照片打不开时修改记录照样看得到，但不能改
+    seen: ({ ed }, code) => ed.state.status === 'failed' && ed.state.error.code === code && !!ed.state.doc,
+    async recover({ ed }) {
+      const { revision } = ed.state.doc
+      ed.setParams('base', 'adjust.tone', { exposure: 1 })
+      await ed.idle()
+      ed.retry()
+      await waitFor(() => ed.state.status === 'ready', '重新打开照片')
+      assert.equal(ed.state.doc.revision, revision)
     },
   },
   'project.pick': {
@@ -476,7 +613,7 @@ test('V10：每一种错误注入每一个接口，都有提示，清掉后能�
         ctx.app = new AppModel(backend)
         await ctx.app.init()
         ctx.ed = new EditorModel(ctx.app)
-        if (target.startsWith('core.')) await openWeekend(ctx.app)
+        if (target.startsWith('core.') || target.startsWith('view.')) await openWeekend(ctx.app)
       }
       if (flow.before) await flow.before(ctx)
       backend.injectFault(target, code)

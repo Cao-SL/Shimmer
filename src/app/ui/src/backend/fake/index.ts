@@ -2,7 +2,20 @@
 // 每个调用都可以注入一次错误（状态展示页和自动测试用），覆盖 V10"内核或文件层返回任何一种错误，界面都不消失"：
 // 内核的调用注入契约错误码时，回复 ok 为 false；注入文件层的错误码时，当作送不到、抛异常。
 import { BackendError, type ErrorCode, isIoError } from '../../contract/errors.ts'
-import type { CacheInfo, EngineInfo, OpenedProject, PhotoItem, PhotoFlag, PhotoStatus, PhotoStatusEvent, ProjectSummary, ScanEvent } from '../../contract/project.ts'
+import type {
+  CacheInfo,
+  EngineInfo,
+  OpenedProject,
+  PhotoInfo,
+  PhotoItem,
+  PhotoFlag,
+  PhotoStatus,
+  PhotoStatusEvent,
+  ProjectSummary,
+  SaveStateEvent,
+  ScanEvent,
+} from '../../contract/project.ts'
+import type { RawWhiteBalance } from '../../edit.ts'
 import type { CommandError, EditDocument, Rect, Reply, Stage } from '../../contract/shimmer-contract.ts'
 import type { Backend, CoreCommand, DocRef, LayerLimit, PreviewFrame, PreviewRequest, ScanHandle } from '../api.ts'
 import { FAKE_PROJECTS, type FakePhoto, type FakeProject, LOOSE_PROJECT_ID, looseSummary, presetDocument } from './data.ts'
@@ -17,6 +30,7 @@ export const FAULT_TARGETS = [
   'core.history',
   'core.preview',
   'core.measure',
+  'view.open',
   'project.pick',
   'project.open',
   'project.describe',
@@ -91,7 +105,11 @@ export class FakeBackend implements Backend {
   private readonly projects = new Map<string, ProjectState>()
   private readonly photoIndex = new Map<string, { projectId: string }>()
   private readonly statusListeners = new Set<(e: PhotoStatusEvent) => void>()
+  private readonly saveListeners = new Set<(e: SaveStateEvent) => void>()
   private readonly engineListeners = new Set<(e: EngineInfo) => void>()
+  /** 测试用：照片编号 → 打开时报告的 RAW 白平衡、解码提示。默认都没有 */
+  readonly rawWhiteBalance = new Map<string, RawWhiteBalance>()
+  readonly openWarnings = new Map<string, readonly string[]>()
   private readonly baseCache = new Map<string, Float32Array>()
   private engineState: EngineInfo = { renderer: 'gpu', reason: null }
   private cacheBytes = 312 * 1024 * 1024
@@ -156,9 +174,27 @@ export class FakeBackend implements Backend {
     },
   }
 
-  // ---------- view：实时预览 ----------
+  /** 模拟自动保存失败（error）和恢复（null） */
+  setSaveState(e: SaveStateEvent) {
+    for (const l of this.saveListeners) l(e)
+  }
+
+  // ---------- view：打开照片、实时预览 ----------
 
   readonly view = {
+    open: async (projectId: string, photoId: string): Promise<PhotoInfo> => {
+      await this.gate('view.open', 0)
+      const p = this.photo(projectId, photoId)
+      if (p.kind !== 'photo') throw new BackendError({ code: 'other' })
+      if (p.status === 'offline') throw new BackendError({ code: 'not-found' })
+      if (p.status === 'unreadable') throw new BackendError({ code: 'photoUnopenable', args: { reason: 'corrupt' } })
+      return {
+        width: p.width ?? 6000,
+        height: p.height ?? 4000,
+        raw: this.rawWhiteBalance.get(photoId) ?? null,
+        warnings: this.openWarnings.get(photoId) ?? [],
+      }
+    },
     preview: async (ref: DocRef, req: PreviewRequest): Promise<PreviewFrame> => {
       await this.gate('core.preview', 0)
       const p = this.findPhoto(ref.photoId)
@@ -211,6 +247,7 @@ export class FakeBackend implements Backend {
       await this.gate('project.open', 120)
       return this.open(projectId)
     },
+    close: async (_projectId: string) => {},
     describe: async (ids: readonly string[]) => {
       await this.gate('project.describe', 40)
       return ids.map((id) => this.projects.get(id)?.summary ?? null)
@@ -230,7 +267,12 @@ export class FakeBackend implements Backend {
       const p = this.photo(projectId, photoId)
       const id = `v${p.variants.length + 1}`
       this.docs.set(docKey({ photoId, variantId: id }), this.newEngine(p, emptyDocument()))
-      return this.updatePhoto(projectId, photoId, { variants: [...p.variants, { id, name: '' }] })
+      return this.updatePhoto(projectId, photoId, { variants: [...p.variants, { id, name: '', edited: false }], activeVariant: id })
+    },
+    setActiveVariant: async (projectId: string, photoId: string, variantId: string) => {
+      await this.gate('project.variant', 10)
+      if (!this.photo(projectId, photoId).variants.some((v) => v.id === variantId)) throw new BackendError({ code: 'not-found' })
+      return this.updatePhoto(projectId, photoId, { activeVariant: variantId })
     },
     thumbnail: async (projectId: string, photoId: string, variantId: string | null, edge: number): Promise<PreviewFrame> => {
       await this.gate('project.thumbnail', 10)
@@ -245,7 +287,7 @@ export class FakeBackend implements Backend {
         pixels.fill(128)
         return { width: w, height: h, pixels, renderMs: 0 }
       }
-      const ref = { photoId, variantId: variantId ?? p.variants[0]?.id ?? 'v1' }
+      const ref = { photoId, variantId: variantId ?? p.activeVariant ?? 'v1' }
       // 离线的照片用缓存里的缩略图（这里直接画），所以照样有图。
       // 只读文档、不建引擎：浏览一万张照片不能留下一万个引擎（UI-20261216-02 r12：堆内存随滚动轮数上涨的原因）
       return this.render(p, this.peekDocument(ref), FULL, w, h, 'all', false)
@@ -253,6 +295,10 @@ export class FakeBackend implements Backend {
     onPhotoStatus: (listener: (e: PhotoStatusEvent) => void) => {
       this.statusListeners.add(listener)
       return () => void this.statusListeners.delete(listener)
+    },
+    onSaveState: (listener: (e: SaveStateEvent) => void) => {
+      this.saveListeners.add(listener)
+      return () => void this.saveListeners.delete(listener)
     },
   }
 
@@ -294,6 +340,7 @@ export class FakeBackend implements Backend {
       this.engineListeners.add(listener)
       return () => void this.engineListeners.delete(listener)
     },
+    startupPhotos: async (): Promise<readonly string[]> => [],
   }
 
   // ---------- 内部 ----------
@@ -378,12 +425,13 @@ export class FakeBackend implements Backend {
   }
 
   private withEdited(p: FakePhoto): FakePhoto {
-    const edited = p.variants.some((v, i) => {
+    const variants = p.variants.map((v, i) => {
       const engine = this.docs.get(docKey({ photoId: p.id, variantId: v.id }))
-      if (engine) return documentEdited(engine.document)
-      return i === 0 && presetDocument(p.id) !== null
+      const edited = engine ? documentEdited(engine.document) : i === 0 && presetDocument(p.id) !== null
+      return edited === v.edited ? v : { ...v, edited }
     })
-    return edited === p.edited ? p : { ...p, edited }
+    const edited = variants.some((v) => v.edited)
+    return edited === p.edited && variants.every((v, i) => v === p.variants[i]) ? p : { ...p, variants, edited }
   }
 
   private photo(projectId: string, photoId: string): FakePhoto {

@@ -3,14 +3,15 @@
 import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type { Backend } from './backend/api.ts'
 import { FakeBackend } from './backend/fake/index.ts'
+import { type DialogTexts, TauriBackend } from './backend/tauri/index.ts'
 import { DevPreview } from './dev/DevPreview.tsx'
 import { DevStates } from './dev/DevStates.tsx'
-import { translator } from './i18n.ts'
+import { type Translate, translator } from './i18n.ts'
 import { pickLocale } from './locale.ts'
 import { AppModel, type Route } from './model/app.ts'
 import { EditorModel } from './model/editor.ts'
 import { ThumbLoader } from './model/thumbs.ts'
-import { type AppInfo, appInfo, isMac, logError, windowReady } from './platform.ts'
+import { type AppInfo, appInfo, inShell, isMac, logError, windowReady } from './platform.ts'
 import { EditorScreen } from './screens/Editor.tsx'
 import { GridScreen } from './screens/Grid.tsx'
 import { HomeScreen } from './screens/Home.tsx'
@@ -67,18 +68,28 @@ export function hashToRoute(hash: string): Route {
 
 declare global {
   interface Window {
-    /** 假数据阶段给自动测试用（截图、键盘、错误注入），只在假后端时存在 */
+    /** 给自动测试用（截图、键盘、错误注入），只在假后端时存在 */
     __shimmer?: { backend: Backend; app: AppModel; editor: EditorModel; thumbs: ThumbLoader }
   }
 }
 
+/** 系统对话框的文字，跟着界面语言换 */
+const dialogTexts = (t: Translate): DialogTexts => ({
+  pickFolder: t('dialog.pickFolder'),
+  pickPhotos: t('dialog.pickPhotos'),
+  photoFilter: t('open.filterName'),
+  pickProjectsLocation: t('dialog.pickProjectsLocation'),
+})
+
 function Shell({ info }: { info: AppInfo | null }) {
+  const [texts] = useState(() => ({ current: dialogTexts(translator(pickLocale(navigator.languages, info?.lang))) }))
   const [models] = useState(() => {
-    const backend = new FakeBackend({ storage: window.localStorage })
+    // 在应用里用真实的外壳命令；浏览器里打开（开发、自动测试、截图）时用假数据
+    const backend: Backend = inShell ? new TauriBackend(() => texts.current) : new FakeBackend({ storage: window.localStorage })
     const app = new AppModel(backend)
     const editor = new EditorModel(app)
     const thumbs = new ThumbLoader(backend.project)
-    window.__shimmer = { backend, app, editor, thumbs }
+    if (backend.kind === 'fake') window.__shimmer = { backend, app, editor, thumbs }
     return { app, editor, thumbs }
   })
   const { app } = models
@@ -92,9 +103,11 @@ function Shell({ info }: { info: AppInfo | null }) {
   useEffect(() => {
     // 从地址栏恢复页面（开发时刷新、截图工具直接打开某一页）
     app.store.set({ route: hashToRoute(location.hash) })
-    void app.init().then(() => {
+    void app.init().then(async () => {
       const r = app.state.route
       if (r.name === 'grid' || r.name === 'editor') app.navigate(r)
+      const photos = await app.backend.app.startupPhotos().catch(() => [])
+      if (photos.length) await app.openPicked(photos)
     })
     const onHash = () => {
       const r = hashToRoute(location.hash)
@@ -111,6 +124,10 @@ function Shell({ info }: { info: AppInfo | null }) {
       app.dispose()
     }
   }, [app])
+
+  useLayoutEffect(() => {
+    texts.current = dialogTexts(services.t)
+  }, [texts, services])
 
   useLayoutEffect(() => {
     const root = document.documentElement

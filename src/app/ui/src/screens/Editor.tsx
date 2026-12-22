@@ -17,12 +17,13 @@ export function EditorScreen({ projectId, photoId }: { projectId: string; photoI
   const prefs = useApp((s) => s.settings.grid)
   const inspectorOpen = useApp((s) => s.settings.inspectorOpen)
   const engine = useApp((s) => s.engine)
-  const history = useEditor((s) => s.doc?.history)
+  const history = useEditor((s) => (s.status === 'ready' ? s.doc?.history : undefined))
   const docReadOnly = useEditor((s) => s.doc?.access.mode === 'readOnly')
   const photo = project?.photos.find((p) => p.id === photoId)
   const strip = useMemo(() => (project ? filterSort(project.photos, prefs).filter((p) => p.kind === 'photo') : []), [project?.photos, prefs])
-  const [variants, setVariants] = useState<Record<string, string>>({})
-  const variantId = (photo && (variants[photo.id] ?? photo.variants[0]?.id)) || null
+  // 修改记录读不了的照片没有修法，照样去打开，由后端说明原因
+  const variantId = photo ? (photo.activeVariant ?? photo.variants[0]?.id ?? 'v1') : null
+  const warnings = useEditor((s) => s.photo?.warnings)
   const [zoom, setZoom] = useState<Zoom>('fit')
   const [compare, setCompare] = useState<CompareMode>('off')
   const [split, setSplit] = useState(0.5)
@@ -161,7 +162,7 @@ export function EditorScreen({ projectId, photoId }: { projectId: string; photoI
                 id: v.id,
                 label: variantLabel(i),
                 checked: v.id === variantId,
-                onSelect: () => setVariants((m) => ({ ...m, [photo.id]: v.id })),
+                onSelect: () => void app.setActiveVariant(photo.id, v.id),
               })),
               {
                 id: 'new',
@@ -169,11 +170,7 @@ export function EditorScreen({ projectId, photoId }: { projectId: string; photoI
                 icon: <Icon.plus />,
                 separatorBefore: true,
                 disabled: !!project.readOnly,
-                onSelect: () =>
-                  void app.createVariant(photo.id).then((entry) => {
-                    const v = entry?.variants[entry.variants.length - 1]
-                    if (v) setVariants((m) => ({ ...m, [photo.id]: v.id }))
-                  }),
+                onSelect: () => void app.createVariant(photo.id),
               },
             ]}
           >
@@ -233,6 +230,7 @@ export function EditorScreen({ projectId, photoId }: { projectId: string; photoI
           <Banner tone="info">{t(engine.reason === 'gpu-lost' ? 'editor.gpuLost' : 'editor.noGpu')}</Banner>
         )}
         {photo.status === 'replaced' && <Banner tone="warning">{t('editor.replaced')}</Banner>}
+        {warnings && warnings.length > 0 && <Banner tone="warning">{t('open.warning', { warning: warnings.join(locale === 'zh-CN' ? '；' : '; ') })}</Banner>}
         {photo.kind === 'photo' ? (
           <Canvas
             key={`${photo.id}/${variantId}`}

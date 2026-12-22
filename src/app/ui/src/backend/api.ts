@@ -3,11 +3,23 @@
 // - core：N05 的通用操作接口。一条命令进、一个回复 {apiVersion, ok, result | error} 出，形状全部来自契约
 //   （contract/shimmer-contract.ts，生成的，不手改）。外壳入口是 Tauri 命令 edit_command。
 // - view：实时预览（N06 的平台层预览显示，不走通用操作接口，见 CORE-契约与通用接口 3.3）。
-// - project：N07 提供的项目命令和事件（打开文件夹、扫描、星级旗标、修法、缩略图）【临时形状】。
+// - project：N07 提供的项目命令和事件（打开文件夹、扫描、星级旗标、修法、缩略图）。
 // - app：本机设置的读写、项目存放位置、缓存、渲染器状态。设置的格式由界面定（src/model/settings.ts）。
 //
-// 第一段由 fake/ 实现；tauri/ 是外壳命令的适配层，2b 接通，见 docs/02-设计/UI-主界面.md 第 6 节。
-import type { CacheInfo, EngineInfo, OpenedProject, PhotoItem, PhotoFlag, PhotoStatusEvent, ProjectSummary, ScanEvent } from '../contract/project.ts'
+// 两个实现：tauri/ 调用外壳命令（应用里用），fake/ 是假数据（浏览器里开发、自动测试和截图用）。
+// 见 docs/02-设计/UI-主界面.md 第 6 节。
+import type {
+  CacheInfo,
+  EngineInfo,
+  OpenedProject,
+  PhotoInfo,
+  PhotoItem,
+  PhotoFlag,
+  PhotoStatusEvent,
+  ProjectSummary,
+  SaveStateEvent,
+  ScanEvent,
+} from '../contract/project.ts'
 import type { Command, Rect, Reply } from '../contract/shimmer-contract.ts'
 
 /** 一份编辑文档：哪张照片的哪种修法 */
@@ -50,6 +62,11 @@ export interface PreviewFrame {
 }
 
 export interface ViewApi {
+  /**
+   * 打开（解码）一张照片，预览之前要先做。后端只留一张打开的照片：打开别的会放掉这一张，
+   * 还没解完的那次抛 cancelled。RAW 第一次要几秒。
+   */
+  open(projectId: string, photoId: string): Promise<PhotoInfo>
   preview(doc: DocRef, request: PreviewRequest): Promise<PreviewFrame>
 }
 
@@ -68,17 +85,21 @@ export interface ProjectApi {
   /** 放进"散图"项目，返回这几张照片的编号 */
   openPhotos(paths: readonly string[]): Promise<OpenedProject & { readonly photoIds: readonly string[] }>
   openProject(projectId: string): Promise<OpenedProject>
+  /** 关闭项目：写完没保存的改动，放掉项目锁 */
+  close(projectId: string): Promise<void>
   /** 按编号取项目概要；项目包已经不在的为 null（最近列表里要标出来） */
   describe(projectIds: readonly string[]): Promise<readonly (ProjectSummary | null)[]>
   /** 分批列出照片；先给第一批 */
   scan(projectId: string, onEvent: (e: ScanEvent) => void): ScanHandle
   setRating(projectId: string, photoId: string, rating: number): Promise<PhotoItem>
   setFlag(projectId: string, photoId: string, flag: PhotoFlag): Promise<PhotoItem>
-  /** 新建一种修法（从原图开始） */
+  /** 新建一种修法（从原图开始），并成为当前修法 */
   createVariant(projectId: string, photoId: string): Promise<PhotoItem>
+  setActiveVariant(projectId: string, photoId: string, variantId: string): Promise<PhotoItem>
   /** 缩略图：长边 edge 像素，反映这种修法当前的样子 */
   thumbnail(projectId: string, photoId: string, variantId: string | null, edge: number): Promise<PreviewFrame>
   onPhotoStatus(listener: (e: PhotoStatusEvent) => void): () => void
+  onSaveState(listener: (e: SaveStateEvent) => void): () => void
 }
 
 export interface AppApi {
@@ -91,6 +112,8 @@ export interface AppApi {
   clearCache(): Promise<CacheInfo>
   engineInfo(): Promise<EngineInfo>
   onEngineInfo(listener: (e: EngineInfo) => void): () => void
+  /** 启动参数指定要打开的照片（只在调试构建里有）；没有时为空 */
+  startupPhotos(): Promise<readonly string[]>
 }
 
 export interface Backend {
