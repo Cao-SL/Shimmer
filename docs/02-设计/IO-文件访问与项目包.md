@@ -319,6 +319,10 @@
 | `crates/shimmer-platform/src/window.rs` | N04 建 WebView2 数据目录；待迁移 |
 | `app/src-tauri/src/main.rs` | N04 性能测试模式写结果文件；待迁移 |
 | `crates/shimmer-contract/src/generate.rs` | N05 的 contract-gen 开发工具读写仓库里生成的 schema 和 TypeScript 文件，不在产品运行路径上；契约包不依赖 `shimmer-io`。已报给 N05：最好挪出产品库 |
+| `crates/shimmer-decode/src/cache.rs` | N06 的解码缓存：读写程序自己的缓存目录，照片只读打开、读开头和末尾算键；整图要按文件映射给内核，访问层没有映射接口。UI-20261216-02 合并 N06、N07 时登记；待迁移 |
+| `crates/shimmer-decode/src/decoder.rs` | N06：只读打开照片，直接读进和解码子进程共用的内存，读完就关。没有访问层的超时保护：照片在断掉的网络盘上时会等系统自己超时。UI-20261216-02 合并时登记；待迁移 |
+| `crates/shimmer-decode/src/shm.rs` | N06：macOS 上主进程和解码子进程之间的共享内存，不是文件。UI-20261216-02 合并时登记 |
+| `crates/shimmer-raw-sys/build.rs` | N06：编译 LibRaw 的构建脚本，不在产品里。UI-20261216-02 合并时登记 |
 
 ## 10. 契约里还缺的（已报给 N05）
 

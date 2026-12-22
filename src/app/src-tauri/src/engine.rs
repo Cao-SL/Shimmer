@@ -1,4 +1,5 @@
-//! 渲染线程：按网页的请求，用当时的编辑文档渲染当前照片（或启动时的测试图），通过预览接口送到屏幕。
+//! 预览测试页和测速用的渲染线程：按网页的请求，用当时的编辑文档渲染测试图，通过预览接口送到屏幕。
+//! 正式界面的预览走 `view_cmd.rs`（UI-20261216-02）。
 //!
 //! CORE-20261216-02 起走内核的三段管线：每个请求带着提交时的编辑文档快照，`pipeline::prepare` 编译后由
 //! `AutoPipeline`（GPU 优先，不可用或出错时用 CPU）渲染整张图按长边缩放的预览。
@@ -127,17 +128,6 @@ impl Engine {
         self.0.1.notify_all();
     }
 
-    /// 换一张照片（打开照片成功后调用）。还没画的旧请求丢掉，网页收到新的状态后再请求。
-    pub fn set_photo(&self, photo: Arc<Photo>) {
-        let mut s = self.lock();
-        s.photo = Some(photo);
-        s.pending = None;
-        if let Some(status) = s.ready() {
-            s.send(status);
-        }
-        self.0.1.notify_all();
-    }
-
     /// 网页画完一帧。
     pub fn ack(&self, slot: u32) {
         let mut s = self.lock();
@@ -156,16 +146,19 @@ impl Engine {
     }
 
     fn run(&self, presenter: Arc<dyn PreviewPresenter<Wry>>, choice: Option<AdapterChoice>) {
+        // 只有预览测试页和测速用这条线程：等页面连上再准备，正式界面不必白占内存（UI-20261216-02）
+        {
+            let mut s = self.lock();
+            while s.status.is_none() {
+                s = self.0.1.wait(s).unwrap_or_else(|e| e.into_inner());
+            }
+        }
         let start = Instant::now();
         let mut pipeline = AutoPipeline::new(choice.is_some(), choice.unwrap_or(AdapterChoice::Hardware));
         let display = OutputTransform::builtin(OutputSpace::Srgb);
         match photo::test_photo() {
             Ok(test) => {
-                let mut s = self.lock();
-                // 启动途中已经打开了照片时不用测试图盖掉
-                if s.photo.is_none() {
-                    s.photo = Some(Arc::new(test));
-                }
+                self.lock().photo = Some(Arc::new(test));
             }
             Err(e) => {
                 log::error!("准备测试图失败：{e:#}");

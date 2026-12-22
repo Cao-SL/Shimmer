@@ -6,19 +6,42 @@
 //! 哪份文档：命令可以带 `doc`（照片编号 + 版本编号）。按编号找到文档、打开时读入、修改后自动保存
 //! 都由项目模块（N07）实现 [`DocumentStore`] 并用 [`EditSession::set_store`] 装上；本文件不写查找逻辑。
 //! 取文档时告诉项目模块这条命令是"看"还是"改"（[`Purpose`]），只读的项目（例如被另一个窗口占用）可以只给看、不给改。
-//! 不带 `doc` 时用启动时新建的一份内存文档（空壳页面的测试图；CORE-20261216-02 起也是空壳应用里打开的照片，
-//! 换照片时用 [`EditSession::reset`] 从头开始）。
+//! 不带 `doc` 时用启动时新建的一份内存文档（预览测试页的测试图、测速）。
+use crate::view_cmd::Views;
 use serde::Deserialize;
-use shimmer_contract::{Command, CommandError, Engine, ErrorCode, Outcome, Registry, Reply, json::parse_value};
+use shimmer_contract::{
+    Command, CommandError, EditDocument, Engine, ErrorCode, Outcome, Registry, Reply, json::parse_value,
+};
 use std::sync::{Arc, Mutex, RwLock};
-use tauri::State;
+use tauri::{AppHandle, Manager};
 
 /// 通用操作接口：一条 JSON 命令进，一条 JSON 回复出。
 /// 界面改文档只走这一个命令；撤销重做也是命令（`undo`、`redo`）。
 /// 界面调用：`invoke("edit_command", { request, doc? })`，`doc` 形如 `{ photoId, variantId }`。
+///
+/// UI-20261216-02 起在后台线程执行：测量要渲染，不能占着主线程。先后次序由界面保证：上一条有了回复才发下一条。
 #[tauri::command]
-pub fn edit_command(session: State<EditSession>, request: String, doc: Option<DocRef>) -> String {
-    session.handle_json(doc.as_ref(), &request)
+pub async fn edit_command(app: AppHandle, request: String, doc: Option<DocRef>) -> Result<String, String> {
+    let work = move || {
+        let session = app.state::<EditSession>();
+        // 要看照片画面的命令由"看"的模块在文档的副本上做，不占着文档的锁
+        if let Some(doc) = &doc
+            && let Some(views) = app.try_state::<Views>()
+            && let Some(reply) = views.view_command(&session, doc, &request)
+        {
+            return reply_json(&reply);
+        }
+        session.handle_json(doc.as_ref(), &request)
+    };
+    tauri::async_runtime::spawn_blocking(work).await.map_err(|_| "内部错误".to_owned())
+}
+
+fn reply_json(reply: &Reply) -> String {
+    if let Some(e) = &reply.error {
+        // 只记错误码，不记命令内容和文档编号（铁律 7）
+        log::debug!("编辑命令失败：{}", e.code.as_str());
+    }
+    serde_json::to_string(reply).expect("回复的序列化不会失败")
 }
 
 /// 指明哪份编辑文档：哪张照片的哪个版本（虚拟副本）。编号的格式由项目模块（N07）定。
@@ -80,11 +103,12 @@ impl EditSession {
     }
 
     /// CORE-20261216-02：内存文档的当前内容（渲染线程按它出图）。
-    pub fn document(&self) -> shimmer_contract::EditDocument {
+    pub fn document(&self) -> EditDocument {
         self.scratch.lock().unwrap_or_else(|e| e.into_inner()).document().clone()
     }
 
     /// CORE-20261216-02：换了一张照片，内存文档和撤销历史从头开始（不能把上一张的修改和历史带到下一张）。
+    #[cfg_attr(not(test), allow(dead_code))] // 正式界面里每张照片有自己的文档（UI-20261216-02），内存文档只给预览测试页用
     pub fn reset(&self) {
         *self.scratch.lock().unwrap_or_else(|e| e.into_inner()) = Engine::new(Arc::clone(&self.registry));
     }
@@ -100,21 +124,26 @@ impl EditSession {
             None => self.scratch.lock().unwrap_or_else(|e| e.into_inner()).handle(request),
             Some(doc) => self.handle_in_store(doc, request),
         };
-        if let Some(e) = &reply.error {
-            // 只记错误码，不记命令内容和文档编号（铁律 7）
-            log::debug!("编辑命令失败：{}", e.code.as_str());
-        }
-        serde_json::to_string(&reply).expect("回复的序列化不会失败")
+        reply_json(&reply)
+    }
+
+    /// 一份文档现在的样子（副本），给渲染和测量用。
+    pub fn document_of(&self, doc: &DocRef) -> Result<EditDocument, CommandError> {
+        let engine = self.store()?.engine(doc, Purpose::View)?;
+        let document = engine.lock().unwrap_or_else(|e| e.into_inner()).document().clone();
+        Ok(document)
+    }
+
+    fn store(&self) -> Result<Arc<dyn DocumentStore>, CommandError> {
+        self.store.read().unwrap_or_else(|e| e.into_inner()).clone().ok_or_else(|| {
+            CommandError::new(ErrorCode::UnknownDocument, "还没有打开项目，找不到这份文档").with_field("doc")
+        })
     }
 
     fn handle_in_store(&self, doc: &DocRef, request: &str) -> Reply {
-        let store = self.store.read().unwrap_or_else(|e| e.into_inner()).clone();
-        let Some(store) = store else {
-            let e = CommandError::new(ErrorCode::UnknownDocument, "还没有打开项目，找不到这份文档").with_field("doc");
-            return Reply::from_result(Err(e));
-        };
-        let engine = match store.engine(doc, Purpose::of_request(request)) {
-            Ok(engine) => engine,
+        let found = self.store().and_then(|s| Ok((s.engine(doc, Purpose::of_request(request))?, s)));
+        let (engine, store) = match found {
+            Ok(found) => found,
             Err(e) => return Reply::from_result(Err(e)),
         };
         let mut engine = engine.lock().unwrap_or_else(|e| e.into_inner());

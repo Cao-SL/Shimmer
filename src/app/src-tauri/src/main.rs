@@ -10,16 +10,17 @@
 //!   给自动冒烟和实机验收用；发布构建里不认这个参数（当作不认识的参数记一条警告）。
 mod edit; // CORE-20261216-01：通用操作接口
 mod engine;
+mod local; // UI-20261216-02：本机设置和打开过的项目
 mod photo; // CORE-20261216-02：打开照片
 mod project_cmd; // IO-20261216-02
+mod thumbs; // UI-20261216-02：缩略图
 mod tokens;
+mod view_cmd; // UI-20261216-02：正式界面的打开照片、预览、测量、缩略图
 
 use edit::EditSession; // CORE-20261216-01
 use engine::{Engine, Request, Status};
-use photo::{Opener, PhotoInfo};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use shimmer_core::AdapterChoice;
-use shimmer_decode::DecodeCache;
 use shimmer_platform::{
     logging,
     paths::DataDirs,
@@ -125,66 +126,11 @@ struct AppInfo {
     lang: Option<String>,
     preview: PreviewKind,
     bench: Option<Bench>,
-    /// 调试构建带了 `--open`：界面就绪后调用 photo_open（startup）
-    startup_photo: bool,
 }
 
 #[tauri::command]
 fn app_info(shell: State<Shell>) -> AppInfo {
-    AppInfo {
-        version: VERSION,
-        lang: shell.lang.clone(),
-        preview: shell.presenter.kind(),
-        bench: shell.bench.clone(),
-        startup_photo: shell.startup_photo().is_some(),
-    }
-}
-
-/// 打开照片的请求。对话框的标题和类型名由界面按语言给出。
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OpenRequest {
-    title: String,
-    filter: String,
-    /// 打开启动参数 `--open` 给的照片（只在调试构建里有）
-    #[serde(default)]
-    startup: bool,
-}
-
-/// 打开照片（CORE-20261216-02）：选一张照片 → 解码 → 换掉画面，内存文档和撤销历史从头开始。
-/// 取消选择时返回 null；打不开时返回原因代码（`shimmer_decode::reason`，界面按语言取一句话，不给解码库的原文），
-/// 已经打开的照片和文档不受影响。
-/// 在后台线程执行（解码要几秒，系统对话框也不能在主线程上等）。
-#[tauri::command(async)]
-fn photo_open(
-    window: WebviewWindow,
-    shell: State<'_, Shell>,
-    session: State<'_, EditSession>,
-    opener: State<'_, Opener>,
-    request: OpenRequest,
-) -> Result<Option<PhotoInfo>, String> {
-    let path = if request.startup {
-        let p = shell.startup_photo();
-        if let Some(p) = &p {
-            log::info!("调试：按 --open 打开照片（{}）", photo::extension(p));
-        }
-        p
-    } else {
-        use tauri_plugin_dialog::DialogExt;
-        let picked = window
-            .dialog()
-            .file()
-            .set_parent(&window)
-            .set_title(request.title)
-            .add_filter(request.filter, shimmer_decode::EXTENSIONS)
-            .blocking_pick_file();
-        picked.and_then(|f| f.into_path().ok())
-    };
-    let Some(path) = path else { return Ok(None) };
-    let opened = opener.open(&path).map_err(|e| e.reason.to_string())?;
-    session.reset();
-    shell.engine.set_photo(Arc::new(opened.photo));
-    Ok(Some(opened.info))
+    AppInfo { version: VERSION, lang: shell.lang.clone(), preview: shell.presenter.kind(), bench: shell.bench.clone() }
 }
 
 /// 网页（重新）加载后调用一次。同步命令，在主线程执行（WebView2 的要求）。
@@ -258,8 +204,22 @@ fn main() {
         preview_attach,
         preview_request,
         preview_ack,
-        edit::edit_command, // CORE-20261216-01
-        photo_open,         // CORE-20261216-02
+        edit::edit_command,  // CORE-20261216-01
+        view_cmd::view_open, // UI-20261216-02：正式界面
+        view_cmd::view_preview,
+        view_cmd::view_thumbnail,
+        view_cmd::engine_info,
+        view_cmd::engine_subscribe,
+        view_cmd::cache_info,
+        view_cmd::cache_clear,
+        project_cmd::startup_photos,
+        project_cmd::project_open_known,
+        project_cmd::project_cards,
+        project_cmd::project_photo_ids,
+        project_cmd::settings_load,
+        project_cmd::settings_save,
+        project_cmd::projects_location,
+        project_cmd::projects_location_set,
         window_ready,
         log_error,
         // IO-20261216-02：项目与照片（编辑走上面的 edit_command）
@@ -291,8 +251,22 @@ fn main() {
         preview_attach,
         preview_request,
         preview_ack,
-        edit::edit_command, // CORE-20261216-01
-        photo_open,         // CORE-20261216-02
+        edit::edit_command,  // CORE-20261216-01
+        view_cmd::view_open, // UI-20261216-02：正式界面
+        view_cmd::view_preview,
+        view_cmd::view_thumbnail,
+        view_cmd::engine_info,
+        view_cmd::engine_subscribe,
+        view_cmd::cache_info,
+        view_cmd::cache_clear,
+        project_cmd::startup_photos,
+        project_cmd::project_open_known,
+        project_cmd::project_cards,
+        project_cmd::project_photo_ids,
+        project_cmd::settings_load,
+        project_cmd::settings_save,
+        project_cmd::projects_location,
+        project_cmd::projects_location_set,
         window_ready,
         // IO-20261216-02：项目与照片（编辑走上面的 edit_command）
         project_cmd::project_pick_folder,
@@ -361,9 +335,8 @@ fn main() {
                 #[cfg(debug_assertions)]
                 startup_photo: args.open.clone(),
             });
-            // CORE-20261216-02：解码缓存放在缓存目录的 decoded 子目录（`--data-dir` 时在它里面）
-            app.manage(Opener::new(Some(DecodeCache::new(data.cache.join("decoded")))));
-            project_cmd::manage(app, &data, args.data_dir.is_some())?; // IO-20261216-02：项目库，并给 edit_command 装上按照片和修法找文档
+            // IO-20261216-02：项目库，并给 edit_command 装上按照片和修法找文档；UI-20261216-02：加上打开照片、预览、缩略图
+            project_cmd::manage(app, &data, args.data_dir.is_some(), renderer)?;
 
             // 网页出错没能调用 window_ready 时，也要让用户看到窗口
             std::thread::spawn(move || {

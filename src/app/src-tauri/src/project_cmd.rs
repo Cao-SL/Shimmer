@@ -8,13 +8,25 @@
 //!
 //! 所有文件读写都经过 `shimmer-io`；平台的系统错误码表（`shimmer_platform::fs_errors`）在 [`manage`] 里装上。
 //! 逻辑都在不依赖 tauri 的 [`Hub`] 里，命令只是薄薄一层转发，便于单元测试。
-use crate::edit::{DocRef, DocumentStore, EditSession, Purpose};
+use crate::{
+    edit::{DocRef, DocumentStore, EditSession, Purpose},
+    local::{self, Known, LocalStore, ProjectKind},
+    photo::Opener,
+    thumbs::ThumbDecoder,
+    view_cmd::Views,
+};
 use serde::Serialize;
 use serde_json::Value;
-use shimmer_contract::{CommandError, Engine, ErrorCode};
+use shimmer_contract::{
+    CommandError, EditDocument, Engine, ErrorCode,
+    project::{PhotoEntry, PhotoSourceKind, ProjectFile, layout, load_photo_edits, load_project},
+};
+use shimmer_core::AdapterChoice;
+use shimmer_decode::DecodeCache;
 use shimmer_io::{
-    Fs, FsConfig, Library, LibraryConfig, PhotoView, Project, ProjectEvent, ProjectSummary, ScanControl, ScanOptions,
-    SourcePath, ThumbCache, WritableRoot,
+    Fs, FsConfig, IoError, Library, LibraryConfig, Opts, PhotoView, Project, ProjectEvent, ProjectSummary, ScanControl,
+    ScanOptions, SourcePath, ThumbCache, Thumbnail, ThumbnailDecoder, WritableRoot,
+    fingerprint::{is_pending, pending},
     project::{OpenError, PhotoVariants, ProjectError, ProjectErrorCode, VariantView},
     scan::{RASTER_EXTENSIONS, RAW_EXTENSIONS},
 };
@@ -22,11 +34,12 @@ use shimmer_platform::paths::DataDirs;
 use std::{
     collections::HashMap,
     ops::Deref,
-    path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard, RwLock},
+    time::Duration,
 };
 use tauri::{
-    App, AppHandle, Manager, Runtime, State, Window, WindowEvent,
+    App, AppHandle, Manager, Runtime, State, WebviewWindow, Window, WindowEvent,
     ipc::{Channel, Response},
 };
 use tauri_plugin_dialog::DialogExt;
@@ -44,13 +57,27 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct CmdError(Value);
 
 impl CmdError {
-    fn new(code: &str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(code: &str, message: impl Into<String>) -> Self {
         Self(serde_json::json!({ "code": code, "message": message.into() }))
     }
 
-    #[cfg(test)]
-    fn code(&self) -> &str {
-        self.0["code"].as_str().unwrap_or_default()
+    /// 再带一项细节（例如打不开照片的原因代码）
+    pub(crate) fn with(code: &str, message: impl Into<String>, key: &str, value: impl Into<Value>) -> Self {
+        let mut e = Self::new(code, message);
+        e.0[key] = value.into();
+        e
+    }
+}
+
+impl From<CommandError> for CmdError {
+    fn from(e: CommandError) -> Self {
+        Self(serde_json::to_value(e).unwrap_or_default())
+    }
+}
+
+impl From<IoError> for CmdError {
+    fn from(e: IoError) -> Self {
+        Self::with("io", e.kind().label(), "io", serde_json::json!({ "kind": e.kind() }))
     }
 }
 
@@ -66,7 +93,7 @@ impl From<OpenError> for CmdError {
     }
 }
 
-type R<T> = Result<T, CmdError>;
+pub(crate) type R<T> = Result<T, CmdError>;
 
 // ---------------------------------------------------------------- 路径令牌
 
@@ -116,7 +143,12 @@ type EventSink = Arc<dyn Fn(ProjectEvent) + Send + Sync>;
 
 /// 打开的项目、令牌和扫描。不依赖 tauri，命令和测试共用。
 pub struct Hub {
-    lib: Library,
+    /// 项目库。用户改了项目存放位置时换一个新的；已经打开的项目不受影响
+    lib: RwLock<Library>,
+    /// 缩略图缓存和解码器（换项目库时要再接一次；没打开的项目的封面也用）
+    thumbs: Option<(ThumbCache, Arc<dyn ThumbnailDecoder>)>,
+    /// 本机记住的项目（测试里可以没有）
+    local: Option<Arc<LocalStore>>,
     /// 扫描线程也要发令牌，所以放进 Arc
     tokens: Arc<Mutex<Tokens>>,
     open: Mutex<HashMap<String, Project>>,
@@ -135,7 +167,9 @@ impl Hub {
 
     fn with_token_limit(lib: Library, limit: usize) -> Self {
         Self {
-            lib,
+            lib: RwLock::new(lib),
+            thumbs: None,
+            local: None,
             tokens: Arc::new(Mutex::new(Tokens::new(limit))),
             open: Mutex::default(),
             scans: Mutex::default(),
@@ -144,7 +178,27 @@ impl Hub {
         }
     }
 
-    fn issue_token(&self, p: PathBuf) -> String {
+    /// 接上缩略图和本机记录（UI-20261216-02）
+    pub fn with_local(mut self, local: Arc<LocalStore>, cache: ThumbCache, decoder: Arc<dyn ThumbnailDecoder>) -> Self {
+        self.local = Some(local);
+        self.thumbs = Some((cache, decoder));
+        let lib = self.attach_thumbs(self.lib());
+        self.lib = RwLock::new(lib);
+        self
+    }
+
+    fn attach_thumbs(&self, lib: Library) -> Library {
+        match &self.thumbs {
+            Some((cache, decoder)) => lib.with_thumbnails(cache.clone(), Some(decoder.clone())),
+            None => lib,
+        }
+    }
+
+    fn lib(&self) -> Library {
+        self.lib.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(crate) fn issue_token(&self, p: PathBuf) -> String {
         lock(&self.tokens).issue(p)
     }
 
@@ -165,28 +219,227 @@ impl Hub {
             }
         });
         let s = p.summary();
+        self.remember(&p);
         lock(&self.open).insert(s.id.clone(), p);
         s
     }
 
-    fn open_folder(&self, token: &str) -> R<ProjectSummary> {
+    /// 记下这个项目在哪里，之后凭编号就能再打开
+    fn remember(&self, p: &Project) {
+        let Some(local) = &self.local else { return };
+        let file = p.project_file();
+        let id = file.id.clone();
+        local.remember(&id, self.known_from(p.package(), &file));
+    }
+
+    fn known_from(&self, package: &Path, file: &ProjectFile) -> Known {
+        let source = file.sources.iter().find(|s| s.kind == PhotoSourceKind::Folder).map(|s| PathBuf::from(&s.path));
+        Known {
+            package: package.to_path_buf(),
+            kind: if source.is_some() { ProjectKind::Folder } else { ProjectKind::Loose },
+            name: file.name.clone(),
+            source,
+            photo_count: file.photos.len(),
+            cover: file.photos.first().map(|p| p.id.clone()),
+            last_opened: String::new(),
+            extra: Default::default(),
+        }
+    }
+
+    pub(crate) fn open_folder(&self, token: &str) -> R<ProjectSummary> {
         let src = self.token_path(token)?;
-        let p = self.lib.open_folder(&src)?;
+        let lib = self.lib();
+        // 改过项目存放位置后，这个文件夹原来的项目还在老地方：接着用它，修改记录才不会"不见"
+        let elsewhere = self.local.as_ref().and_then(|local| {
+            let package = local.package_of(|p| same_path(p, src.as_path()))?;
+            (package.parent() != Some(&lib.config().projects_dir) && local.exists(&package, PROBE)).then_some(package)
+        });
+        let p = match elsewhere {
+            Some(package) => lib.open_project(&package)?,
+            None => lib.open_folder(&src)?,
+        };
         Ok(self.opened(p))
     }
 
-    fn open_photos(&self, tokens: &[String]) -> R<ProjectSummary> {
+    pub(crate) fn open_photos(&self, tokens: &[String]) -> R<ProjectSummary> {
         let files = {
             let t = lock(&self.tokens);
             tokens.iter().map(|x| t.path(x)).collect::<R<Vec<_>>>()?
         };
-        let p = self.lib.open_photos(&files)?;
+        let p = self.lib().open_photos(&files)?;
         Ok(self.opened(p))
+    }
+
+    /// 这几个令牌的照片在项目里的编号，次序不变；不在项目里的（不是照片）为 None。
+    pub(crate) fn photo_ids(&self, project_id: &str, tokens: &[String]) -> R<Vec<Option<String>>> {
+        let file = self.project(project_id)?.project_file();
+        let t = lock(&self.tokens);
+        tokens
+            .iter()
+            .map(|token| {
+                let path = t.path(token)?;
+                let same = |p: &&PhotoEntry| same_path(Path::new(&p.path), path.as_path());
+                Ok(file.photos.iter().find(same).map(|p| p.id.clone()))
+            })
+            .collect()
+    }
+
+    /// 按编号打开以前打开过的项目（首页的"最近"）。
+    pub(crate) fn open_known(&self, project_id: &str) -> R<ProjectSummary> {
+        if let Ok(p) = self.project(project_id) {
+            return Ok(self.opened(p));
+        }
+        let package = self.package_of(project_id).ok_or_else(project_gone)?;
+        let p = self.lib().open_project(&package)?;
+        if p.id() != project_id {
+            // 那个位置上现在是别的项目
+            p.close();
+            return Err(project_gone());
+        }
+        Ok(self.opened(p))
+    }
+
+    /// 项目包在哪里：先看本机记录，再在项目存放位置里找（本机记录丢了也找得回来）
+    fn package_of(&self, project_id: &str) -> Option<PathBuf> {
+        let local = self.local.as_ref()?;
+        if let Some(k) = local.known(project_id) {
+            return Some(k.package);
+        }
+        let lib = self.lib();
+        let dir = &lib.config().projects_dir;
+        let items = lib.fs().list_dir(&SourcePath::new(dir), Opts::default().timeout(PROBE)).wait().ok()?;
+        items
+            .into_iter()
+            .map(|e| dir.join(e.name))
+            .filter(|p| p.extension().is_some_and(|e| e == layout::PACKAGE_EXTENSION))
+            .find(|p| self.read_project(p).is_ok_and(|f| f.id == project_id))
+    }
+
+    /// 只读地看一眼项目描述：不建锁、不写
+    fn read_project(&self, package: &Path) -> R<ProjectFile> {
+        let local = self.local.as_ref().ok_or_else(project_gone)?;
+        let bytes = local.read_file(package.join(layout::PROJECT_FILE))?;
+        let text = String::from_utf8(bytes).map_err(|_| CmdError::new("unreadable", "项目描述损坏"))?;
+        Ok(load_project(&text)?.value)
+    }
+
+    /// 首页和侧栏显示的项目概要；项目包已经不在的为 None。
+    pub(crate) fn cards(&self, ids: &[String]) -> Vec<Option<ProjectCard>> {
+        ids.iter().map(|id| self.card(id)).collect()
+    }
+
+    fn card(&self, id: &str) -> Option<ProjectCard> {
+        let local = self.local.as_ref()?;
+        let remembered = local.known(id);
+        let (known, reachable) = if let Ok(p) = self.project(id) {
+            (self.known_from(p.package(), &p.project_file()), true)
+        } else {
+            let package = self.package_of(id)?;
+            match self.read_project(&package) {
+                Ok(f) if f.id == id => (self.known_from(&package, &f), true),
+                // 项目包所在的文件夹还在，包不在了：被删掉了
+                _ if package.parent().is_some_and(|d| local.exists(d, PROBE)) && !local.exists(&package, PROBE) => {
+                    return None;
+                }
+                // 盘没插、网络断了、文件暂时读不了：照上次看到的显示
+                _ => (remembered.clone()?, false),
+            }
+        };
+        let source_ok = known.source.as_deref().is_none_or(|s| local.exists(s, PROBE));
+        Some(ProjectCard {
+            id: id.to_owned(),
+            name: known.name,
+            kind: known.kind,
+            location_label: known.source.as_deref().map(local::label).unwrap_or_default(),
+            storage: if known.source.as_deref().is_some_and(local::is_shared) { "shared" } else { "local" },
+            online: reachable && source_ok,
+            photo_count: known.photo_count,
+            last_opened: remembered.map(|r| r.last_opened).unwrap_or_default(),
+            cover_photo_id: known.cover,
+        })
+    }
+
+    pub(crate) fn photo_path(&self, project_id: &str, photo_id: &str) -> R<SourcePath> {
+        self.project(project_id)?
+            .photo_path(photo_id)
+            .ok_or_else(|| CmdError::new("unknownPhoto", "项目里没有这张照片"))
+    }
+
+    /// 出缩略图要用的东西：原图、指纹、改过时的编辑文档（没改过为 None）。项目没有打开时直接看项目包。
+    pub(crate) fn thumb_target(&self, project_id: &str, photo_id: &str, variant: Option<&str>) -> R<ThumbTarget> {
+        let unknown = || CmdError::new("unknownPhoto", "项目里没有这张照片");
+        let edited = |d: &EditDocument| *d != EditDocument::new();
+        if let Ok(p) = self.project(project_id) {
+            let view = p.describe(&[photo_id.to_owned()]).pop().ok_or_else(unknown)?;
+            let variant = variant.unwrap_or(&view.active_variant);
+            let changed = view.variants.iter().any(|v| v.id == variant && v.edited);
+            let document = if changed { p.document(photo_id, Some(variant)).ok().filter(edited) } else { None };
+            // 没改过的走项目自己的缩略图（会顺便补上指纹），这里的指纹用不着
+            let entry =
+                if document.is_some() { p.project_file().photos.into_iter().find(|e| e.id == photo_id) } else { None };
+            return Ok(ThumbTarget {
+                src: p.photo_path(photo_id).ok_or_else(unknown)?,
+                fingerprint: entry.map_or_else(|| pending(0, String::new()), |e| e.fingerprint),
+                document,
+                project: Some(p),
+            });
+        }
+        let package = self.package_of(project_id).ok_or_else(project_gone)?;
+        let entry = self.read_project(&package)?.photos.into_iter().find(|e| e.id == photo_id).ok_or_else(unknown)?;
+        let local = self.local.as_ref().ok_or_else(project_gone)?;
+        // 编辑文件读不了、读不懂时给原图的缩略图
+        let edits = local
+            .read_file(package.join(layout::PHOTOS_DIR).join(photo_id).join(layout::EDIT_FILE))
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|t| load_photo_edits(&t).ok());
+        let document = edits.and_then(|e| {
+            let want = variant.unwrap_or(&e.value.active_variant).to_owned();
+            e.value.variants.into_iter().find(|v| v.id == want).map(|v| v.document).filter(edited)
+        });
+        Ok(ThumbTarget { src: SourcePath::new(&entry.path), fingerprint: entry.fingerprint, document, project: None })
+    }
+
+    /// 原图的缩略图（没改过的照片）
+    pub(crate) fn plain_thumbnail(&self, t: &ThumbTarget, photo_id: &str, edge: u32) -> R<Thumbnail> {
+        if let Some(p) = &t.project {
+            return Ok(p.thumbnail(photo_id, None, edge)?);
+        }
+        let (cache, decoder) = self.thumbs.as_ref().ok_or_else(|| CmdError::new("other", "缩略图没有接上"))?;
+        let mut fp = t.fingerprint.clone();
+        if is_pending(&fp) {
+            fp = self.lib().fs().quick_fingerprint(&t.src, Opts::default()).wait()?;
+        }
+        Ok(cache.get_or_make(&t.src, &fp, edge, decoder.clone(), Opts::default()).wait()?)
+    }
+
+    /// 项目存放在哪里（只用来显示）
+    fn projects_label(&self) -> String {
+        local::label(&self.lib().config().projects_dir)
+    }
+
+    /// 改项目存放位置：以后新建的项目放在这里，已有的留在原处。
+    pub(crate) fn move_projects_dir(&self, token: &str) -> R<String> {
+        let dir = self.token_path(token)?;
+        let old = self.lib();
+        if old.fs().is_protected(dir.as_path()) {
+            return Err(CmdError::new("invalidInput", "这是照片文件夹，不能用来存放项目"));
+        }
+        let mut cfg = LibraryConfig::new(dir.as_path(), old.config().app_version.clone());
+        cfg.autosave_delay = old.config().autosave_delay;
+        cfg.registry = old.config().registry.clone();
+        let lib = self.attach_thumbs(Library::new(old.fs().clone(), cfg));
+        if let Some(local) = &self.local {
+            local.set_projects_dir(dir.as_path())?;
+        }
+        *self.lib.write().unwrap_or_else(|e| e.into_inner()) = lib;
+        log::info!("项目存放位置改为 {}", shimmer_io::PathTag::of(dir.as_path()));
+        Ok(self.projects_label())
     }
 
     fn open_project(&self, token: &str) -> R<ProjectSummary> {
         let src = self.token_path(token)?;
-        let p = self.lib.open_project(src.as_path())?;
+        let p = self.lib().open_project(src.as_path())?;
         Ok(self.opened(p))
     }
 
@@ -200,7 +453,7 @@ impl Hub {
     }
 
     /// 写完所有项目未保存的改动（窗口关闭时）。
-    fn close_all(&self) {
+    pub(crate) fn close_all(&self) {
         for (_, c) in lock(&self.scans).drain() {
             c.cancel();
         }
@@ -252,6 +505,48 @@ impl Hub {
         let all: Vec<Project> = lock(&self.open).values().cloned().collect();
         pick_one(all.into_iter().filter(|p| p.has_photo(photo)).collect())
     }
+}
+
+/// 看一个位置在不在时最多等多久：盘没插、共享目录断了时首页不能一直转圈
+const PROBE: Duration = Duration::from_secs(3);
+
+fn project_gone() -> CmdError {
+    CmdError::new("unknownProject", "找不到这个项目")
+}
+
+/// 两个路径是不是同一个位置（只比写法；Windows、macOS 不分大小写），规则同 `shimmer-io` 的路径键
+fn same_path(a: &Path, b: &Path) -> bool {
+    let key = |p: &Path| {
+        let s = p.to_string_lossy();
+        let s = if cfg!(windows) { s.replace('/', "\\") } else { s.into_owned() };
+        let s = if s.len() > 3 { s.trim_end_matches(['/', '\\']).to_owned() } else { s };
+        if cfg!(any(windows, target_os = "macos")) { s.to_lowercase() } else { s }
+    };
+    key(a) == key(b)
+}
+
+/// 出缩略图要用的东西，见 [`Hub::thumb_target`]
+pub(crate) struct ThumbTarget {
+    pub src: SourcePath,
+    pub fingerprint: shimmer_io::Fingerprint,
+    pub document: Option<EditDocument>,
+    project: Option<Project>,
+}
+
+/// 首页和侧栏显示的项目概要。形状与界面的 `ProjectSummary`（contract/project.ts）一致。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectCard {
+    id: String,
+    name: String,
+    kind: ProjectKind,
+    /// 照片文件夹的最后两级，只用来显示
+    location_label: String,
+    storage: &'static str,
+    online: bool,
+    photo_count: usize,
+    last_opened: String,
+    cover_photo_id: Option<String>,
 }
 
 /// 找到的项目：一个都没有 → `unknownDocument`；多于一个（编号碰撞，几乎不会发生）→ `invalidValue`，不猜。
@@ -343,20 +638,34 @@ pub fn projects_dir<R: Runtime>(app: &AppHandle<R>, data: &DataDirs, explicit_da
 
 /// 在应用启动时调用：建立文件访问层（装上平台的错误码表）、项目库和缩略图缓存，
 /// 并把按照片和修法找文档的实现装到 `edit_command` 上。
-pub fn manage<R: Runtime>(app: &App<R>, data: &DataDirs, explicit_data_dir: bool) -> anyhow::Result<()> {
+pub fn manage<R: Runtime>(
+    app: &App<R>,
+    data: &DataDirs,
+    explicit_data_dir: bool,
+    renderer: Option<AdapterChoice>,
+) -> anyhow::Result<()> {
     let fs = Fs::new(FsConfig {
         os_error_classifier: Some(shimmer_platform::fs_errors::classify_os_error),
         ..FsConfig::default()
     });
-    let projects_dir = projects_dir(app.handle(), data, explicit_data_dir);
+    // 本机的设置和记录用单独的文件访问层，原因见 local.rs
+    let local = Arc::new(LocalStore::open(Fs::new(fs.config().clone()), &data.root));
+    let projects_dir = local.projects_dir().unwrap_or_else(|| projects_dir(app.handle(), data, explicit_data_dir));
     // 日志不记完整路径（里面常有用户名），只记不可逆的短标识
     log::info!("项目放在 {}", shimmer_io::PathTag::of(&projects_dir));
-    let cache = ThumbCache::new(fs.clone(), WritableRoot::cache(data.root.join("cache")))?;
-    // 解码器由内核（N06）提供；接上之前取缩略图返回"解码器还没有接上"
-    let lib = Library::new(fs, LibraryConfig::new(projects_dir, crate::VERSION)).with_thumbnails(cache, None);
-    let hub = Arc::new(Hub::new(lib));
+    let cache = ThumbCache::new(fs.clone(), WritableRoot::cache(&data.cache))?;
+    // 项目里的文档用内核标好"有算法"的登记表，调整面板据此列出滑块
+    let registry = Arc::new(shimmer_core::viewer::registry());
+    let mut cfg = LibraryConfig::new(projects_dir, crate::VERSION);
+    cfg.registry = registry.clone();
+    let decoder = Arc::new(ThumbDecoder::new(shimmer_decode::Config::next_to_current_exe().ok()));
+    let hub = Arc::new(Hub::new(Library::new(fs.clone(), cfg)).with_local(local.clone(), cache.clone(), decoder));
     app.state::<EditSession>().set_store(hub.clone());
     app.manage(Projects(hub));
+    app.manage(Local(local));
+    // 解码缓存放在缓存目录的 decoded 子目录（`--data-dir` 时在它里面）
+    let opener = Opener::new(Some(DecodeCache::new(data.cache.join("decoded"))));
+    app.manage(Views::new(opener, fs, cache, registry, renderer));
     log::info!("项目库已建立，edit_command 已接上项目里的文档");
     Ok(())
 }
@@ -372,20 +681,82 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
 
 // ---------------------------------------------------------------- 选择与打开
 
-/// 选一个文件夹。取消时返回 null。
+/// 选一个文件夹。取消时返回 null。对话框的标题由界面按语言给出。
 #[tauri::command(async)]
-pub fn project_pick_folder(app: AppHandle, projects: State<'_, Projects>) -> Option<String> {
-    let p = app.dialog().file().set_title("选择照片文件夹").blocking_pick_folder()?;
+pub fn project_pick_folder(window: WebviewWindow, projects: State<'_, Projects>, title: String) -> Option<String> {
+    let p = window.dialog().file().set_parent(&window).set_title(title).blocking_pick_folder()?;
     let p = p.into_path().ok()?;
     Some(projects.issue_token(p))
 }
 
-/// 选几张照片。取消时返回空列表。
+/// 选几张照片。取消时返回空列表。对话框的标题和类型名由界面按语言给出。
 #[tauri::command(async)]
-pub fn project_pick_photos(app: AppHandle, projects: State<'_, Projects>) -> Vec<String> {
+pub fn project_pick_photos(
+    window: WebviewWindow,
+    projects: State<'_, Projects>,
+    title: String,
+    filter: String,
+) -> Vec<String> {
     let exts: Vec<&str> = RAW_EXTENSIONS.iter().chain(RASTER_EXTENSIONS).copied().collect();
-    let files = app.dialog().file().set_title("选择照片").add_filter("照片", &exts).blocking_pick_files();
+    let files =
+        window.dialog().file().set_parent(&window).set_title(title).add_filter(filter, &exts).blocking_pick_files();
     files.unwrap_or_default().into_iter().filter_map(|f| f.into_path().ok()).map(|p| projects.issue_token(p)).collect()
+}
+
+/// 调试构建带了 `--open` 时，那张照片的令牌：界面就绪后当作用户选的照片打开。发布构建里总是空的。
+#[tauri::command]
+pub fn startup_photos(shell: State<'_, crate::Shell>, projects: State<'_, Projects>) -> Vec<String> {
+    shell.startup_photo().map(|p| projects.issue_token(p)).into_iter().collect()
+}
+
+/// 按编号打开以前打开过的项目。
+#[tauri::command(async)]
+pub fn project_open_known(projects: State<'_, Projects>, project_id: String) -> R<ProjectSummary> {
+    projects.open_known(&project_id)
+}
+
+/// 首页和侧栏显示的项目概要；项目包已经不在的为 null。
+#[tauri::command(async)]
+pub fn project_cards(projects: State<'_, Projects>, ids: Vec<String>) -> Vec<Option<ProjectCard>> {
+    projects.cards(&ids)
+}
+
+/// 选的照片在项目里的编号（次序不变；不是照片的为 null）。
+#[tauri::command(async)]
+pub fn project_photo_ids(
+    projects: State<'_, Projects>,
+    project_id: String,
+    tokens: Vec<String>,
+) -> R<Vec<Option<String>>> {
+    projects.photo_ids(&project_id, &tokens)
+}
+
+// ---------------------------------------------------------------- 本机设置（local.rs）
+
+/// 本机设置和记录（tauri 管理）
+pub struct Local(Arc<LocalStore>);
+
+/// 设置文件的内容；还没有时为 null。
+#[tauri::command(async)]
+pub fn settings_load(local: State<'_, Local>) -> R<Value> {
+    Ok(local.0.load_settings()?)
+}
+
+#[tauri::command(async)]
+pub fn settings_save(local: State<'_, Local>, value: Value) -> R<()> {
+    Ok(local.0.save_settings(&value)?)
+}
+
+/// 项目存放位置的说明（最后两级，不是完整路径）。
+#[tauri::command]
+pub fn projects_location(projects: State<'_, Projects>) -> String {
+    projects.projects_label()
+}
+
+/// 改项目存放位置：令牌来自 [`project_pick_folder`]。返回新位置的说明。
+#[tauri::command(async)]
+pub fn projects_location_set(projects: State<'_, Projects>, token: String) -> R<String> {
+    projects.move_projects_dir(&token)
 }
 
 /// 打开文件夹（第一次时建立项目）。也接受项目包（`.shimmer`）。
@@ -408,8 +779,12 @@ pub fn project_open_project(projects: State<'_, Projects>, token: String) -> R<P
 
 /// 关闭项目：写完改动、释放项目锁。
 #[tauri::command(async)]
-pub fn project_close(projects: State<'_, Projects>, project_id: String) {
+pub fn project_close(projects: State<'_, Projects>, views: State<'_, Views>, project_id: String) {
+    let project = projects.project(&project_id).ok();
     projects.close(&project_id);
+    if let Some(p) = project {
+        views.release(|photo| p.has_photo(photo));
+    }
 }
 
 /// 订阅所有打开的项目的事件（照片状态、保存失败）。后订阅的替换先订阅的。
@@ -538,16 +913,48 @@ pub fn project_rename_variant(
     Ok(projects.project(&project_id)?.rename_variant(&photo_id, &variant_id, &name)?)
 }
 
+/// 别的模块的测试用
+#[cfg(test)]
+impl CmdError {
+    pub(crate) fn code(&self) -> &str {
+        self.0["code"].as_str().unwrap_or_default()
+    }
+
+    pub(crate) fn detail(&self, key: &str) -> &Value {
+        &self.0[key]
+    }
+}
+
+#[cfg(test)]
+impl Hub {
+    pub(crate) fn scan_blocking(&self, project_id: &str) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.scan(project_id, move |e| {
+            let _ = tx.send(e["type"] == "done");
+        })
+        .unwrap();
+        while !rx.recv_timeout(Duration::from_secs(30)).expect("扫描没有结束") {}
+    }
+
+    /// 全部照片的编号，按文件名排
+    pub(crate) fn photo_ids_by_name(&self, project_id: &str) -> Vec<String> {
+        let mut photos = self.project(project_id).unwrap().project_file().photos;
+        photos.sort_by(|a, b| a.path.cmp(&b.path));
+        photos.into_iter().map(|p| p.id).collect()
+    }
+
+    pub(crate) fn active_variant(&self, project_id: &str, photo_id: &str) -> String {
+        self.project(project_id).unwrap().describe(&[photo_id.to_owned()]).remove(0).active_variant
+    }
+}
+
 #[cfg(test)]
 mod tests {
     //! V13：路径令牌、按照片和修法找文档、改动后自动保存、项目没打开 / 照片不存在时的结构化错误、只读项目拒绝修改。
     //! 只用程序生成的假照片，放在测试自己的临时目录里（`SHIMMER_TEST_TMP` 指定时放在那里，否则系统临时目录）。
     use super::*;
     use serde_json::json;
-    use std::{
-        path::Path,
-        time::{Duration, Instant},
-    };
+    use std::time::Instant;
 
     struct TempDir(PathBuf);
 

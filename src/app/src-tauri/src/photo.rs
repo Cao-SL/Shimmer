@@ -1,4 +1,4 @@
-//! 空壳应用的"打开照片"（CORE-20261216-02）：解码子进程解出照片 → 建缩小图金字塔 → 交给渲染线程；
+//! 打开照片（CORE-20261216-02；正式界面经 `view_cmd.rs` 用它）：解码子进程解出照片 → 建缩小图金字塔 → 交给渲染线程；
 //! 以及渲染线程按编辑文档出一帧（[`render_frame`]）。
 //!
 //! - 原图只读（铁律 1）：照片只经 `shimmer_decode::Decoder::decode_file` 以只读方式读一次（另外算缓存的键时
@@ -283,6 +283,8 @@ pub fn write_cache(pending: PendingWrite, ext: &str) {
 /// 应用里共用的一个解码器：子进程按需启动、复用，出错时换新的（见 `shimmer_decode::Decoder`）。
 pub struct Opener {
     decoder: Mutex<Option<Decoder>>,
+    /// 解码子进程的位置和选项；None 时照片一律打不开
+    config: Option<Config>,
     cache: Option<DecodeCache>,
     /// 正在后台写的解码缓存。同一时间只写一条（写的时候照片一直占着内存）
     writer: Mutex<Option<JoinHandle<()>>>,
@@ -291,23 +293,35 @@ pub struct Opener {
 impl Opener {
     /// `cache` 为 None 时不用解码缓存
     pub fn new(cache: Option<DecodeCache>) -> Self {
-        match Config::next_to_current_exe() {
-            Ok(c) if c.worker.is_file() => log::info!("解码子进程在主程序旁边"),
+        let config = Config::next_to_current_exe().ok();
+        match &config {
+            Some(c) if c.worker.is_file() => log::info!("解码子进程在主程序旁边"),
             // 不记路径：路径里可能有用户名
             _ => log::warn!("主程序所在目录里没有解码子进程 shimmer-decode-worker，照片会打不开"),
         }
-        Self { decoder: Mutex::new(None), cache, writer: Mutex::new(None) }
+        Self::with_config(config, cache)
+    }
+
+    pub fn with_config(config: Option<Config>, cache: Option<DecodeCache>) -> Self {
+        Self { decoder: Mutex::new(None), config, cache, writer: Mutex::new(None) }
+    }
+
+    pub fn cache(&self) -> Option<&DecodeCache> {
+        self.cache.as_ref()
     }
 
     /// 同一时间只解一张；第二个请求排队。没命中解码缓存时，解码完在后台线程写缓存。
-    pub fn open(&self, path: &Path) -> Result<Opened, OpenError> {
+    /// 用户已经换到别的照片时用 `cancel` 停下来，不必等它解完。
+    pub fn open(&self, path: &Path, cancel: &CancelToken) -> Result<Opened, OpenError> {
         let mut slot = self.decoder.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
-            let config = Config::next_to_current_exe()
-                .map_err(|_| OpenError { reason: reason::DECODER_UNAVAILABLE, code: "workerPath".into() })?;
+            let config = self
+                .config
+                .clone()
+                .ok_or_else(|| OpenError { reason: reason::DECODER_UNAVAILABLE, code: "workerPath".into() })?;
             *slot = Some(Decoder::new(config));
         }
-        let mut opened = open_path(slot.as_mut().expect("刚放进去"), self.cache.as_ref(), path, &CancelToken::new())?;
+        let mut opened = open_path(slot.as_mut().expect("刚放进去"), self.cache.as_ref(), path, cancel)?;
         if let Some(pending) = opened.pending.take() {
             let mut writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
             // 上一条还没写完就等它写完（一般早就写完了：这张照片的解码比写缓存慢）
@@ -346,24 +360,29 @@ pub fn ms(from: Instant) -> f32 {
     from.elapsed().as_secs_f32() * 1000.0
 }
 
+/// 测试用的解码器设置。解码子进程在 <编译目录>\<debug|release>\，测试程序在它下面的某一层（如 deps\），往上找。
+/// `cargo test --workspace` 会编出它（shimmer-decode 自己的测试要用）；只测本包时要先 `cargo build -p shimmer-decode`。
+#[cfg(test)]
+pub(crate) fn test_config() -> Config {
+    let exe = std::env::current_exe().unwrap();
+    let name = format!("{}{}", shimmer_decode::WORKER_NAME, std::env::consts::EXE_SUFFIX);
+    let worker = exe.ancestors().skip(1).map(|d| d.join(&name)).find(|p| p.is_file());
+    let worker =
+        worker.unwrap_or_else(|| panic!("没有解码子进程（先 cargo build -p shimmer-decode）：{}", exe.display()));
+    let mut config = Config::new(worker);
+    // 新编出的子进程第一次启动可能被杀毒软件扫描好几秒
+    config.startup_timeout = std::time::Duration::from_secs(60);
+    config
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use shimmer_core::{AdapterChoice, output::OutputSpace};
     use std::path::PathBuf;
 
-    /// 解码子进程在 <编译目录>\<debug|release>\，测试程序在它下面的某一层（如 deps\），往上找。
-    /// `cargo test --workspace` 会编出它（shimmer-decode 自己的测试要用）；只测本包时要先 `cargo build -p shimmer-decode`。
     fn decoder() -> Decoder {
-        let exe = std::env::current_exe().unwrap();
-        let name = format!("{}{}", shimmer_decode::WORKER_NAME, std::env::consts::EXE_SUFFIX);
-        let worker = exe.ancestors().skip(1).map(|d| d.join(&name)).find(|p| p.is_file());
-        let worker =
-            worker.unwrap_or_else(|| panic!("没有解码子进程（先 cargo build -p shimmer-decode）：{}", exe.display()));
-        let mut config = Config::new(worker);
-        // 新编出的子进程第一次启动可能被杀毒软件扫描好几秒
-        config.startup_timeout = std::time::Duration::from_secs(60);
-        Decoder::new(config)
+        Decoder::new(test_config())
     }
 
     /// 本次测试自己的临时目录（`verify.ps1` 把 TMP 设在 .tmp\<分支>\tmp）

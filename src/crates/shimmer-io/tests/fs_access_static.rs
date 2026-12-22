@@ -18,6 +18,24 @@ const ALLOWED: &[(&str, &str)] = &[
         "N05：contract-gen 开发工具读写仓库里生成的 schema 和 TypeScript 文件，不在产品的运行路径上；\
          契约包不依赖 shimmer-io（IO-20261216-02 合并契约时登记，已报给 N05）",
     ),
+    (
+        "crates/shimmer-decode/src/cache.rs",
+        "N06：解码缓存读写自己的缓存目录，照片只以只读方式打开、读开头和末尾各 64 KiB 算键；\
+         整图要按文件映射给内核，访问层没有映射接口（UI-20261216-02 合并 N06、N07 时登记）；待迁移",
+    ),
+    (
+        "crates/shimmer-decode/src/decoder.rs",
+        "N06：只读打开照片，直接读进和解码子进程共用的内存，读完就关。没有访问层的超时保护，\
+         照片在断掉的网络盘上时会等系统自己超时（UI-20261216-02 合并时登记）；待迁移",
+    ),
+    (
+        "crates/shimmer-decode/src/shm.rs",
+        "N06：macOS 上主进程和解码子进程之间的共享内存，不是文件（UI-20261216-02 合并时登记）",
+    ),
+    (
+        "crates/shimmer-raw-sys/build.rs",
+        "N06：编译 LibRaw 的构建脚本，只在编译时读源码目录，不在产品里（UI-20261216-02 合并时登记）",
+    ),
 ];
 
 /// 视为"直接碰文件系统"的写法。
