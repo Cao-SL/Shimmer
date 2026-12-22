@@ -261,6 +261,16 @@ impl Hub {
         Ok(self.opened(p))
     }
 
+    /// 上一层文件夹的令牌（界面的"回到上一层"）。只有上一层以前在浮光里打开过才给：
+    /// 用户自己选的最上面那个文件夹没有上一层，不带他去没选过的地方。只查本机记录，不碰磁盘。
+    pub(crate) fn parent_folder(&self, project_id: &str) -> Option<String> {
+        let file = self.project(project_id).ok()?.project_file();
+        let source = file.sources.iter().find(|s| s.kind == PhotoSourceKind::Folder)?;
+        let parent = SourcePath::new(&source.path).parent()?;
+        self.local.as_ref()?.package_of(|p| same_path(p, parent.as_path()))?;
+        Some(self.issue_token(parent.as_path().to_path_buf()))
+    }
+
     pub(crate) fn open_photos(&self, tokens: &[String]) -> R<ProjectSummary> {
         let files = {
             let t = lock(&self.tokens);
@@ -778,6 +788,12 @@ pub fn project_open_folder(projects: State<'_, Projects>, token: String) -> R<Pr
     projects.open_folder(&token)
 }
 
+/// 这个项目的上一层文件夹（令牌，交给 [`project_open_folder`]）；上一层没在浮光里打开过、散图、项目没打开时为 null。
+#[tauri::command]
+pub fn project_parent(projects: State<'_, Projects>, project_id: String) -> Option<String> {
+    projects.parent_folder(&project_id)
+}
+
 /// 打开单张或几张照片：进"散图"项目。
 #[tauri::command(async)]
 pub fn project_open_photos(projects: State<'_, Projects>, tokens: Vec<String>) -> R<ProjectSummary> {
@@ -1131,6 +1147,101 @@ mod tests {
         let r = call(&s, &doc(&photo, "v1"), &tone(2.0));
         assert_eq!(r["error"]["code"], "unknownDocument");
         assert!(lock(&h.doc_owner).is_empty(), "关闭项目时清掉文档的归属");
+    }
+
+    /// 接了本机记录的一套；同一个目录可以建第二套，相当于关掉重开
+    fn hub_with_local(dir: &Path) -> Arc<Hub> {
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        let fs = Fs::new(FsConfig::default());
+        let local = Arc::new(LocalStore::open(Fs::new(FsConfig::default()), &dir.join("data")));
+        let cache = ThumbCache::new(fs.clone(), WritableRoot::cache(dir.join("cache"))).unwrap();
+        let lib = Library::new(fs, LibraryConfig::new(dir.join("projects"), "test"));
+        Arc::new(Hub::new(lib).with_local(local, cache, Arc::new(ThumbDecoder::new(None))))
+    }
+
+    /// 扫描完，返回子文件夹的（名字，令牌）和照片张数
+    fn scan_folders(h: &Hub, project_id: &str) -> (Vec<(String, String)>, usize) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        h.scan(project_id, move |e| {
+            let _ = tx.send(e);
+        })
+        .unwrap();
+        let mut folders = Vec::new();
+        loop {
+            let e = rx.recv_timeout(Duration::from_secs(30)).expect("扫描没有结束");
+            for f in e["folders"].as_array().into_iter().flatten() {
+                assert!(f.get("path").is_none(), "不把路径交给界面");
+                folders.push((f["name"].as_str().unwrap().to_owned(), f["token"].as_str().unwrap().to_owned()));
+            }
+            if e["type"] == "done" {
+                folders.sort();
+                return (folders, e["photos"].as_u64().unwrap() as usize);
+            }
+        }
+    }
+
+    #[test]
+    fn 子文件夹_逐层进出_重开还能回上一层_照片文件夹不变() {
+        let dir = TempDir::new("cmd-sub");
+        fake_photos(&dir.0);
+        let top = dir.0.join("photos");
+        let day = top.join("第 2 天");
+        std::fs::create_dir_all(day.join("精选")).unwrap();
+        std::fs::create_dir_all(top.join("空的")).unwrap();
+        std::fs::copy(top.join("IMG_0001.jpg"), day.join("A.jpg")).unwrap();
+        std::fs::copy(top.join("IMG_0002.jpg"), day.join("精选").join("B.jpg")).unwrap();
+        let before = snapshot(&top);
+        let packages = || std::fs::read_dir(dir.0.join("projects")).unwrap().count();
+        let name = |v: &(String, String)| v.0.clone();
+
+        let h = hub_with_local(&dir.0);
+        let a = h.open_folder(&h.issue_token(top.clone())).unwrap();
+        assert_eq!(h.parent_folder(&a.id), None, "用户自己选的文件夹没有上一层");
+        let (folders, photos) = scan_folders(&h, &a.id);
+        assert_eq!(folders.iter().map(name).collect::<Vec<_>>(), ["空的", "第 2 天"], "只列这一层");
+        assert_eq!(photos, 2, "子文件夹里的照片不算在这一层");
+        assert_eq!(packages(), 1, "只是列出来，不给子文件夹建项目");
+
+        // 逐层点进去
+        let b = h.open_folder(&folders[1].1).unwrap();
+        h.close(&a.id);
+        let (folders, photos) = scan_folders(&h, &b.id);
+        assert_eq!((folders.iter().map(name).collect::<Vec<_>>(), photos), (vec!["精选".to_owned()], 1));
+        let c = h.open_folder(&folders[0].1).unwrap();
+        h.close(&b.id);
+        assert_eq!(scan_folders(&h, &c.id), (vec![], 1), "最里面一层没有子文件夹");
+        assert_eq!(packages(), 3, "点进去的文件夹各有一个项目包，没点的没有");
+        h.close_all();
+
+        // 关掉重开，从最里面一层逐层回来，还是原来的项目
+        let h = hub_with_local(&dir.0);
+        h.open_known(&c.id).unwrap();
+        let up = h.open_folder(&h.parent_folder(&c.id).unwrap()).unwrap();
+        assert_eq!((up.id.as_str(), up.read_only.is_none()), (b.id.as_str(), true));
+        let up = h.open_folder(&h.parent_folder(&b.id).unwrap()).unwrap();
+        assert_eq!(up.id, a.id);
+        assert_eq!(h.parent_folder(&a.id), None);
+        assert_eq!(packages(), 3, "来回走不再多建");
+        h.close_all();
+        assert_eq!(snapshot(&top), before, "照片文件夹一个字节都没变、一个文件都没多");
+    }
+
+    #[test]
+    fn 上一层没打开过_散图_没打开的项目_都没有上一层() {
+        let dir = TempDir::new("cmd-parent");
+        let files = fake_photos(&dir.0);
+        let sub = dir.0.join("photos").join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let h = hub_with_local(&dir.0);
+        let s = h.open_folder(&h.issue_token(sub)).unwrap();
+        assert_eq!(h.parent_folder(&s.id), None, "直接选的子文件夹：上一层没有打开过");
+        let loose = h.open_photos(&[h.issue_token(files[0].clone())]).unwrap();
+        assert_eq!(h.parent_folder(&loose.id), None);
+        assert_eq!(h.parent_folder("没有"), None);
+        // 之后打开了上一层，就能回去了
+        h.open_folder(&h.issue_token(dir.0.join("photos"))).unwrap();
+        assert!(h.parent_folder(&s.id).is_some());
+        h.close_all();
     }
 
     #[test]

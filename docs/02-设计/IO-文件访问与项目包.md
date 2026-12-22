@@ -194,7 +194,7 @@
   `project_subscribe`（照片状态、保存失败事件，Channel）、`project_describe`、`project_scan`（事件走 Channel，返回扫描编号）、`project_scan_control`、
   `project_set_rating`、`project_set_flag`、`project_accept_replacement`、`project_relink`、`project_thumbnail`（二进制）、
   修法 `project_variants` / `project_create_variant` / `project_delete_variant` / `project_set_active_variant` / `project_rename_variant`，共 20 个。
-  N08 接界面时补了：`project_open_known`（按编号打开最近的项目）、`project_cards`（最近项目的概要，不打开项目）、`project_photo_ids`（令牌换照片编号）、
+  N08 接界面时补了：`project_open_known`（按编号打开最近的项目）、`project_parent`（上一层文件夹的令牌，上一层在本机记录里打开过才有，否则 null；`UI-20261216-02` 变更单 1）、`project_cards`（最近项目的概要，不打开项目）、`project_photo_ids`（令牌换照片编号）、
   `projects_location` / `projects_location_set`、`settings_load` / `settings_save`、`startup_photos`（调试构建的 `--open`）；打开照片、预览、按编辑文档出缩略图和缓存在 `view_cmd.rs`，
   界面用的缩略图是 `view_thumbnail`（见 `UI-主界面.md` 6.2、6.3）。
   错误是 `{code, message}`，与 `ProjectError` / `OpenError` 相同；另有 `unknownProject`、`unknownToken`、`unknownScan`、`invalidValue`。

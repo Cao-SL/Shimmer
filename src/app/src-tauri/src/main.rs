@@ -226,6 +226,7 @@ fn main() {
         project_cmd::project_pick_folder,
         project_cmd::project_pick_photos,
         project_cmd::project_open_folder,
+        project_cmd::project_parent, // UI-20261216-02 变更单 1
         project_cmd::project_open_photos,
         project_cmd::project_open_project,
         project_cmd::project_close,
@@ -272,6 +273,7 @@ fn main() {
         project_cmd::project_pick_folder,
         project_cmd::project_pick_photos,
         project_cmd::project_open_folder,
+        project_cmd::project_parent, // UI-20261216-02 变更单 1
         project_cmd::project_open_photos,
         project_cmd::project_open_project,
         project_cmd::project_close,
