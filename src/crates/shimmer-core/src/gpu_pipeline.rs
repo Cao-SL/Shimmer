@@ -389,6 +389,7 @@ mod tests {
     /// V3：软件渲染（WARP）上 GPU 与 CPU 的差异。真实显卡上的数待实测。
     #[test]
     fn gpu_与_cpu_一致() {
+        let _one = crate::gpu::one_software_device_at_a_time();
         let gpu = match GpuPipeline::new(AdapterChoice::Software) {
             Ok(g) => g,
             Err(e) => {
@@ -517,6 +518,7 @@ mod tests {
 
     #[test]
     fn gpu_丢失后改用_cpu() {
+        let _one = crate::gpu::one_software_device_at_a_time();
         let mut auto = AutoPipeline::new(true, AdapterChoice::Software);
         let Some(gpu) = auto.gpu() else {
             eprintln!("跳过：没有软件渲染适配器");

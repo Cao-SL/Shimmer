@@ -248,6 +248,17 @@ pub(crate) fn describe(adapter: &wgpu::Adapter) -> AdapterInfo {
     }
 }
 
+/// 测试里一次只让一个测试用软件渲染设备，用到的测试开头先拿这把锁。
+///
+/// 微软的软件渲染器（WARP）在一个进程里有几个设备同时编译着色器时，偶尔在它自己的线程里访问冲突
+/// （`d3d10warp!PixelJitProgram::ClassifyVars`），整个测试程序以 0xc0000005 退出。只在新机器第一次跑时出现。
+/// 产品只建一个设备，而且只用真实显卡，不受影响。经过见 CORE-20261216-02 计划的执行记录（2026-12-23）。
+#[cfg(test)]
+pub(crate) fn one_software_device_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// 不用 wgpu 自带的 create_buffer_init：设备丢失时它会 panic。
 pub(crate) fn uniform<T: Pod>(device: &wgpu::Device, queue: &wgpu::Queue, value: &T) -> wgpu::Buffer {
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
