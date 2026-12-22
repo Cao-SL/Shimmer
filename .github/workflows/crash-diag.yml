@@ -1,6 +1,7 @@
 # 临时排查（CORE-20261216-02）：GitHub 的 Windows 机器上 shimmer-core 的单元测试程序偶尔以 0xc0000005 退出。
 # 两次崩溃都出在产品构建里、新机器第一次跑的时候；在同一台机器上反复跑 160 遍一次都没崩。
-# 所以这里开 12 台新机器，每台照产品构建原样跑一遍验证；事先设置好崩溃转储，崩了就读出调用栈发成注解。
+# 第二版开 12 台新机器各照产品构建跑一遍验证，1 台崩了，调用栈在微软的软件渲染器（d3d10warp.dll）给着色器做即时编译的线程里。
+# 这一版在一台机器上反复跑会建显卡设备的测试，每遍先清掉系统的着色器缓存，比较"同时跑"和"一个一个跑"。
 # 只在这个分支上、这两个文件改动时运行。查清以后连同 scripts/crash-diag.ps1 一起删掉。
 name: 崩溃排查（临时）
 
@@ -25,12 +26,8 @@ env:
   NODE_VERSION: "22"
 
 jobs:
-  diag:
-    name: 新机器样本 ${{ matrix.sample }}
-    strategy:
-      fail-fast: false
-      matrix:
-        sample: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+  stress:
+    name: 清缓存反复跑显卡测试（Windows）
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -56,21 +53,11 @@ jobs:
           package-manager-cache: false
       - name: 工具链
         run: |
-          rustup toolchain install $env:RUST_VERSION --profile minimal --component clippy,rustfmt
+          rustup toolchain install $env:RUST_VERSION --profile minimal
           rustup default $env:RUST_VERSION
           rustc -vV
-          $pm = node -p "require('./src/app/ui/package.json').packageManager"
-          npm install -g $pm
-          pnpm -v
       - name: 设置崩溃转储
         continue-on-error: true
         run: ./.github/workflows/scripts/crash-diag.ps1 -Mode prepare
-      - name: 自检（故意崩溃一次，看转储和调用栈读不读得出来）
-        if: matrix.sample == 1
-        continue-on-error: true
-        run: ./.github/workflows/scripts/crash-diag.ps1 -Mode selftest
-      - name: 验证（与产品构建相同）
-        run: ./.github/workflows/scripts/run.ps1 '验证' { ./tools/dev/verify.ps1 -Mode ci -Skip cargo-deny }
-      - name: 读崩溃转储
-        if: failure()
-        run: ./.github/workflows/scripts/crash-diag.ps1 -Mode dumps -Label '样本 ${{ matrix.sample }}'
+      - name: 清缓存反复跑并统计
+        run: ./.github/workflows/scripts/crash-diag.ps1 -Mode stress -Rounds 40 -MinutesPerSet 9

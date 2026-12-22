@@ -10,10 +10,13 @@
     crash-diag.ps1 -Mode prepare    设置崩溃转储
     crash-diag.ps1 -Mode selftest   用一个故意崩溃的小程序检查"留转储、读调用栈"这条路通不通
     crash-diag.ps1 -Mode dumps -Label <样本名>   验证失败以后读转储里的调用栈，发成注解
+    crash-diag.ps1 -Mode stress [-Rounds 40]     在一台机器上反复跑会建显卡设备的测试，每遍之前清掉系统的着色器缓存
 #>
 param(
-    [Parameter(Mandatory)][ValidateSet('prepare', 'selftest', 'dumps')][string]$Mode,
-    [string]$Label = ''
+    [Parameter(Mandatory)][ValidateSet('prepare', 'selftest', 'dumps', 'stress')][string]$Mode,
+    [string]$Label = '',
+    [int]$Rounds = 40,
+    [int]$MinutesPerSet = 9
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw '这个脚本只在自动构建里用：它要改系统的崩溃转储设置' }
@@ -79,6 +82,80 @@ fn main() {
     $lines | ForEach-Object { Write-Host $_ }
     if ($found) { Remove-Item $found.FullName }
     node $annotate notice '崩溃排查：自检' $out 2
+    exit 0
+}
+
+if ($Mode -eq 'stress') {
+    # 第二版查到：崩在微软的软件渲染器（d3d10warp.dll）给着色器做即时编译的线程里，当时有三个测试同时在用各自的显卡设备。
+    # 同一台机器上反复跑不崩，推断是系统把编译结果缓存了。这里每遍之前清掉缓存，比较"几个测试同时跑"和"一个一个跑"。
+    $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
+    $pkg = Join-Path $repo 'src\crates\shimmer-core'
+    $built = cargo test --manifest-path (Join-Path $repo 'src\Cargo.toml') --locked -p shimmer-core --lib --no-run --message-format=json
+    if ($LASTEXITCODE -ne 0) { throw "测试程序编译失败（退出码 $LASTEXITCODE）" }
+    $exe = $built | Where-Object { $_ -like '{*"executable":"*' } |
+        ForEach-Object { ($_ | ConvertFrom-Json).executable } | Where-Object { $_ } | Select-Object -Last 1
+    if (-not $exe) { throw '没找到编译出来的测试程序' }
+    $cache = Join-Path $env:LOCALAPPDATA 'D3DSCache'
+    function Get-CacheSize {
+        if (-not (Test-Path $cache)) { return -1 }
+        return [int]((Get-ChildItem $cache -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1KB)
+    }
+    function Invoke-Tests([string[]]$Opts) {
+        $old = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        Push-Location $pkg
+        try {
+            $lines = & $exe @Opts 2>&1 | ForEach-Object { "$_" }
+            return [pscustomobject]@{ Code = $LASTEXITCODE; Lines = @($lines) }
+        } finally { Pop-Location; $ErrorActionPreference = $old }
+    }
+    $gpu = @('gpu', '设备丢失') # 名字里带这两个词的测试会创建显卡设备
+    $sets = @(
+        @{ Name = 'A 建显卡设备的测试同时跑，每遍先清缓存'; Opts = $gpu; Clear = $true },
+        @{ Name = 'B 建显卡设备的测试一个一个跑，每遍先清缓存'; Opts = $gpu + '--test-threads=1'; Clear = $true },
+        @{ Name = 'C 建显卡设备的测试同时跑，不清缓存（对照）'; Opts = $gpu; Clear = $false }
+    )
+    $hasCache = if (Test-Path $cache) { '有' } else { '没有' }
+    $summary = @("处理器 $([Environment]::ProcessorCount) 个；着色器缓存目录 $hasCache，开始时 $(Get-CacheSize) KB；每种方式最多 $Rounds 遍、$MinutesPerSet 分钟")
+    foreach ($set in $sets) {
+        $names = @((Invoke-Tests (@('--list') + $set.Opts)).Lines | ForEach-Object { if ($_ -match '^(.+): test$') { $Matches[1] } })
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $ran = 0; $crashed = 0; $failed = 0; $cleared = 0; $details = @()
+        for ($i = 1; $i -le $Rounds -and $clock.Elapsed.TotalMinutes -lt $MinutesPerSet; $i++) {
+            if ($set.Clear -and (Test-Path $cache)) {
+                Get-ChildItem $cache -Recurse -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+                if ((Get-CacheSize) -le 0) { $cleared++ }
+            }
+            $r = Invoke-Tests $set.Opts
+            $ran++
+            if ($r.Code -eq 0) { continue }
+            $finished = @($r.Lines | ForEach-Object { if ($_ -match '^test (.+) \.\.\. ') { $Matches[1] } })
+            $left = @($names | Where-Object { $_ -notin $finished })
+            if ($r.Code -eq 101) {
+                $failed++
+                $details += "  第 $i 遍：有测试没通过"
+            } else {
+                $crashed++
+                $hex = '0x{0:x8}' -f [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]$r.Code), 0)
+                $details += "  第 $i 遍：崩溃 $hex；没跑完：$($left -join '、')"
+            }
+        }
+        $summary += "$($set.Name)（$($names.Count) 个测试）：跑了 $ran 遍，崩溃 $crashed 遍，测试没通过 $failed 遍，清空缓存成功 $cleared 遍，共 $([int]$clock.Elapsed.TotalSeconds) 秒；结束时缓存 $(Get-CacheSize) KB"
+        $summary += @($details | Select-Object -First 12)
+    }
+    # 崩溃时系统留下的转储：每份只取出事的位置，看是不是同一个地方
+    $files = @(Get-ChildItem $dumps -Filter *.dmp -ErrorAction SilentlyContinue | Sort-Object LastWriteTime)
+    $summary += "转储文件 $($files.Count) 个"
+    if ($files -and (Test-Path $cdb)) {
+        foreach ($f in ($files | Select-Object -First 6)) {
+            $summary += "==== $($f.Name) ===="
+            $summary += @(Read-Dump $f.FullName | Where-Object { $_ -match '^0[0-9a-f] |Last event|d3d10warp!|----' } | Select-Object -First 12)
+        }
+    }
+    $out = Join-Path $env:RUNNER_TEMP 'crash-stress.txt'
+    $summary | Set-Content -Encoding utf8 $out
+    $summary | ForEach-Object { Write-Host $_ }
+    node $annotate notice '崩溃排查：清缓存反复跑' $out 6
     exit 0
 }
 
