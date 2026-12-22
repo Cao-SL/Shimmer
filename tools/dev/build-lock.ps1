@@ -15,10 +15,10 @@
 function Enter-ShimmerBuildLock {
     param([string]$What = 'build', [int]$TimeoutMinutes = 180)
     $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
-    $isWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
+    $onWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
     $announced = $false
     while ($true) {
-        if ($isWindows) {
+        if ($onWindows) {
             $mutex = New-Object System.Threading.Mutex($false, 'Global\ShimmerBuildLock')
             try {
                 $got = $mutex.WaitOne(0)

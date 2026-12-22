@@ -28,7 +28,7 @@ New-Item -ItemType Directory -Force $OutDir | Out-Null
 $OutDir = (Resolve-Path $OutDir).Path
 if (-not $DataDir) { $DataDir = Join-Path $OutDir 'data' }
 if (-not $Tool) {
-    $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $PSScriptRoot '..\..\src\target' }
+    $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { . (Join-Path $PSScriptRoot 'build-dirs.ps1'); (Get-ShimmerBuildDirs).Target }
     $Tool = @('release', 'debug') | ForEach-Object { Join-Path $target "$_\shimmer-net-check.exe" } | Where-Object { Test-Path $_ } | Select-Object -First 1
     if (-not $Tool) { throw "找不到 shimmer-net-check.exe，请先 cargo build -p shimmer-net-check" }
 }
