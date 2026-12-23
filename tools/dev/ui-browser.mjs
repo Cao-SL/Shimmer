@@ -5,10 +5,12 @@
 //   keyboard  只用键盘：打开文件夹 → 选照片 → 打星、标旗 → 进编辑 → 拖滑块 → 撤销 → 返回（V5），每一步焦点都可见；
 //             再用键盘在子文件夹里进两层、逐层回来，焦点一直留在网格上（V13 的浏览器部分）；
 //             首页从最近项目里移除：鼠标点移除不打开项目、双击只移除一张，键盘移除后焦点不丢（V15 的浏览器部分）
+//   editor    编辑页的细节：数值框 Esc 放弃、五位数色温不截断、直方图看得清、筛选后换照片、按住看原图、缩放；
+//             再让页面出一次渲染错误，核对出错页和日志内容
 //   perf      一万张照片的网格滚动：单元格数量、帧时间、内存（V8）
 //   mock      样稿 prototypes/ui-mock/index.html 的同尺寸截图，和正式界面并排的对照页 compare.html
 // 不下载浏览器，也不访问网络：页面由本脚本在 127.0.0.1 上提供，找不到浏览器就报错退出。
-// 用法：node tools/dev/ui-browser.mjs --out .tmp/<ChangeId>/<RunId> [--tasks shots,text,keyboard,perf,mock] [--rounds 3] [--browser <exe>]
+// 用法：node tools/dev/ui-browser.mjs --out .tmp/<ChangeId>/<RunId> [--tasks shots,text,keyboard,editor,perf,mock] [--rounds 3] [--browser <exe>]
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -19,7 +21,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const DIST = path.join(ROOT, 'src', 'app', 'ui', 'dist')
 const MOCK = path.join(ROOT, 'prototypes', 'ui-mock', 'index.html')
-const ALL_TASKS = ['shots', 'text', 'keyboard', 'perf', 'mock']
+const ALL_TASKS = ['shots', 'text', 'keyboard', 'editor', 'perf', 'mock']
 
 // ---------- 参数 ----------
 const args = process.argv.slice(2)
@@ -198,7 +200,8 @@ class Page {
     const { data } = await this.cdp.send('Page.captureScreenshot', { format: 'png' })
     await writeFile(file, Buffer.from(data, 'base64'))
   }
-  async key(key, { ctrl = false, shift = false } = {}) {
+  /** phase：'both' 按一下，'down' 只按下，'up' 只松开 */
+  async key(key, { ctrl = false, shift = false, phase = 'both' } = {}) {
     const K = {
       Tab: [9, 'Tab'],
       Enter: [13, 'Enter', '\r'],
@@ -208,6 +211,7 @@ class Page {
       ArrowUp: [38, 'ArrowUp'],
       ArrowRight: [39, 'ArrowRight'],
       ArrowDown: [40, 'ArrowDown'],
+      '\\': [220, 'Backslash', '\\'],
     }
     let [code, name, text] = K[key] ?? []
     if (code === undefined) {
@@ -217,8 +221,16 @@ class Page {
     }
     const modifiers = (ctrl ? 2 : 0) | (shift ? 8 : 0)
     const base = { key, code: name, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, modifiers }
-    await this.cdp.send('Input.dispatchKeyEvent', { type: text && !ctrl ? 'keyDown' : 'rawKeyDown', ...base, ...(text && !ctrl ? { text, unmodifiedText: text } : {}) })
-    await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base })
+    if (phase !== 'up') await this.cdp.send('Input.dispatchKeyEvent', { type: text && !ctrl ? 'keyDown' : 'rawKeyDown', ...base, ...(text && !ctrl ? { text, unmodifiedText: text } : {}) })
+    if (phase !== 'down') await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...base })
+    await sleep(60)
+  }
+  /** 元素中心（或按比例的一点）在窗口里的位置 */
+  async at(sel, fx = 0.5, fy = 0.5) {
+    return this.eval(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: r.x + r.width * ${fx}, y: r.y + r.height * ${fy} } })()`)
+  }
+  async mouse(type, p, extra = {}) {
+    await this.cdp.send('Input.dispatchMouseEvent', { type, x: p.x, y: p.y, button: type === 'mouseMoved' || type === 'mouseWheel' ? 'none' : 'left', clickCount: 1, ...extra })
     await sleep(60)
   }
 }
@@ -254,16 +266,18 @@ const TEXT_AUDIT = `(() => {
   }
   const overflow = []
   const W = innerWidth
-  const sel = 'button, label, h1, h2, h3, b, small, .tag, .badge, .chip, .hint, .nav-label, .seg-item, .btn-text, .toast-text, .banner-text, .empty-title, .empty-body, .slider-label, .menu-label, .srow-value, .card-line, .item-text b, .item-text small, dt, kbd, option'
+  const sel = 'button, label, h1, h2, h3, b, small, .tag, .badge, .chip, .hint, .nav-label, .seg-item, .btn-text, .toast-text, .banner-text, .empty-title, .empty-body, .slider-label, .slider-value, .menu-label, .srow-value, .card-line, .item-text b, .item-text small, dt, kbd, option'
   for (const el of document.querySelectorAll(sel)) {
     // 只给读屏软件看的文字（.sr-only）本来就藏起来，不算被截断
     if (!visible(el) || inUser(el) || el.closest('.sr-only')) continue
     const s = getComputedStyle(el)
     const r = el.getBoundingClientRect()
     if (r.right > W + 1 && !el.closest('.grid-scroller, .filmstrip, .content, .pane, .menu')) overflow.push({ where: label(el), kind: 'outside-window', text: el.textContent.trim().slice(0, 40) })
+    // 输入框里的文字没有子节点，内容按 value 算
+    const text = (el.matches('input') ? el.value : el.textContent).trim()
     const clipped = el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0
     const ellipsis = s.textOverflow === 'ellipsis' || [...el.querySelectorAll('*')].some((c) => getComputedStyle(c).textOverflow === 'ellipsis')
-    if (clipped && !ellipsis && s.overflowX !== 'auto' && s.overflowX !== 'scroll') overflow.push({ where: label(el), kind: 'clipped', text: el.textContent.trim().slice(0, 40), scroll: el.scrollWidth, client: el.clientWidth })
+    if (clipped && !ellipsis && s.overflowX !== 'auto' && s.overflowX !== 'scroll') overflow.push({ where: label(el), kind: 'clipped', text: text.slice(0, 40), scroll: el.scrollWidth, client: el.clientWidth })
     else if (clipped && ellipsis && !el.closest('[data-user]') && el.textContent.trim() && !el.title && !el.closest('[title]')) overflow.push({ where: label(el), kind: 'ellipsis-without-title', text: el.textContent.trim().slice(0, 40) })
   }
   return { cjk, overflow }
@@ -567,6 +581,234 @@ async function taskHome(page, report) {
   report.home = { steps, pass: steps.length === 8 && steps.every((s) => s.pass) }
 }
 
+/** 编辑页的细节（UI-20261216-02 合入前审查）。每一步自己从头打开页面，互不影响 */
+async function taskEditor(page, report, errors) {
+  const steps = []
+  const step = async (name, f) => {
+    try {
+      steps.push({ name, pass: true, detail: await f() })
+    } catch (e) {
+      steps.push({ name, pass: false, detail: String(e.message ?? e) })
+    }
+  }
+  const check = (ok, what) => {
+    if (!ok) throw new Error(what)
+  }
+  const S = 'window.__shimmer'
+  const openPhoto = async (id, { lang = 'zh-CN', before = 'true', project = 'p-weekend' } = {}) => {
+    await page.fresh('#/', { lang })
+    await page.eval(`(() => { ${before}; return true })()`)
+    await page.eval(`location.hash = '#/edit/${project}/${id}', true`)
+    await page.waitFor(`${S}.editor.state.status === 'ready' && ${S}.editor.state.ref.photoId === '${id}'`)
+    await page.settle()
+  }
+  const doc = () => page.eval(`(() => { const e = ${S}.editor.state; return { canUndo: e.doc.history.canUndo, revision: e.doc.revision } })()`)
+  // 每一次向后端要的画面：哪一块、是不是原图
+  const SPY = `const v = ${S}.backend.view, real = v.preview; window.__frames = []; v.preview = (d, r) => { window.__frames.push({ region: r.region, layers: r.layers }); return real(d, r) }`
+  const stage = () => page.eval(`(() => { const r = document.querySelector('.stage').getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, region: window.__frames.at(-1).region } })()`)
+  await page.viewport(1280, 800)
+
+  await step('数值框：输入后按 Esc 放弃，不改照片；回车照常提交', async () => {
+    await openPhoto('w3')
+    const was = await doc()
+    const p = await page.at('.inspector .slider-value')
+    const type = async (text) => {
+      await page.mouse('mousePressed', p)
+      await page.mouse('mouseReleased', p)
+      await page.eval(`document.activeElement.select(), true`)
+      await page.cdp.send('Input.insertText', { text })
+    }
+    const shown = `document.querySelector('.inspector .slider-value').value`
+    const original = await page.eval(shown)
+    await type('0.5')
+    check((await page.eval(shown)) === '0.5', '没有输进去')
+    await page.key('Escape')
+    await sleep(300)
+    const now = await doc()
+    check(now.revision === was.revision && now.canUndo === was.canUndo, `Esc 之后照片被改了：修订号 ${was.revision} → ${now.revision}`)
+    check((await page.eval(shown)) === original, '数值没有回到原来的')
+    check(await page.eval(`${S}.app.state.route.name === 'editor'`), 'Esc 离开了编辑页')
+    await type('0.5')
+    await page.key('Enter')
+    await sleep(300)
+    const saved = await doc()
+    check(saved.canUndo && saved.revision > was.revision, '回车没有提交')
+    await page.key('Escape')
+    await sleep(300)
+    check((await doc()).revision === saved.revision, '提交之后再按 Esc 又改了一次')
+    return { original, saved: await page.eval(shown) }
+  })
+
+  for (const lang of ['zh-CN', 'en'])
+    await step(`五位数色温连同单位都看得见（${lang}）`, async () => {
+      const wb = '{ asShotKelvin: 14620, asShotTint: -112, kelvin: [2000, 50000], tint: [-150, 150] }'
+      await openPhoto('w1', { lang, before: `${S}.backend.rawWhiteBalance.set('w1', ${wb})` })
+      const read = () => page.eval(`[...document.querySelectorAll('.inspector .slider-value')].map((e) => ({ value: e.value, scroll: e.scrollWidth, client: e.clientWidth }))`)
+      const idle = await read()
+      check(idle.some((v) => v.value === '14620 K'), `没有五位数色温：${idle.map((v) => v.value).join('、')}`)
+      await page.eval(`[...document.querySelectorAll('.inspector .slider-value')].find((e) => e.value === '14620 K').focus(), true`)
+      const focused = await read()
+      const audit = await page.eval(TEXT_AUDIT)
+      await page.shot(path.join(OUT, `editor-kelvin-${lang}.png`))
+      const cut = [...idle, ...focused].filter((v) => v.scroll > v.client)
+      check(cut.length === 0 && audit.overflow.length === 0, `被截掉：${JSON.stringify([...cut, ...audit.overflow])}`)
+      return idle.slice(0, 2)
+    })
+
+  await step('直方图：高光堆在相邻几格时，其余部分仍然看得出来', async () => {
+    // 右端相邻六格堆着一半像素，其余的平缓地分布在中间
+    const pile = `const bins = Array.from({ length: 256 }, (_, i) => (i >= 249 && i < 255 ? 80000 : Math.round(3000 * Math.exp(-(((i - 110) / 60) ** 2)))))
+      ${S}.editor.histogram = async () => ({ bins: 256, luminance: bins, red: bins, green: bins, blue: bins })`
+    await openPhoto('w3', { before: pile })
+    await sleep(400)
+    await page.shot(path.join(OUT, 'editor-histogram-pile.png'))
+    const heights = await page.eval(`(() => {
+      const c = document.querySelector('.histogram canvas'), { data } = c.getContext('2d').getImageData(0, 0, c.width, c.height)
+      return Array.from({ length: c.width }, (_, x) => { let n = 0; for (let y = 0; y < c.height; y++) if (data[(y * c.width + x) * 4 + 3] > 40) n++; return n / c.height })
+    })()`)
+    const at = (bin) => heights[Math.round((bin / 255) * (heights.length - 1))]
+    check(at(110) > 0.25, `中间调最高处只有画面高度的 ${Math.round(at(110) * 100)}%`)
+    check(at(252) > at(110), '堆积的地方应该仍然最高')
+    // 画布比外框高时，下半截被裁掉，矮的部分正好看不见
+    const [canvas, box] = await page.eval(`['.histogram canvas', '.histogram'].map((s) => document.querySelector(s).getBoundingClientRect().height)`)
+    check(canvas === box, `画布高 ${canvas}，外框高 ${box}，超出的部分看不见`)
+    return { mid: at(110), pile: at(252) }
+  })
+
+  await step('当前照片被筛掉后，下一张、上一张从它原来的位置接着走', async () => {
+    await openPhoto('w3')
+    // 三星以上：w3 自己打成一星，就不在胶片条里了
+    await page.eval(`(async () => { const { app } = ${S}; app.updateGrid({ minRating: 3, sort: 'name' }); await app.setRating('w3', 1); return true })()`)
+    await page.settle()
+    const strip = await page.eval(`[...document.querySelectorAll('.filmstrip-item')].map((e) => e.getAttribute('aria-label'))`)
+    const name = 'IMG_0003'
+    check(!strip.some((n) => n.startsWith(name)), 'w3 还在胶片条里')
+    const says = await page.eval(`document.querySelector('.editor > .sr-only').textContent`)
+    check(!/第 0 张/.test(says), `位置报成了：${says}`)
+    const numbered = strip.filter((n) => n.startsWith('IMG_')).sort()
+    const after = numbered.find((n) => n > name), prev = numbered.findLast((n) => n < name)
+    const title = `document.querySelector('.editor-title').textContent.trim()`
+    await page.eval(`document.activeElement?.blur(), true`)
+    await page.key('ArrowRight')
+    await page.settle()
+    const right = await page.eval(title)
+    check(right === after, `下一张应是 ${after}，实际 ${right}`)
+    await page.eval(`${S}.app.navigate({ name: 'editor', projectId: 'p-weekend', photoId: 'w3' }), true`)
+    await page.settle()
+    await page.key('ArrowLeft')
+    await page.settle()
+    const left = await page.eval(title)
+    check(left === (prev ?? 'IMG_0003.NEF'), `上一张应是 ${prev}，实际 ${left}`)
+    return { says, right, left }
+  })
+
+  await step('按住看原图：松开就回来；窗口失去焦点也回来', async () => {
+    await openPhoto('w2')
+    const showing = () => page.eval(`!!document.querySelector('.badge-before')`)
+    const p = await page.at('.editor-toolbar button[aria-label^="按住看原图"], .editor-toolbar button[aria-label^="看原图"]')
+    await page.mouse('mousePressed', p)
+    check(await showing(), '按下按钮没有显示原图')
+    await page.mouse('mouseReleased', p)
+    check(!(await showing()), '松开按钮还停在原图')
+    await page.mouse('mousePressed', p)
+    await page.mouse('mouseMoved', { x: p.x, y: p.y + 300 }, { button: 'left', buttons: 1 })
+    await page.mouse('mouseReleased', { x: p.x, y: p.y + 300 })
+    check(!(await showing()), '在按钮外面松开还停在原图')
+    await page.eval(`document.activeElement?.blur(), true`)
+    await page.key('\\', { phase: 'down' })
+    check(await showing(), '按住反斜杠没有显示原图')
+    await page.key('\\', { phase: 'up' })
+    check(!(await showing()), '松开反斜杠还停在原图')
+    await page.key('\\', { phase: 'down' })
+    await page.eval(`window.dispatchEvent(new Event('blur')), true`)
+    await sleep(100)
+    check(!(await showing()), '按着时窗口失去焦点，卡在了原图')
+    await page.key('\\', { phase: 'up' })
+  })
+
+  await step('滚轮以鼠标所在的位置为中心缩放', async () => {
+    await openPhoto('w3', { before: SPY })
+    // 鼠标下面是原图的哪一点（0～1）
+    const under = (g, p) => ({ x: g.region.x + ((p.x - g.x) / g.w) * g.region.width, y: g.region.y + ((p.y - g.y) / g.h) * g.region.height })
+    let g = await stage()
+    const p = { x: Math.round(g.x + g.w * 0.3), y: Math.round(g.y + g.h * 0.35) }
+    const want = under(g, p)
+    const log = []
+    for (const [n, deltaY] of [[1, -120], [2, -120], [3, -120], [4, 120], [5, -120]]) {
+      await page.mouse('mouseWheel', p, { deltaX: 0, deltaY })
+      await page.settle()
+      g = await stage()
+      const got = under(g, p)
+      log.push({ n, zoom: await page.eval(`document.querySelector('.zoom-readout').textContent.trim()`), x: +got.x.toFixed(4), y: +got.y.toFixed(4) })
+      // 允许两个屏幕像素的取整误差；画面还没铺满画布的方向是居中的，不检查
+      if (g.region.width < 1) check(Math.abs(got.x - want.x) <= (2 / g.w) * g.region.width + 1e-4, `第 ${n} 次后横向偏了：${JSON.stringify({ want, log })}`)
+      if (g.region.height < 1) check(Math.abs(got.y - want.y) <= (2 / g.h) * g.region.height + 1e-4, `第 ${n} 次后纵向偏了：${JSON.stringify({ want, log })}`)
+    }
+    check(g.region.width < 1 && g.region.height < 1, '没有放大到铺满画布，检查没有意义')
+    return { want, log }
+  })
+
+  await step('适合窗口时点放大一定变大、点缩小一定变小（小图也一样）', async () => {
+    const small = `{ const v = ${S}.backend.view, real = v.open; v.open = async (...a) => ({ ...(await real(...a)), width: 900, height: 600 }) }`
+    const out = {}
+    for (const [name, before] of [['大图', 'true'], ['小图', small]]) {
+      await openPhoto('w3', { before: `${SPY}; ${before}` })
+      const width = async () => { const g = await stage(); return g.w / g.region.width }
+      const press = async (label) => {
+        await page.eval(`document.querySelector('.editor-toolbar button[aria-label^="${label}"]').click(), true`)
+        await page.settle()
+        return width()
+      }
+      const fit = await width()
+      const bigger = await press('放大')
+      await press('适合窗口')
+      const smaller = await press('缩小')
+      out[name] = { fit: Math.round(fit), bigger: Math.round(bigger), smaller: Math.round(smaller) }
+      check(bigger > fit && smaller < fit, JSON.stringify(out))
+    }
+    return out
+  })
+
+  // 下面两步故意让页面出错：把它们产生的错误单独收起来，不算页面自己的错误
+  const mark = errors.length
+  const PHOTO_PATH = 'D:\\Photos\\someone\\IMG_0001.CR3'
+  await step('渲染出错：显示出错页，说得清、能重新载入；日志里没有路径和照片名', async () => {
+    for (const lang of ['zh-CN', 'en']) {
+      await page.fresh('#/grid/p-weekend', { lang })
+      await page.eval(`Number.prototype.toLocaleString = () => { throw new TypeError(${JSON.stringify(`坏了 ${PHOTO_PATH}`)}) }, true`)
+      await page.eval(`${S}.app.navigate({ name: 'home' }), true`)
+      await sleep(400)
+      await page.shot(path.join(OUT, `crash-${lang}.png`))
+      const text = await page.eval('document.body.innerText.trim()')
+      check(text.length > 0, '窗口空白')
+      check(!text.includes('IMG_0001'), '出错页上有照片名')
+      if (lang === 'en') check(!/[\u3400-\u9fff]/.test(text), `英文出错页有中文：${text}`)
+      const audit = await page.eval(TEXT_AUDIT)
+      check(audit.overflow.length === 0, JSON.stringify(audit.overflow))
+      for (let i = 0; i < 5 && !(await page.eval(`document.activeElement?.tagName === 'BUTTON'`)); i++) await page.key('Tab')
+      await page.key('Enter')
+      await page.waitFor(`${S}?.app.state.ready === true && !!document.querySelector('.home')`, 15000, '重新载入后回到首页')
+    }
+    const log = errors.splice(mark)
+    check(log.length > 0, '没有记日志')
+    check(!log.some((l) => /someone|IMG_0001|[A-Za-z]:\\/.test(l)), `日志里有路径或照片名：${log.join(' | ')}`)
+    return log
+  })
+  await step('没人接住的异常也记一条日志，页面照常', async () => {
+    await page.fresh('#/')
+    await page.eval(`setTimeout(() => { throw new RangeError(${JSON.stringify(PHOTO_PATH)}) }), void Promise.reject(new TypeError(${JSON.stringify(PHOTO_PATH)})), true`)
+    await sleep(300)
+    check(await page.eval(`!!document.querySelector('.home')`), '页面没了')
+    // 浏览器自己也会报一次（带原文），只看界面记的那几条
+    const log = errors.splice(mark).filter((l) => l.startsWith('界面出错'))
+    check(log.some((l) => l.includes('RangeError')) && log.some((l) => l.includes('TypeError')), `记下的是：${log.join(' | ')}`)
+    check(!log.some((l) => /someone|IMG_0001/.test(l)), '日志里有路径或照片名')
+    return log
+  })
+  errors.splice(mark)
+  report.editor = { steps, pass: steps.length === 10 && steps.every((s) => s.pass) }
+}
+
 async function taskPerf(page, report) {
   await page.viewport(1600, 1000)
   await page.fresh('#/grid/p-family', { lang: 'zh-CN', theme: 'dark' })
@@ -716,6 +958,7 @@ try {
   if (tasks.includes('keyboard')) await taskKeyboard(page, report)
   if (tasks.includes('keyboard')) await taskFolders(page, report)
   if (tasks.includes('keyboard')) await taskHome(page, report)
+  if (tasks.includes('editor')) await taskEditor(page, report, errors)
   if (tasks.includes('perf')) await taskPerf(page, report)
   if (tasks.includes('mock')) await taskMock(page, report)
 } finally {
@@ -728,6 +971,6 @@ try {
   await sleep(500)
   await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }).catch(() => {})
 }
-const failed = [report.text && !report.text.pass && 'text', report.keyboard && !report.keyboard.pass && 'keyboard', report.folders && !report.folders.pass && 'folders', report.home && !report.home.pass && 'home', errors.length && 'page-errors'].filter(Boolean)
-console.log(JSON.stringify({ out: OUT, text: report.text?.pass, cjk: report.text?.cjkResidue.length, overflow: report.text?.overflow.length, keyboard: report.keyboard?.pass, folders: report.folders?.pass, home: report.home?.pass, idle: report.perf?.idle, perf: report.perf?.passes?.map((p) => ({ p95: p.p95, cells: p.maxCells, heap: p.after.heapMB })), uiOnly: report.perf?.uiOnly?.map((p) => ({ p50: p.p50, p95: p.p95, worst: p.worst })), pageErrors: errors.length }, null, 1))
+const failed = [report.text && !report.text.pass && 'text', report.keyboard && !report.keyboard.pass && 'keyboard', report.folders && !report.folders.pass && 'folders', report.home && !report.home.pass && 'home', report.editor && !report.editor.pass && 'editor', errors.length && 'page-errors'].filter(Boolean)
+console.log(JSON.stringify({ out: OUT, text: report.text?.pass, cjk: report.text?.cjkResidue.length, overflow: report.text?.overflow.length, keyboard: report.keyboard?.pass, folders: report.folders?.pass, home: report.home?.pass, editor: report.editor?.pass, idle: report.perf?.idle, perf: report.perf?.passes?.map((p) => ({ p95: p.p95, cells: p.maxCells, heap: p.after.heapMB })), uiOnly: report.perf?.uiOnly?.map((p) => ({ p50: p.p50, p95: p.p95, worst: p.worst })), pageErrors: errors.length }, null, 1))
 process.exit(failed.length ? 1 : 0)
