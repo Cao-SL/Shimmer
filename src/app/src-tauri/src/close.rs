@@ -57,6 +57,11 @@ impl Closing {
         if s.closing { Step::Wait } else { Step::Now }
     }
 
+    /// 有内容写不进去，这次没有关：下次点关闭重新来
+    fn refused(&self) {
+        self.lock().closing = false;
+    }
+
     fn ready(&self) {
         self.lock().ready = true;
         self.changed.notify_all();
@@ -70,16 +75,19 @@ impl Closing {
     }
 }
 
-fn close_projects<R: Runtime>(window: &Window<R>) {
-    if let Some(p) = window.try_state::<Projects>() {
-        p.close_all();
-    }
+/// 写完并关掉所有项目；有内容写不进去、窗口先不能关时返回假
+fn close_projects<R: Runtime>(window: &Window<R>) -> bool {
+    window.try_state::<Projects>().is_none_or(|p| p.close_window())
 }
 
 pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
     match event {
         WindowEvent::CloseRequested { api, .. } => match window.state::<Closing>().begin() {
-            Step::Now => close_projects(window),
+            Step::Now => {
+                if !close_projects(window) {
+                    api.prevent_close();
+                }
+            }
             Step::Already => api.prevent_close(),
             Step::Wait => {
                 api.prevent_close();
@@ -89,14 +97,21 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
                     if !window.state::<Closing>().wait(LIMIT) {
                         log::warn!("关窗口：界面没有在 {} 秒内写完，不再等", LIMIT.as_secs());
                     }
-                    close_projects(&window);
+                    if !close_projects(&window) {
+                        window.state::<Closing>().refused();
+                        return;
+                    }
                     if let Err(e) = window.destroy() {
                         log::error!("关窗口失败：{e}");
                     }
                 });
             }
         },
-        WindowEvent::Destroyed => close_projects(window),
+        WindowEvent::Destroyed => {
+            if let Some(p) = window.try_state::<Projects>() {
+                p.close_all();
+            }
+        }
         _ => {}
     }
 }

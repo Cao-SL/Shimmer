@@ -17,7 +17,7 @@ pub use edits::{PhotoVariants, SharedEngine, VariantView};
 pub use sync::{FolderItem, OtherItem, ProjectScanEvent};
 
 use crate::{
-    ErrorKind, Fs, IoError, IoErrorView, Op, Opts, ProjectLock, SourcePath, WritableRoot,
+    ErrorKind, Fs, IoError, IoErrorView, Op, Opts, ProjectLock, SourcePath, WritablePath, WritableRoot,
     fingerprint::{Identity, PhotoState, compare, pending},
     lock::LockOutcome,
     scan::{EntryKind, classify_name},
@@ -37,7 +37,10 @@ use shimmer_contract::{
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, Weak},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, RwLock, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::JoinHandle,
     time::{Duration, Instant},
 };
@@ -184,6 +187,31 @@ impl std::fmt::Display for ProjectError {
     }
 }
 
+/// 关闭时有内容没能写进磁盘。**项目还开着**（[`Project::close`]）：内容还在内存里、项目锁还拿着、自动保存继续重试，
+/// 可以再关一次；[`Project::close_anyway`] 返回它时项目已经关掉，这些内容丢了。
+///
+/// `Display` 不带路径，可以写日志；`error.path` 只给界面用。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseError {
+    pub project_id: String,
+    /// 项目描述没写进去：照片列表、星级、旗标、修法名称和当前修法
+    pub unsaved_project: bool,
+    /// 编辑没写进去的照片
+    pub unsaved_photos: Vec<String>,
+    /// 第一个出错的原因
+    pub error: IoErrorView,
+}
+
+impl std::fmt::Display for CloseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let project = if self.unsaved_project { "项目描述和 " } else { "" };
+        write!(f, "{project}{} 张照片的编辑没能写进磁盘（{}）", self.unsaved_photos.len(), self.error.kind.label())
+    }
+}
+
+impl std::error::Error for CloseError {}
+
 /// 照片的状态。只在内存里，不写进项目描述（契约里没有这个字段）；打开项目后、扫描核对之前是 `ok`。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -267,7 +295,7 @@ pub struct ProjectSummary {
 pub enum ProjectEvent {
     /// 一张照片的状态变了
     PhotoStatus { project_id: String, photo_id: String, status: PhotoStatus, reason: Option<ErrorKind> },
-    /// 自动保存失败（会自动重试；数据还在内存里）
+    /// 保存失败（数据还在内存里）。写盘出错会自动重试；内容不合契约（分类 `other`）不自动重试
     SaveFailed { project_id: String, error: IoErrorView },
     /// 之前失败的保存已经写成功
     SaveRecovered { project_id: String },
@@ -275,6 +303,45 @@ pub enum ProjectEvent {
 
 type Listener = Arc<dyn Fn(ProjectEvent) + Send + Sync>;
 type OpenProjects = HashMap<String, (Weak<Shared>, Weak<Owner>)>;
+
+/// 本进程里打开的项目，按项目包的位置登记。跟着 [`Fs`] 走：用同一个 [`Fs`] 建的几个 [`Library`] 共用一份。
+#[derive(Default)]
+pub(crate) struct OpenTable {
+    open: Mutex<OpenProjects>,
+    /// 正在打开的项目包：同一个项目包一次只由一处打开，后来的等它打开完
+    opening: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+}
+
+impl OpenTable {
+    /// 同一个项目包的打开过程拿着同一把锁。
+    fn gate(&self, pkg_key: &str) -> Arc<Mutex<()>> {
+        let mut g = lock(&self.opening);
+        g.retain(|_, m| Arc::strong_count(m) > 1);
+        g.entry(pkg_key.to_owned()).or_default().clone()
+    }
+
+    /// 登记着的（包括正在关闭、还没放掉项目锁的）。
+    fn get(&self, pkg_key: &str) -> Option<(Arc<Shared>, Weak<Owner>)> {
+        let mut open = lock(&self.open);
+        open.retain(|_, (s, _)| s.strong_count() > 0);
+        open.get(pkg_key).and_then(|(s, o)| Some((s.upgrade()?, o.clone())))
+    }
+
+    /// 照片来源是这个文件夹、还没关掉的项目的项目包位置；`dir` 里的优先。
+    fn package_of_folder(&self, folder_key: &str, dir: &Path) -> Option<PathBuf> {
+        // 先放掉表的锁再看各个项目的状态
+        let all: Vec<Arc<Shared>> = lock(&self.open).values().filter_map(|(s, _)| s.upgrade()).collect();
+        let is_source =
+            |s: &PhotoSource| s.kind == PhotoSourceKind::Folder && path_key(Path::new(&s.path)) == folder_key;
+        let mut found: Vec<PathBuf> = all
+            .iter()
+            .filter(|s| !s.is_closed() && lock(&s.state).file.sources.iter().any(is_source))
+            .map(|s| s.root.path().to_path_buf())
+            .collect();
+        found.sort_by_key(|p| p.parent() != Some(dir));
+        found.into_iter().next()
+    }
+}
 
 // ---------------------------------------------------------------- 项目库
 
@@ -284,8 +351,6 @@ pub struct Library {
     fs: Fs,
     cfg: Arc<LibraryConfig>,
     thumbs: Option<Thumbs>,
-    /// 本进程里已经打开的项目：再次打开同一个项目包时给同一个（否则会被自己的项目锁挡成只读）
-    open: Arc<Mutex<OpenProjects>>,
 }
 
 #[derive(Clone)]
@@ -298,7 +363,12 @@ impl Library {
     pub fn new(fs: Fs, cfg: LibraryConfig) -> Self {
         // 项目目录是程序自己的：用户打开包含它的文件夹（"文档"、主目录、盘根）后，项目照样能保存
         fs.own_dir(&cfg.projects_dir);
-        Self { fs, cfg: Arc::new(cfg), thumbs: None, open: Arc::default() }
+        Self { fs, cfg: Arc::new(cfg), thumbs: None }
+    }
+
+    /// 本进程里已经打开的项目：再次打开同一个项目包时给同一个（否则会被自己的项目锁挡成只读）。
+    fn table(&self) -> &OpenTable {
+        &self.fs.inner.opened
     }
 
     /// 接上缩略图缓存和解码器（解码器由内核 N06 提供；没有时取缩略图返回错误）。
@@ -336,6 +406,7 @@ impl Library {
     }
 
     /// 打开文件夹：第一次打开时建立项目，之后得到同一个项目。打开的是 `.shimmer` 项目包时按项目打开。
+    /// 这个文件夹的项目正开着时，不管项目包放在哪里（例如之后改过项目存放位置）都给正开着的那一个。
     /// 只读入项目描述，不扫描；扫描用 [`Project::scan`]。
     pub fn open_folder(&self, folder: &SourcePath) -> Result<Project, OpenError> {
         if is_package(folder.as_path()) {
@@ -354,6 +425,9 @@ impl Library {
         }
         self.fs.protect_source(folder);
         let key = path_key(folder.as_path());
+        if let Some(pkg) = self.table().package_of_folder(&key, &self.cfg.projects_dir) {
+            return self.open_package(&pkg, None);
+        }
         for n in 0..16 {
             let pkg = self.package_for_folder(folder, n);
             let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "根目录".into());
@@ -421,15 +495,11 @@ impl Library {
     /// 打开（必要时建立）项目包。`create` 为 None 时项目描述必须已经存在。
     fn open_package(&self, pkg: &Path, create: Option<(String, PhotoSource)>) -> Result<Project, OpenError> {
         let pkg_key = path_key(pkg);
-        {
-            let mut open = lock(&self.open);
-            open.retain(|_, (s, o)| s.strong_count() > 0 && o.strong_count() > 0);
-            if let Some((s, o)) = open.get(&pkg_key)
-                && let (Some(shared), Some(owner)) = (s.upgrade(), o.upgrade())
-                && !lock(&shared.state).closing
-            {
-                return Ok(Project { shared, owner });
-            }
+        // 从查表到登记，同一个项目包只让一处走：两处同时第一次打开时，后来的等先来的登记好，拿到同一个项目
+        let gate = self.table().gate(&pkg_key);
+        let _opening = lock(&gate);
+        if let Some(p) = self.already_open(&pkg_key)? {
+            return Ok(p);
         }
         let root = WritableRoot::project_package(pkg);
         let fs = &self.fs;
@@ -471,7 +541,10 @@ impl Library {
             Ok(b) => Some(String::from_utf8(b).map_err(|_| {
                 OpenError::new(OpenErrorCode::Unreadable, "项目描述（project.json）不是 UTF-8 文本，没有改动它")
             })?),
-            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                confirm_missing(fs, &project_path).map_err(|e| OpenError::io(&e, "读不了项目描述"))?;
+                None
+            }
             Err(e) => return Err(OpenError::io(&e, "读不了项目描述")),
         };
         let mut file_access = Access::Editable;
@@ -517,18 +590,19 @@ impl Library {
             }
             Access::Editable => None,
         });
-        // 哪些照片已经有自己的目录（编辑过）：列一次 photos/
-        let mut has_dir = HashSet::new();
-        if let Ok(photos_dir) = root.join(layout::PHOTOS_DIR)
-            && let Ok(items) = fs.list_dir(&photos_dir, o()).wait()
-        {
-            has_dir.extend(
-                items
-                    .into_iter()
-                    .filter(|i| i.kind == crate::FileKind::Dir)
-                    .map(|i| i.name.to_string_lossy().into_owned()),
-            );
-        }
+        // 哪些照片已经有自己的目录（编辑过）：列一次 photos/。不在这里面的照片直接当成没编辑过、不读磁盘，
+        // 所以列不出来时不能当成"都没编辑过"（一改就会把原来的编辑整个盖掉）：只有确实没有这个目录才算空，
+        // 其他错误一律打不开。目录项不管是什么种类都算有（例如符号链接），由读编辑文件时判断
+        let photos_dir = root.join(layout::PHOTOS_DIR).map_err(|e| OpenError::io(&e, "项目包路径不对"))?;
+        let has_dir: HashSet<String> = match fs.list_dir(&photos_dir, o()).wait() {
+            Ok(items) => items.into_iter().map(|i| i.name.to_string_lossy().into_owned()).collect(),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                confirm_missing(fs, &photos_dir)
+                    .map_err(|e| OpenError::io(&e, "读不了照片的编辑目录，没有打开项目，也没有改动它"))?;
+                HashSet::new()
+            }
+            Err(e) => return Err(OpenError::io(&e, "读不了照片的编辑目录，没有打开项目，也没有改动它")),
+        };
         let project = Project::start(
             self.clone(),
             root,
@@ -543,7 +617,7 @@ impl Library {
                 dirty_photos: HashMap::new(),
                 retry_after: None,
                 save_failed: false,
-                closing: false,
+                rejected: HashSet::new(),
                 added: Vec::new(),
                 took_over_lock: took_over,
                 file,
@@ -563,9 +637,67 @@ impl Library {
                 return Err(OpenError::io(&e, "写不了项目描述"));
             }
         }
-        lock(&self.open).insert(pkg_key, (Arc::downgrade(&project.shared), Arc::downgrade(&project.owner)));
+        let entry = (Arc::downgrade(&project.shared), Arc::downgrade(&project.owner));
+        lock(&self.table().open).insert(pkg_key, entry);
         Ok(project)
     }
+
+    /// 本进程里已经打开的这个项目。正在关闭时等它关完：关好了返回 None（重新打开），没关成（有内容写不进去）
+    /// 时项目还开着，就给它。不等就打开会被自己的项目锁挡成只读，还可能读到没写完的内容。
+    fn already_open(&self, pkg_key: &str) -> Result<Option<Project>, OpenError> {
+        const POLL: Duration = Duration::from_millis(5);
+        let mut closed_at: Option<Instant> = None;
+        while let Some((shared, owner)) = self.table().get(pkg_key) {
+            if !shared.is_closed() {
+                match owner.upgrade() {
+                    Some(owner) => {
+                        let p = Project { shared, owner };
+                        if !p.shared.closing() {
+                            return Ok(Some(p));
+                        }
+                        drop(lock(&p.owner.close_lock));
+                    }
+                    // 最后一份刚被丢掉，正在收尾
+                    None => std::thread::sleep(POLL),
+                }
+                continue;
+            }
+            if lock(&shared.lock).is_none() {
+                break;
+            }
+            // 已经关了，但有一次改名还卡在系统里，项目锁要等它结束才放（见 `Shared::release_lock`）
+            let since = *closed_at.get_or_insert_with(Instant::now);
+            if since.elapsed() > self.fs.config().default_timeout {
+                let e = IoError::new(ErrorKind::Timeout, Op::Lock, Some(shared.root.path().to_path_buf()), "");
+                return Err(OpenError::io(&e, "这个项目上一次的写入还没有结束，请稍后再打开"));
+            }
+            std::thread::sleep(POLL);
+        }
+        Ok(None)
+    }
+}
+
+/// 项目包里的一项报"不存在"时，核实它是真的没有，而不是整个项目包暂时不见了
+/// （盘被拔掉、共享目录断开时，系统对里面的每个文件都报"不存在"）。
+///
+/// 从它的上一级往上找第一个列得出来的目录：里面确实没有这一项才返回 `Ok`；里面有、列目录出别的错、
+/// 或者连项目包都不见了，都返回错误，调用方不能把它当成"还没有、可以新建"。
+pub(crate) fn confirm_missing(fs: &Fs, path: &WritablePath) -> Result<(), IoError> {
+    let gone = |detail: &str| {
+        Err(IoError::new(ErrorKind::Offline, Op::ListDir, Some(path.as_path().to_path_buf()), detail.to_owned()))
+    };
+    let mut cur = path.clone();
+    while let Some(parent) = cur.parent() {
+        match fs.list_dir(&parent, Opts::default()).wait() {
+            Ok(items) if items.iter().any(|i| Some(i.name.as_os_str()) == cur.file_name()) => {
+                return gone("目录里有这一项，却打不开");
+            }
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => cur = parent,
+            Err(e) => return Err(e),
+        }
+    }
+    gone("项目包暂时不见了")
 }
 
 fn new_project_file(name: String, source: PhotoSource) -> ProjectFile {
@@ -640,10 +772,29 @@ pub(crate) struct State {
     pub(crate) dirty_project: Option<Instant>,
     pub(crate) dirty_photos: HashMap<String, Instant>,
     pub(crate) retry_after: Option<Instant>,
+    /// 有保存失败还没告诉界面已经恢复
     pub(crate) save_failed: bool,
-    pub(crate) closing: bool,
+    /// 内容不合契约、没写进去的（不自动重试；再次改动、`flush`、关闭时再试）
+    pub(crate) rejected: HashSet<save::Target>,
     added: Vec<String>,
     took_over_lock: bool,
+}
+
+impl State {
+    /// 还没写进磁盘的：项目描述、照片编号（排好序）。先调 [`Shared::take_external_marks`]。
+    pub(crate) fn unsaved(&self) -> (bool, Vec<String>) {
+        let mut project = self.dirty_project.is_some();
+        let mut photos: HashSet<&String> = self.dirty_photos.keys().collect();
+        for t in &self.rejected {
+            match t {
+                save::Target::Project => project = true,
+                save::Target::Photo(id) => _ = photos.insert(id),
+            }
+        }
+        let mut photos: Vec<String> = photos.into_iter().cloned().collect();
+        photos.sort();
+        (project, photos)
+    }
 }
 
 pub(crate) struct Shared {
@@ -659,8 +810,16 @@ pub(crate) struct Shared {
     pub(crate) external_marks: Mutex<HashMap<String, Instant>>,
     listener: RwLock<Option<Listener>>,
     lock: Mutex<Option<ProjectLock>>,
+    /// 正在关闭或已经关闭：修改都拒绝。只在拿着 `state` 的锁时改，所以拿着它判断时不会变；
+    /// 关闭失败（有内容写不进去）时改回来
+    closing: AtomicBool,
+    /// 已经关闭：写完了、放掉了项目锁，之后一律不写盘。不用锁，拿着引擎锁时也可以看
+    closed: AtomicBool,
     project_id: String,
 }
+
+/// 关闭之后再改时的说明。
+pub(crate) const CLOSED_MESSAGE: &str = "项目已经关闭，改动不会再保存";
 
 impl Shared {
     pub(crate) fn emit(&self, ev: ProjectEvent) {
@@ -673,6 +832,43 @@ impl Shared {
     /// 是否拿着锁（没有锁时什么都不写）。
     pub(crate) fn locked_out(&self) -> bool {
         matches!(&self.read_only, Some(r) if r.reason == ReadOnlyKind::Locked)
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    /// 正在关闭或已经关闭。
+    pub(crate) fn closing(&self) -> bool {
+        self.closing.load(Ordering::Acquire)
+    }
+
+    fn set_closing(&self, v: bool) {
+        let _st = lock(&self.state);
+        self.closing.store(v, Ordering::Release);
+    }
+
+    /// 放掉项目锁。项目包里还有卡住的改名时等它结束再放：它以后才落地，放早了会盖掉下一个持有者写的内容。
+    fn release_lock(self: &Arc<Self>) {
+        if !self.lib.fs.inner.commits.pending_under(self.root.path()) {
+            if let Some(l) = lock(&self.lock).take() {
+                l.release();
+            }
+            return;
+        }
+        log::warn!("项目关了，但还有一次改名卡在系统里，等它结束再放项目锁");
+        let sh = self.clone();
+        let wait = move || {
+            while sh.lib.fs.inner.commits.pending_under(sh.root.path()) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if let Some(l) = lock(&sh.lock).take() {
+                l.release();
+            }
+        };
+        if let Err(e) = std::thread::Builder::new().name("shimmer-unlock".into()).spawn(wait) {
+            log::error!("建不了等待改名结束的线程，项目锁要到程序退出才放：{:?}", e.kind());
+        }
     }
 
     pub(crate) fn mark_project(&self, st: &mut State) {
@@ -724,37 +920,76 @@ impl Shared {
 struct Owner {
     shared: Arc<Shared>,
     saver: Mutex<Option<JoinHandle<()>>>,
+    /// 关闭的全过程都拿着：后来的 `close` 等先来的写完再返回
+    close_lock: Mutex<()>,
 }
 
 impl Drop for Owner {
     fn drop(&mut self) {
-        self.close();
+        // 没有人能接着重试了，只能记日志。要知道写没写成，请先调 `Project::close`
+        if let Err(e) = self.close(true) {
+            log::error!("丢掉项目时{e}");
+        }
     }
 }
 
 impl Owner {
-    fn close(&self) {
-        {
-            let mut st = lock(&self.shared.state);
-            if st.closing {
-                return;
-            }
-            st.closing = true;
+    /// 返回 `Ok` 时改动都在磁盘上、项目锁已经放掉；几处同时关闭时后来的等先来的结束。
+    /// 有内容写不进去时返回错误：`anyway` 为假时项目恢复成开着的样子（内容、项目锁、自动保存都在），
+    /// 为真时照样关掉，那些内容就没了。
+    fn close(&self, anyway: bool) -> Result<(), CloseError> {
+        let sh = &self.shared;
+        let _closing = lock(&self.close_lock);
+        if sh.is_closed() {
+            return Ok(());
         }
-        self.shared.wake.notify_all();
+        sh.set_closing(true);
+        sh.wake.notify_all();
         if let Some(t) = lock(&self.saver).take() {
             let _ = t.join();
         }
-        if let Err(e) = save::save_due(&self.shared, true) {
-            log::error!("关闭项目时有改动没能写盘：{e}");
-        }
-        if let Some(l) = lock(&self.shared.lock).take() {
-            l.release();
+        let mut again = 2;
+        loop {
+            let r = save::save_due(sh, true);
+            // 等正在写的 `flush` 写完再判断和放项目锁；之后的 `flush` 看到 closed，不再写盘
+            let _order = lock(&sh.save_lock);
+            let (unsaved_project, unsaved_photos) = {
+                let mut st = lock(&sh.state);
+                sh.take_external_marks(&mut st);
+                if sh.locked_out() { (false, Vec::new()) } else { st.unsaved() }
+            };
+            let mut result = Ok(());
+            if unsaved_project || !unsaved_photos.is_empty() {
+                let error = match r {
+                    // 写的时候又记下了新的改动（关闭之前就拿到引擎的一方）：再写一遍
+                    Ok(_) if again > 0 => {
+                        again -= 1;
+                        continue;
+                    }
+                    Ok(_) => IoError::new(ErrorKind::Busy, Op::Write, None, "一直有新的改动"),
+                    Err(e) => e,
+                };
+                let project_id = sh.project_id.clone();
+                let e = CloseError { project_id, unsaved_project, unsaved_photos, error: (&error).into() };
+                if !anyway {
+                    log::error!("关闭项目时{e}：{error}。项目留着没关");
+                    sh.set_closing(false);
+                    *lock(&self.saver) = Project::spawn_saver(sh);
+                    return Err(e);
+                }
+                result = Err(e);
+            }
+            sh.closed.store(true, Ordering::Release);
+            sh.release_lock();
+            return result;
         }
     }
 }
 
 /// 打开的项目。可以克隆，克隆的是同一个；最后一个放下时自动保存并释放锁（也可以调 [`Project::close`]）。
+///
+/// 只丢掉自己手里的这一份（`drop`）不等于已经关闭：扫描进行中时扫描线程也拿着一份，别处也可能还有克隆。
+/// 要确定改动已经写完、项目锁已经放掉，请调 [`Project::close`]。
 #[derive(Clone)]
 pub struct Project {
     pub(crate) shared: Arc<Shared>,
@@ -786,14 +1021,20 @@ impl Project {
             external_marks: Mutex::default(),
             listener: RwLock::new(None),
             lock: Mutex::new(lock),
+            closing: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
         });
-        let saver = if shared.locked_out() {
-            None
-        } else {
-            let s = shared.clone();
-            std::thread::Builder::new().name("shimmer-autosave".into()).spawn(move || save::saver_loop(s)).ok()
-        };
-        Self { owner: Arc::new(Owner { shared: shared.clone(), saver: Mutex::new(saver) }), shared }
+        let saver = Mutex::new(Self::spawn_saver(&shared));
+        let owner = Owner { shared: shared.clone(), saver, close_lock: Mutex::default() };
+        Self { owner: Arc::new(owner), shared }
+    }
+
+    fn spawn_saver(shared: &Arc<Shared>) -> Option<JoinHandle<()>> {
+        if shared.locked_out() {
+            return None;
+        }
+        let s = shared.clone();
+        std::thread::Builder::new().name("shimmer-autosave".into()).spawn(move || save::saver_loop(s)).ok()
     }
 
     pub(crate) fn with_state<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
@@ -903,13 +1144,23 @@ impl Project {
         }
     }
 
+    /// 改项目描述：只读或已经关闭时拒绝。关没关和改动在同一把锁里判断，所以改成功的一定赶得上关闭时的那次写盘。
+    fn change_project<R>(&self, f: impl FnOnce(&mut State) -> Result<R, ProjectError>) -> Result<R, ProjectError> {
+        self.check_project_writable()?;
+        self.with_state(|st| {
+            if self.shared.closing() {
+                return Err(ProjectError::new(ProjectErrorCode::ReadOnly, CLOSED_MESSAGE));
+            }
+            f(st)
+        })
+    }
+
     /// 星级 0～5。
     pub fn set_rating(&self, photo: &str, rating: u8) -> Result<(), ProjectError> {
         if rating > 5 {
             return Err(ProjectError::new(ProjectErrorCode::InvalidValue, "星级应为 0～5"));
         }
-        self.check_project_writable()?;
-        self.with_state(|st| {
+        self.change_project(|st| {
             let p = Self::photo_mut(st, photo)?;
             if p.rating != rating {
                 p.rating = rating;
@@ -920,8 +1171,7 @@ impl Project {
     }
 
     pub fn set_flag(&self, photo: &str, flag: PhotoFlag) -> Result<(), ProjectError> {
-        self.check_project_writable()?;
-        self.with_state(|st| {
+        self.change_project(|st| {
             let p = Self::photo_mut(st, photo)?;
             if p.flag != flag {
                 p.flag = flag;
@@ -937,7 +1187,7 @@ impl Project {
         let src = self.photo_path(photo).ok_or_else(|| ProjectError::unknown_photo(photo))?;
         let fp =
             self.shared.lib.fs.quick_fingerprint(&src, Opts::default()).wait().map_err(|e| ProjectError::io(&e))?;
-        self.with_state(|st| {
+        self.change_project(|st| {
             let p = Self::photo_mut(st, photo)?;
             p.fingerprint = merge_fingerprint(&p.fingerprint, fp);
             self.shared.mark_project(st);
@@ -969,7 +1219,7 @@ impl Project {
         };
         if identity != Identity::Different {
             fs.protect_source(new_path);
-            self.with_state(|st| {
+            self.change_project(|st| {
                 let new_key = path_key(new_path.as_path());
                 if st.paths.get(&new_key).is_some_and(|other| other != photo) {
                     return Err(ProjectError::new(ProjectErrorCode::InvalidValue, "新位置上的照片已经在项目里"));
@@ -984,7 +1234,7 @@ impl Project {
                 st.paths.insert(new_key, photo.to_owned());
                 self.shared.mark_project(st);
                 self.shared.set_status(st, photo, PhotoStatus::Ok, None);
-                Ok::<_, ProjectError>(())
+                Ok(())
             })?;
         }
         Ok(identity)
@@ -1123,22 +1373,46 @@ impl Project {
             .map_err(|e| ProjectError::io(&e))
     }
 
-    /// 马上写完所有未保存的改动。
+    /// 马上写完所有未保存的改动。正在写的那一次也会等它写完。返回 `Ok` 就是全都在磁盘上了；
+    /// 已经关闭、还有没写进去的改动时返回错误。
     pub fn flush(&self) -> Result<(), IoError> {
         save::save_due(&self.shared, true).map(|_| ())
     }
 
-    /// 有没有还没写盘的改动。
+    /// 有没有还没开始写盘的改动。**写盘一开始就变成 `false`**（写失败会变回来），
+    /// 所以不能用它判断"已经写到磁盘上了"；要确定写完请用 [`Project::flush`] 或 [`Project::close`]。
     pub fn has_unsaved(&self) -> bool {
         self.with_state(|st| {
             self.shared.take_external_marks(st);
-            st.dirty_project.is_some() || !st.dirty_photos.is_empty()
+            st.dirty_project.is_some() || !st.dirty_photos.is_empty() || !st.rejected.is_empty()
         })
     }
 
-    /// 关闭：写完未保存的改动、停掉自动保存、释放锁。之后这个项目（和它的克隆）不再写盘。
-    pub fn close(&self) {
-        self.owner.close();
+    /// 关闭：写完未保存的改动、停掉自动保存、释放锁。之后这个项目（和它的克隆）不再写盘，修改都返回 `readOnly`。
+    /// 别处正在关闭时等它结束再返回。不能在事件回调里调用（会死锁）。
+    ///
+    /// 有内容写不进去时返回错误，**项目还开着**：内容还在内存里、还能改、自动保存继续重试，可以过一会儿再关；
+    /// 用户决定放弃这些内容时用 [`Project::close_anyway`]。
+    pub fn close(&self) -> Result<(), CloseError> {
+        self.owner.close(false)
+    }
+
+    /// 再写一次，然后不管写没写成都关掉。返回错误时，里面列出的内容丢了。
+    /// 有一次改名卡在系统里时，项目锁等它结束才放（免得它晚到、盖掉下一个持有者写的内容）。
+    pub fn close_anyway(&self) -> Result<(), CloseError> {
+        self.owner.close(true)
+    }
+
+    /// 正在关闭：已经开始、还没关完。这时修改都返回 `readOnly`；关完后 [`Project::is_closed`] 变成真，
+    /// 关不成（有内容写不进去）时两个都是假。要重新打开正在关闭的项目，直接用 [`Library`] 打开同一个项目包，它会等。
+    /// 不拿任何锁，拿着引擎锁时也可以调。
+    pub fn is_closing(&self) -> bool {
+        self.shared.closing() && !self.shared.is_closed()
+    }
+
+    /// 已经关闭，不再写盘。不拿任何锁，拿着引擎锁时也可以调。
+    pub fn is_closed(&self) -> bool {
+        self.shared.is_closed()
     }
 }
 

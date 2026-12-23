@@ -108,7 +108,7 @@ pub enum PhotoState {
     Unreadable { reason: ErrorKind },
 }
 
-/// 检查结果：状态，以及能读到时的当前指纹（用来更新修改时间等）。
+/// 检查结果：状态，以及当前指纹（用来更新修改时间等）。读不全、说不准时没有当前指纹，调用方不要改动记下的指纹。
 #[derive(Clone, Debug)]
 pub struct PhotoCheck {
     pub state: PhotoState,
@@ -202,12 +202,17 @@ impl Fs {
             };
             let mut identity = compare(&stored, &current);
             let mut current = current;
-            if identity == Identity::Likely
-                && stored.full_hash.is_some()
-                && let Ok(full) = fs.full_hash(&src, inner_opts).wait()
-            {
-                current.full_hash = Some(full);
-                identity = compare(&stored, &current);
+            if identity == Identity::Likely && stored.full_hash.is_some() {
+                match fs.full_hash(&src, inner_opts).wait() {
+                    Ok(full) => {
+                        current.full_hash = Some(full);
+                        identity = compare(&stored, &current);
+                    }
+                    Err(e) if e.kind() == ErrorKind::Cancelled => return Err(e),
+                    // 没能确认：结论停在"很可能"，也不给当前指纹。给了的话调用方会记下新的修改时间、
+                    // 丢掉原来的完整哈希，以后就再也认不出内容换过
+                    Err(_) => return Ok(PhotoCheck { state: PhotoState::Online { identity }, current: None }),
+                }
             }
             let state =
                 if identity == Identity::Different { PhotoState::Replaced } else { PhotoState::Online { identity } };

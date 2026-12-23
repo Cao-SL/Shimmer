@@ -273,7 +273,7 @@ pub(crate) fn is_within(path: &Path, dir: &Path) -> bool {
 }
 
 /// 把路径规整成用于比较的路径段（见 [`is_within`]）。
-fn path_segments(path: &Path) -> Vec<String> {
+pub(crate) fn path_segments(path: &Path) -> Vec<String> {
     let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let windows = std::env::consts::OS == "windows";
     let mut out: Vec<String> = Vec::new();

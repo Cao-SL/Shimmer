@@ -14,6 +14,7 @@
 //! 平台无关：平台的系统错误码表由 `shimmer-platform` 提供，应用启动时通过 [`FsConfig::os_error_classifier`] 装上；
 //! 判断"隐藏"属性的办法也一样（[`FsConfig::hidden_attribute`]）。
 pub mod backend;
+mod commit;
 mod error;
 pub mod fingerprint;
 mod fs;
@@ -36,7 +37,7 @@ pub use location::{ExportDir, ExportPath, Readable, RootKind, SourcePath, Writab
 pub use lock::{LockInfo, LockOutcome, ProjectLock};
 pub use pathtag::PathTag;
 pub use project::{
-    Library, LibraryConfig, PhotoStatus, PhotoView, Project, ProjectEvent, ProjectScanEvent, ProjectSummary,
+    CloseError, Library, LibraryConfig, PhotoStatus, PhotoView, Project, ProjectEvent, ProjectScanEvent, ProjectSummary,
 };
 pub use scan::{EntryKind, Scan, ScanControl, ScanEntry, ScanEvent, ScanOptions};
 pub use task::{CancelToken, Ctx, IoTask};

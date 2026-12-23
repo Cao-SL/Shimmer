@@ -34,5 +34,9 @@ tauri-plugin-dialog.workspace = true
 # UI-20261216-02：缩略图缓存的存取格式；测试里也用它生成打开照片用的 PNG
 png.workspace = true
 
+[dev-dependencies]
+# IO-20261216-02：测试"关闭时写盘很慢"要用故障注入的底层；只在编译测试时打开，正式构建里没有
+shimmer-io = { workspace = true, features = ["fault-injection"] }
+
 [lints]
 workspace = true

@@ -37,6 +37,7 @@ pub struct OtherItem {
 
 /// 项目扫描的事件。顺序：若干 `batch` → `done`（列完）→ `checked`（核对完）；
 /// 中途失败送 `failed`（之后照样核对已知的照片），取消送 `cancelled` 并结束。
+/// `checked`、`cancelled` 总是最后一个，送出时扫描线程已经放掉了它拿着的那份 [`Project`]。
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ProjectScanEvent {
@@ -75,16 +76,26 @@ pub(super) fn start(
 ) -> ScanControl {
     let control = ScanControl::new();
     let c = control.clone();
-    let spawned = std::thread::Builder::new()
-        .name("shimmer-project-scan".into())
-        .spawn(move || run(&project, opts, &c, &mut *sink));
+    let spawned = std::thread::Builder::new().name("shimmer-project-scan".into()).spawn(move || {
+        let last = run(&project, opts, &c, &mut *sink);
+        // 先放掉自己这份项目再报告结束：收到 `checked` / `cancelled` 就说明扫描线程已经放手。
+        // 这份正好是最后一份时，改动在这里写完，事件在写完之后才到
+        drop(project);
+        sink(last);
+    });
     if spawned.is_err() {
         log::warn!("建不了扫描线程");
     }
     control
 }
 
-fn run(project: &Project, opts: ScanOptions, control: &ScanControl, sink: &mut dyn FnMut(ProjectScanEvent)) {
+/// 返回最后一个事件（`checked` 或 `cancelled`），由调用方在放掉项目之后送出。
+fn run(
+    project: &Project,
+    opts: ScanOptions,
+    control: &ScanControl,
+    sink: &mut dyn FnMut(ProjectScanEvent),
+) -> ProjectScanEvent {
     let sh = &project.shared;
     let fs = &sh.lib.fs;
     let folders: Vec<SourcePath> = lock(&sh.state)
@@ -163,10 +174,7 @@ fn run(project: &Project, opts: ScanOptions, control: &ScanControl, sink: &mut d
                     sink(ProjectScanEvent::Failed { error: (&e).into() });
                     break;
                 }
-                Some(ScanEvent::Cancelled) => {
-                    sink(ProjectScanEvent::Cancelled);
-                    return;
-                }
+                Some(ScanEvent::Cancelled) => return ProjectScanEvent::Cancelled,
             }
         }
     }
@@ -207,8 +215,7 @@ fn run(project: &Project, opts: ScanOptions, control: &ScanControl, sink: &mut d
     let checked = to_check.len();
     for id in to_check {
         if !control.checkpoint() {
-            sink(ProjectScanEvent::Cancelled);
-            return;
+            return ProjectScanEvent::Cancelled;
         }
         let Some((src, stored)) = lock(&sh.state)
             .file
@@ -219,9 +226,16 @@ fn run(project: &Project, opts: ScanOptions, control: &ScanControl, sink: &mut d
         else {
             continue;
         };
+        // 加入时没拿到大小和修改时间（列目录时这一项的信息读失败）：没有可比的，第一次读到的就是它，
+        // 不能因为"大小从 0 变了"就说照片被替换
+        let nothing_known = is_pending(&stored) && stored.size == 0 && stored.modified_at.is_empty();
         let (status, reason) = match fs.check_photo(&src, &stored, Opts::default()).wait() {
             Ok(check) => match check.state {
-                PhotoState::Online { .. } => {
+                PhotoState::Replaced if !nothing_known => {
+                    replaced += 1;
+                    (super::PhotoStatus::Replaced, None)
+                }
+                PhotoState::Online { .. } | PhotoState::Replaced => {
                     if let Some(cur) = check.current {
                         let mut st = lock(&sh.state);
                         if let Some(p) = st.file.photos.iter_mut().find(|p| p.id == id) {
@@ -234,10 +248,6 @@ fn run(project: &Project, opts: ScanOptions, control: &ScanControl, sink: &mut d
                     }
                     ok += 1;
                     (super::PhotoStatus::Ok, None)
-                }
-                PhotoState::Replaced => {
-                    replaced += 1;
-                    (super::PhotoStatus::Replaced, None)
                 }
                 PhotoState::Offline { reason } => {
                     off += 1;
@@ -256,7 +266,7 @@ fn run(project: &Project, opts: ScanOptions, control: &ScanControl, sink: &mut d
         let mut st = lock(&sh.state);
         sh.set_status(&mut st, &id, status, reason);
     }
-    sink(ProjectScanEvent::Checked { checked, ok, replaced, offline: off, unreadable });
+    ProjectScanEvent::Checked { checked, ok, replaced, offline: off, unreadable }
 }
 
 fn send_batch(

@@ -34,12 +34,24 @@ fn 改名和移动后认得出() {
     let c = fs.check_photo(&SourcePath::new(&m), &fp, Opts::default()).wait().unwrap();
     assert_eq!(c.state, PhotoState::Online { identity: Identity::Same });
 
-    // 复制到别处（修改时间可能变了）：快速指纹相同，再用完整哈希确认是同一张
+    // 复制到别处。修改时间明确设好，不靠时钟：副本和原件写得很近时，毫秒级的修改时间会一样
     let copy = dir.path().join("副本.ARW");
     std::fs::write(&copy, std::fs::read(&m).unwrap()).unwrap();
+    let original = std::fs::metadata(&m).unwrap().modified().unwrap();
+    // 修改时间不同、快速指纹相同：再用完整哈希确认是同一张
+    set_mtime(&copy, original + Duration::from_secs(5));
     let c = fs.check_photo(&SourcePath::new(&copy), &fp, Opts::default()).wait().unwrap();
     assert_eq!(c.state, PhotoState::Online { identity: Identity::Same });
     assert!(c.current.unwrap().full_hash.is_some(), "修改时间不同时应当算了完整哈希");
+    // 修改时间和快速指纹都相同：不用算完整哈希（整个文件不用读一遍），直接认为是同一张
+    set_mtime(&copy, original);
+    let c = fs.check_photo(&SourcePath::new(&copy), &fp, Opts::default()).wait().unwrap();
+    assert_eq!(c.state, PhotoState::Online { identity: Identity::Same });
+    assert_eq!(c.current.unwrap().full_hash, None, "修改时间和快速指纹都相同时不算完整哈希");
+}
+
+fn set_mtime(p: &std::path::Path, t: std::time::SystemTime) {
+    std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
 }
 
 #[test]
@@ -64,18 +76,20 @@ fn 同一路径内容被替换时识别出来() {
     std::fs::write(&p, &data).unwrap();
     fp = fs.quick_fingerprint(&src, Opts::default()).wait().unwrap();
     fp.full_hash = Some(fs.full_hash(&src, Opts::default()).wait().unwrap());
-    std::thread::sleep(Duration::from_millis(20));
+    let written = std::fs::metadata(&p).unwrap().modified().unwrap();
     data[250_000] ^= 0xff;
     std::fs::write(&p, &data).unwrap();
+    set_mtime(&p, written + Duration::from_secs(5));
     let now = fs.quick_fingerprint(&src, Opts::default()).wait().unwrap();
     assert_eq!(now.quick_hash, fp.quick_hash);
-    let state = fs.check_photo(&src, &fp, Opts::default()).wait().unwrap().state;
-    if now.modified_at != fp.modified_at {
-        assert_eq!(state, PhotoState::Replaced);
-    } else {
-        // 文件系统的时间精度不够，两次写入的修改时间一样：只能按"同一张"处理（已知限制，见设计文档）
-        println!("修改时间没变，快速检查无法识别只改中间的替换");
-    }
+    assert_ne!(now.modified_at, fp.modified_at);
+    assert_eq!(fs.check_photo(&src, &fp, Opts::default()).wait().unwrap().state, PhotoState::Replaced);
+    // 修改时间也一样：只能按"同一张"处理（已知限制，见设计文档）
+    set_mtime(&p, written);
+    assert_eq!(
+        fs.check_photo(&src, &fp, Opts::default()).wait().unwrap().state,
+        PhotoState::Online { identity: Identity::Same }
+    );
 }
 
 #[test]
@@ -129,4 +143,29 @@ fn 算出的指纹带修改时间和32位快速哈希() {
     let fp = fs.quick_fingerprint(&SourcePath::new(&p), Opts::default()).wait().unwrap();
     assert_eq!(fp.quick_hash.len(), 32);
     assert!(fp.modified_at.ends_with('Z') && fp.modified_at.len() == 24, "{}", fp.modified_at);
+}
+
+/// 修改时间变了、要用完整哈希确认时却读不下去：说不准是不是同一张，不能给出"当前指纹"让调用方记下来
+/// （记下新的修改时间、丢掉完整哈希之后，就再也认不出内容换过）。
+#[test]
+fn 完整哈希读不出来时不给当前指纹() {
+    let dir = TempDir::new("fullhash-fail");
+    let p = dir.path().join("a.ARW");
+    std::fs::write(&p, bytes(5, 500_000)).unwrap();
+    let fb = Arc::new(FaultBackend::default());
+    let fs = Fs::with_backend(fb.clone(), FsConfig::default());
+    let src = SourcePath::new(&p);
+    let mut fp = fs.quick_fingerprint(&src, Opts::default()).wait().unwrap();
+    fp.full_hash = Some(fs.full_hash(&src, Opts::default()).wait().unwrap());
+    set_mtime(&p, std::fs::metadata(&p).unwrap().modified().unwrap() + Duration::from_secs(5));
+
+    // 第一次打开是算快速指纹，第二次是算完整哈希
+    fb.add_rule(Rule::new(Fault::Fail(io::ErrorKind::ConnectionReset)).ops(&[BackendOp::OpenRead]).after(1));
+    let c = fs.check_photo(&src, &fp, Opts::default()).wait().unwrap();
+    assert_eq!(c.state, PhotoState::Online { identity: Identity::Likely });
+    assert!(c.current.is_none(), "{:?}", c.current);
+    fb.clear_rules();
+    let c = fs.check_photo(&src, &fp, Opts::default()).wait().unwrap();
+    assert_eq!(c.state, PhotoState::Online { identity: Identity::Same });
+    assert_eq!(c.current.unwrap().full_hash, fp.full_hash);
 }
