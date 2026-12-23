@@ -642,6 +642,71 @@ mod tests {
         );
     }
 
+    /// 目标就是原图所在的文件夹，名字和格式也和原图一样：成片加序号，原图的内容和修改时间都不变
+    #[test]
+    fn v3_导出到原图所在的文件夹_同名同格式_原图不变() {
+        // 先导出几张真的 JPEG、PNG、TIFF 当原图
+        let made = bed("export-beside-made");
+        for format in ["jpeg", "png", "tiff"] {
+            let s = made.start(json!({"version": 1, "format": format}), "made").unwrap();
+            assert_eq!(made.wait(s.id).succeeded, 2);
+        }
+        let dir = TempDir::new("export-beside");
+        let photos = dir.0.join("photos");
+        std::fs::create_dir_all(&photos).unwrap();
+        // (原图, 导出格式, 成片想用的名字, 被占时的名字)。大写扩展名在 Windows 上和小写的是同一个名字
+        let cases = [
+            ("1.jpg", "jpeg", "1.jpg", "1-1.jpg"),
+            ("2.JPG", "jpeg", "2.jpg", "2-1.jpg"),
+            ("3.png", "png", "3.png", "3-1.png"),
+            ("4.TIF", "tiff", "4.tif", "4-1.tif"),
+        ];
+        // 改到很久以前：同样的内容重写一遍也看得出来
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        for (original, ..) in cases {
+            let ext = original[2..].to_lowercase();
+            let path = photos.join(original);
+            std::fs::copy(made.w.dir.0.join(format!("made/a.{ext}")), &path).unwrap();
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+        }
+        let state = |name: &str| {
+            let path = photos.join(name);
+            (std::fs::read(&path).unwrap(), std::fs::metadata(&path).unwrap().modified().unwrap())
+        };
+        let before = cases.map(|c| state(c.0));
+
+        let b = bed_in(dir);
+        assert_eq!(b.photos.len(), cases.len());
+        let mut want: Vec<String> = cases.iter().map(|c| c.0.to_owned()).collect();
+        for (i, (original, format, plain, numbered)) in cases.into_iter().enumerate() {
+            // 区分大小写的文件系统上 2.JPG 和 2.jpg 是两个文件，不用加序号
+            let taken = photos.join(plain).exists();
+            assert!(taken || (!cfg!(windows) && original != plain), "{original}");
+            let expected = if taken { numbered } else { plain };
+            // 改一下再导出，成片和原图内容不同，盖掉了一定看得出来
+            expose(&b.w, &doc(&b.photos[i], &active(&b.w, &b.project, &b.photos[i])), 1.0);
+            let token = b.w.hub.issue_token(photos.clone());
+            let settings = json!({"version": 1, "format": format, "nameTemplate": "{name}"});
+            let s = b.exports.start(&b.w.hub, &b.project, &b.picks()[i..=i], settings, &token, "20261216").unwrap();
+            let s = b.wait(s.id);
+            assert_eq!((s.succeeded, s.unrecorded), (1, 0), "{original}：{s:?}");
+            assert_eq!(b.exports.reveal_path(s.id).unwrap(), photos.join(expected), "{original}");
+            assert_ne!(state(expected).0, before[i].0, "{original}");
+            want.push(expected.to_owned());
+        }
+        for (c, before) in cases.iter().zip(&before) {
+            let after = state(c.0);
+            assert!(after.0 == before.0, "{} 的内容变了", c.0);
+            assert_eq!(after.1, before.1, "{} 的修改时间变了", c.0);
+        }
+        // 只有原图和成片，没有留下临时文件；原图的名字（含大小写）也没变
+        let mut names: Vec<String> =
+            std::fs::read_dir(&photos).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        want.sort();
+        assert_eq!(names, want);
+    }
+
     #[test]
     fn 项目关掉以后照样记_网页重新载入能看到进展() {
         let b = bed("export-closed");
