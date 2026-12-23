@@ -57,6 +57,9 @@ struct LocalFile {
     version: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     projects_dir: Option<PathBuf>,
+    /// 上一次导出到哪里（IO-20261216-03）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    export_dir: Option<PathBuf>,
     #[serde(default)]
     projects: BTreeMap<String, Known>,
     #[serde(flatten)]
@@ -129,6 +132,15 @@ impl LocalStore {
 
     pub fn set_projects_dir(&self, dir: &Path) -> Result<(), IoError> {
         self.update(|f| f.projects_dir = Some(dir.to_path_buf()))
+    }
+
+    /// 上一次导出到的文件夹
+    pub fn export_dir(&self) -> Option<PathBuf> {
+        self.lock().export_dir.clone()
+    }
+
+    pub fn set_export_dir(&self, dir: &Path) -> Result<(), IoError> {
+        self.update(|f| f.export_dir = Some(dir.to_path_buf()))
     }
 
     pub fn known(&self, id: &str) -> Option<Known> {

@@ -378,7 +378,7 @@ button.card:hover {
   outline: none;
 }
 
-.grid:focus-visible .cell.is-selected .thumb {
+.grid:focus-visible .cell.is-current .thumb {
   outline-color: var(--color-accent);
   box-shadow:
     0 0 0 calc(var(--focus-width) * 2) var(--color-accent-soft),

@@ -1644,6 +1644,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "libwebp-sys"
+version = "0.14.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9f5fb44f18054c7f3ceaab5c75ee33077edc79a25de3420eb8d7efda7b3de0e"
+dependencies = [
+ "cc",
+ "glob",
+ "pkg-config",
+]
+
+[[package]]
 name = "link-section"
 version = "0.19.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2848,6 +2859,7 @@ dependencies = [
  "shimmer-contract",
  "shimmer-core",
  "shimmer-decode",
+ "shimmer-export",
  "shimmer-io",
  "shimmer-platform",
  "tauri",
@@ -2904,6 +2916,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "shimmer-export"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "lcms2",
+ "libwebp-sys",
+ "log",
+ "png",
+ "serde",
+ "serde_json",
+ "sha2",
+ "shimmer-contract",
+ "shimmer-core",
+ "shimmer-io",
+ "tiff",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "shimmer-io"
 version = "0.0.1"
 dependencies = [
@@ -2930,6 +2961,7 @@ name = "shimmer-platform"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "libc",
  "log",
  "serde",
  "serde_json",

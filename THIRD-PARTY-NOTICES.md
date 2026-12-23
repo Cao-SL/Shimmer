@@ -19,6 +19,7 @@
 | Little CMS 2 | 库（C，经 `lcms2-sys` 静态链接） | 2.20（`lcms2-sys` 4.2.0 内置，只含核心，不含 GPL 的插件） | MIT | 能 | 是 | 无 | 否 | 静态链接 | 不联网 | 色彩空间转换 | CORE-20261216-02 | ADR-0007；`lcms2-sys` 包内的许可证文件 |
 | Microsoft OpenMP 运行库 `vcomp140.dll` | 动态链接库（Windows 系统运行库，随 VC++ 运行库分发） | 随 VC++ 2015–2022 运行库 | Microsoft Visual C++ 可再发行组件许可 | 能（按微软允许的方式随安装包分发运行库） | 是 | 无 | 否 | 动态链接，用户可更新运行库 | 不联网 | LibRaw 多线程解码 | CORE-20261216-02 | 打包前按微软运行库再发行条款再核对一次（N24） |
 | raw.pixls.us 样张 12 张 | 测试样张（不入库，只入清单） | 见 `testdata\samples\manifest.json` | CC0-1.0 | 不随产品分发 | 是 | 无 | 否 | 只在测试时从本机目录读取 | — | 金样和解码测试 | ARCH-20261216-03 / CORE-20261216-02 | 清单里每张的来源地址和许可证；入库的只有长边 1024 的参考输出 |
+| libwebp | 库（C，经 `libwebp-sys` 静态链接，含 SharpYUV） | 1.6.0（`libwebp-sys` 0.14.5 内置源码） | BSD-3-Clause，另附专利授权 | 能 | 是 | 无 | 否 | 静态链接 | 不联网；构建时只编译包内源码，不下载、不找系统里的库 | 导出 WebP | IO-20261216-03 | `libwebp-sys` 包内 `vendor/COPYING`、`vendor/PATENTS`（永久、免费、允许出售；对方若以专利起诉这份实现，授权终止）；取舍见 `docs\02-设计\IO-导出.md` 第 5 节 |
 | NUS 8 相机数据集（索尼 SLT-A57 部分，55 张带 24 色卡的 RAW 和色卡坐标） | 测试样张（**不入库，仅本机使用**） | 2015 年页面上的版本；本机校验值在 `.tmp\CORE-20261217-01\nus\sha256.txt` | **下载页没有任何许可或用途说明** | 不随产品分发 | 不适用（不分发） | 无 | 否 | 只在本机的色差测试里读取（`SHIMMER_CHART_DIR`）；RAW、坐标和由它们生成的图片都不进仓库、不再分发 | — | 量 RAW 颜色还原的色差，仓库里只留色差数字 | CORE-20261217-01 | ADR-0005 第 5 条"不允许放进公开仓库的只能在本机使用"；负责人 2026-12-18 同意下载并只在本机使用（`CORE-20261217-01` 讨论稿 2.1、第 10 节） |
 | 24 色卡（ColorChecker Classic）标准色值，2014 年 11 月前生产的版本，CIE L\*a\*b\*（D50） | 参考数据（**不入库，仅本机使用**） | X-Rite 2016 年公布的 "New color specifications for ColorChecker SG and Classic Charts"，与 GretagMacbeth 2005 年数值一致 | X-Rite 对数值本身没有查到单独的许可声明；收录它的 colour-science 库模块标注 BSD-3-Clause | 不随产品分发 | 不适用（不分发） | 无 | 否 | 只放在本机色卡目录的清单里，测试时读取；仓库里的合成色卡自检用测试自己定的颜色，不依赖这份数据 | — | 色差测试的比较基准 | CORE-20261217-01 | 2026-12-18 协调方核对 colour-science v0.4.5 源码页的数值、来源注释和许可标注；来源说明在本机 `.tmp\CORE-20261217-01\nus\colorchecker-lab-d50.source.txt`。以后要把数值放进仓库，须先确认 X-Rite 的条款 |
 
@@ -52,12 +53,13 @@
 | `windows-version` | 平台层（Windows） | 读系统版本写进日志 | 不联网 |
 | `windows-sys` | 联网检查程序（Windows，只在开发和自动构建里用）；解码（Windows） | 读系统的连接表；解码子进程的 Job Object、共享内存、进程内存统计 | 不联网（只读本机连接表） |
 | `lcms2` | 内核、解码子进程 | Little CMS 2 的 Rust 接口：输入和输出的色彩空间转换 | 不联网 |
-| `zune-jpeg`、`zune-core` | 解码子进程 | 解 JPEG | 不联网 |
-| `png` | 解码子进程；内核；应用外壳；内核、解码和应用外壳的测试 | 解 PNG；内核里解像素图层和位图蒙版的 PNG 资产；外壳的缩略图缓存存成 PNG；测试里读写金样参考图、生成打开照片用的测试图 | 不联网 |
-| `tiff` | 解码子进程；解码的测试 | 解 TIFF；测试里生成 TIFF | 不联网 |
-| `libc` | 解码（macOS） | 共享内存、进程管理 | 不联网 |
+| `zune-jpeg`、`zune-core` | 解码子进程；导出模块的测试 | 解 JPEG；读回导出的 JPEG 核对 | 不联网 |
+| `png` | 解码子进程；内核；导出；应用外壳；内核、解码和应用外壳的测试 | 解 PNG；内核里解像素图层和位图蒙版的 PNG 资产；外壳的缩略图缓存存成 PNG；测试里读写金样参考图、生成打开照片用的测试图 | 不联网 |
+| `tiff` | 解码子进程；导出；解码的测试 | 解 TIFF；测试里生成 TIFF；导出 TIFF | 不联网 |
+| `libwebp-sys` | 导出（`IO-20261216-03` 引入） | libwebp 1.6.0 的 Rust 绑定（MIT）：导出 WebP。只开 `std`、`parallel`；libwebp 本身见总表 | 不联网 |
+| `libc` | 解码（macOS）；平台层（macOS） | 共享内存、进程管理；导出时不覆盖的改名、查剩余空间 | 不联网 |
 | `cc` | LibRaw 编译（编译时） | 调用 C++ 编译器编 LibRaw | 不联网 |
-| `sha2` | 解码（主进程一侧）；解码和内核的测试 | 解码缓存的键、版本指纹和文件头校验；测试里核对样张和"原图只读"的哈希、金样里资产引用的哈希 | 不联网 |
+| `sha2` | 解码（主进程一侧）、导出（记录里修改步骤的哈希）；解码和内核的测试 | 解码缓存的键、版本指纹和文件头校验；测试里核对样张和"原图只读"的哈希、金样里资产引用的哈希 | 不联网 |
 | `react`、`react-dom` | 界面 | 界面框架 | 不联网 |
 | `@tauri-apps/api` | 界面 | 调用外壳的命令、接收预览通道 | 不联网 |
 | `lucide-react` | 界面 | 图标（以 React 组件形式内联绘制，不加载图标字体或外部文件）；`UI-20261216-02` 引入。ISC 许可；其中部分图标源自 Feather（MIT），两份版权声明随包保留在其 LICENSE 中 | 不联网 |
@@ -69,7 +71,7 @@
 
 <!-- deps-inventory:begin 由 tools/dev/deps-inventory.mjs 生成，不要手改 -->
 
-### Rust 依赖（306 个，含编译工具和测试用的包）
+### Rust 依赖（307 个，含编译工具和测试用的包）
 
 | 包 | 版本 | 许可证 | 平台 |
 |---|---|---|---|
@@ -186,6 +188,7 @@
 | libc | 0.2.191 | MIT OR Apache-2.0 | Windows、macOS |
 | libloading | 0.8.9 | ISC | Windows、macOS |
 | libm | 0.2.16 | MIT | Windows、macOS |
+| libwebp-sys | 0.14.5 | MIT | Windows、macOS |
 | litemap | 0.8.3 | Unicode-3.0 | Windows、macOS |
 | litrs | 1.1.0 | MIT OR Apache-2.0 | Windows、macOS |
 | lock_api | 0.4.14 | MIT OR Apache-2.0 | Windows、macOS |

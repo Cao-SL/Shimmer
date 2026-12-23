@@ -68,6 +68,8 @@ export interface Option<T extends string> {
   readonly icon?: ReactNode
   /** 选项文字的语言和界面不同时写上（例如语言选择里的 English） */
   readonly lang?: string
+  /** 现在不能选（分段选择用） */
+  readonly disabled?: boolean
 }
 
 /** 方向键在一组单选里移动（radiogroup、tablist 共用） */
@@ -109,7 +111,7 @@ export function Segmented<T extends string>({
       onKeyDown={(e) =>
         rovingKey(
           e,
-          options.map((o) => o.value),
+          options.filter((o) => !o.disabled).map((o) => o.value),
           value,
           onChange,
         )
@@ -125,6 +127,7 @@ export function Segmented<T extends string>({
           className={cx('seg-item', o.value === value && 'is-on')}
           aria-label={iconOnly ? o.label : undefined}
           title={iconOnly ? o.label : undefined}
+          disabled={o.disabled}
           onClick={() => onChange(o.value)}
         >
           {o.icon}
@@ -491,7 +494,7 @@ export function MenuButton({ label, children, items, className }: { label: strin
 // ---------- 对话框 ----------
 
 /** 用原生 <dialog>：自带焦点限制和 Esc 关闭 */
-export function Dialog({ open, title, children, actions, onClose }: { open: boolean; title: string; children: ReactNode; actions: ReactNode; onClose: () => void }) {
+export function Dialog({ open, title, children, actions, onClose, className }: { open: boolean; title: string; children: ReactNode; actions: ReactNode; onClose: () => void; className?: string }) {
   const ref = useRef<HTMLDialogElement>(null)
   const id = useId()
   useEffect(() => {
@@ -503,7 +506,7 @@ export function Dialog({ open, title, children, actions, onClose }: { open: bool
   return (
     <dialog
       ref={ref}
-      className="dialog"
+      className={cx('dialog', className)}
       aria-labelledby={id}
       onCancel={(e) => {
         e.preventDefault()

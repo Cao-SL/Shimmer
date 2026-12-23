@@ -57,6 +57,13 @@ pub trait ReadHandle: Send {
     fn read_at(&mut self, offset: u64, buf: &mut [u8]) -> io::Result<usize>;
 }
 
+/// 正在写的新文件（导出，`IO-20261216-03`）：按偏移量写，可以回头改写前面的内容。
+pub trait WriteHandle: Send {
+    fn write_at(&mut self, offset: u64, data: &[u8]) -> io::Result<()>;
+    /// 落盘
+    fn sync(&mut self) -> io::Result<()>;
+}
+
 /// 持有中的锁。释放（drop）时解锁。
 pub trait LockHandle: Send {}
 
@@ -77,6 +84,10 @@ pub trait FsBackend: Send + Sync + 'static {
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn ReadHandle>>;
     /// 新建文件（已存在则失败）、写入、落盘。`stop` 返回 true 时尽早放弃（文件留给上层清理）。
     fn write_new(&self, path: &Path, data: &[u8], stop: &dyn Fn() -> bool) -> io::Result<()>;
+    /// 新建文件（已存在则失败）并保持打开，供分段写入。
+    fn create_write(&self, _path: &Path) -> io::Result<Box<dyn WriteHandle>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     /// 改名；目标已存在时替换它。
     fn rename_replace(&self, from: &Path, to: &Path) -> io::Result<()>;
     /// 给 `from` 建一个新名字 `to`；`to` 已存在时失败（不覆盖）。用于"不覆盖"的原子写入。

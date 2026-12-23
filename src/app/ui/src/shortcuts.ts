@@ -26,6 +26,8 @@ export type ShortcutId =
   | 'flagPick'
   | 'flagReject'
   | 'flagNone'
+  | 'export'
+  | 'selectAll'
   | 'open'
   | 'settings'
 
@@ -67,6 +69,8 @@ export const SHORTCUTS: readonly Shortcut[] = [
   { id: 'flagPick', key: 'p', label: 'shortcut.flagPick', scope: ['grid', 'editor'] },
   { id: 'flagReject', key: 'x', label: 'shortcut.flagReject', scope: ['grid', 'editor'] },
   { id: 'flagNone', key: 'u', label: 'shortcut.flagNone', scope: ['grid', 'editor'] },
+  { id: 'export', key: 'e', mod: true, label: 'shortcut.export', scope: ['grid', 'editor'] },
+  { id: 'selectAll', key: 'a', mod: true, label: 'shortcut.selectAll', scope: ['grid'] },
   { id: 'open', key: 'o', mod: true, label: 'shortcut.open', scope: ['global'] },
   { id: 'settings', key: ',', mod: true, label: 'shortcut.settings', scope: ['global'] },
 ]

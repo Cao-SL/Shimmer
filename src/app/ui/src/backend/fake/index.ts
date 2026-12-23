@@ -16,6 +16,7 @@ import type {
   ScanEvent,
   Unsaved,
 } from '../../contract/project.ts'
+import type { ExportEstimate, ExportInfo, ExportItem, ExportPick, ExportReason, ExportSettings, ExportStatus, ExportTarget } from '../../contract/export.ts'
 import { folderItem } from '../../contract/project.ts'
 import type { RawWhiteBalance } from '../../edit.ts'
 import type { CommandError, EditDocument, Rect, Reply, Stage } from '../../contract/shimmer-contract.ts'
@@ -49,6 +50,9 @@ export const FAULT_TARGETS = [
   'project.mark',
   'project.variant',
   'project.thumbnail',
+  'export.info',
+  'export.pick',
+  'export.start',
   'app.settings',
   'app.cache',
 ] as const
@@ -109,6 +113,8 @@ interface ProjectState {
   byId: Map<string, number>
 }
 
+const fakeFolder = (n: number, label: string): ExportTarget => ({ token: `fake-export:${n}`, label })
+
 export class FakeBackend implements Backend {
   readonly kind = 'fake' as const
   /** 每份编辑文档一个引擎（真程序里是外壳为当前照片持有的 Engine） */
@@ -128,6 +134,14 @@ export class FakeBackend implements Backend {
   /** 测试用：照片编号 → 打开时报告的 RAW 白平衡、解码提示。默认都没有 */
   readonly rawWhiteBalance = new Map<string, RawWhiteBalance>()
   readonly openWarnings = new Map<string, readonly string[]>()
+  private readonly exportListeners = new Set<(s: ExportStatus) => void>()
+  private readonly exportCancelled = new Set<number>()
+  private readonly exportItems = new Map<number, readonly ExportItem[]>()
+  private exportQueue: Promise<void> = Promise.resolve()
+  private exportId = 0
+  private exportTarget: ExportTarget = fakeFolder(1, '图片 › 浮光导出')
+  /** 测试和状态展示用：现在能导出的格式（真程序里由外壳给），磁盘剩多少 */
+  exportFreeBytes: number | null = 220 * 1024 ** 3
   private readonly baseCache = new Map<string, Float32Array>()
   private engineState: EngineInfo = { renderer: 'gpu', reason: null }
   private cacheBytes = 312 * 1024 * 1024
@@ -322,6 +336,78 @@ export class FakeBackend implements Backend {
       this.saveListeners.add(listener)
       return () => void this.saveListeners.delete(listener)
     },
+  }
+
+  // ---------- export ----------
+
+  readonly export = {
+    info: async (): Promise<ExportInfo> => {
+      await this.gate('export.info', 20)
+      return { target: this.exportTarget }
+    },
+    pickFolder: async (_from: string): Promise<ExportTarget | null> => {
+      await this.gate('export.pick', 80)
+      return fakeFolder(2, 'D › 交付 › 精选')
+    },
+    estimate: async (projectId: string, ids: readonly string[], s: ExportSettings, _target: string): Promise<ExportEstimate> => {
+      await this.gate('export.info', 10)
+      let bytes = 0
+      let size: [number, number] = [0, 0]
+      for (const id of ids) {
+        const p = this.photo(projectId, id)
+        const [w, h] = [p.width ?? 6000, p.height ?? 4000]
+        const per = s.size.mode === 'percent' ? s.size.value / 100 : s.size.mode === 'original' ? 1 : s.size.value / (s.size.mode === 'longEdge' ? Math.max(w, h) : Math.min(w, h))
+        const k = s.size.enlarge ? per : Math.min(1, per)
+        size = [Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k))]
+        const lossy = s.format === 'jpeg' || (s.format === 'webp' && !s.webpLossless)
+        bytes += size[0] * size[1] * (lossy ? 0.33 : s.bitDepth === 16 ? 6 : 3)
+      }
+      return { bytes: Math.round(bytes), exact: s.format === 'tiff' && !s.tiffCompress, freeBytes: this.exportFreeBytes, size: ids.length === 1 ? size : null, tooLarge: 0 }
+    },
+    start: async (projectId: string, photos: readonly ExportPick[], _s: ExportSettings, token: string, _today: string): Promise<ExportStatus> => {
+      await this.gate('export.start', 30)
+      if (token === 'fake-export:2') this.exportTarget = { token, label: 'D › 交付 › 精选' }
+      const items = photos.map((p) => ({ projectId, photoId: p.photoId, fileName: this.photo(projectId, p.photoId).fileName }))
+      const status: ExportStatus = { id: ++this.exportId, phase: 'waiting', total: items.length, succeeded: 0, failures: [], current: null, progress: 0, unrecorded: 0, incomplete: 0 }
+      this.exportItems.set(status.id, items)
+      // 一批接一批，和真程序一样
+      this.exportQueue = this.exportQueue.then(() => this.runExport(status))
+      return status
+    },
+    cancel: async (id: number) => void this.exportCancelled.add(id),
+    dismiss: async (_id: number) => {},
+    reveal: async (_id: number) => {},
+    onStatus: (listener: (s: ExportStatus) => void) => {
+      this.exportListeners.add(listener)
+      return () => void this.exportListeners.delete(listener)
+    },
+  }
+
+  /** 模拟一批导出：离线的、打不开的照片失败，其余成功 */
+  private async runExport(first: ExportStatus) {
+    let s: ExportStatus = { ...first, phase: 'running' }
+    const send = (patch: Partial<ExportStatus>) => {
+      s = { ...s, ...patch }
+      for (const l of this.exportListeners) l(s)
+    }
+    const items = this.exportItems.get(first.id) ?? []
+    for (const [i, item] of items.entries()) {
+      send({ current: item, progress: i / items.length })
+      for (const step of [0.3, 0.7]) {
+        await new Promise((r) => setTimeout(r, 160 * this.latency))
+        if (this.exportCancelled.has(s.id)) return send({ phase: 'cancelled', current: null })
+        send({ progress: (i + step) / items.length })
+      }
+      const { status } = this.photo(item.projectId, item.photoId)
+      const reason: ExportReason | null = status === 'offline' ? 'originalMissing' : status === 'unreadable' ? 'cannotOpen' : null
+      send(reason ? { failures: [...s.failures, { ...item, reason }] } : { succeeded: s.succeeded + 1 })
+    }
+    send({ phase: 'finished', current: null, progress: 1 })
+  }
+
+  /** 状态展示用：直接给一个进展 */
+  setExportStatus(s: ExportStatus) {
+    for (const l of this.exportListeners) l(s)
   }
 
   // ---------- app ----------

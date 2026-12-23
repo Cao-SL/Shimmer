@@ -1,4 +1,4 @@
-// Backend 的真实实现：每个方法调用一条外壳命令（src/app/src-tauri 的 edit.rs、project_cmd.rs、view_cmd.rs）。
+// Backend 的真实实现：每个方法调用一条外壳命令（src/app/src-tauri 的 edit.rs、project_cmd.rs、view_cmd.rs、export_cmd.rs）。
 // 这里只做两件事：把外壳的形状换成界面的形状（convert.ts），把错误换成结构化错误（errors.ts）。
 import { Channel, invoke } from '@tauri-apps/api/core'
 import type {
@@ -13,6 +13,7 @@ import type {
   ScanEvent,
   Unsaved,
 } from '../../contract/project.ts'
+import type { ExportEstimate, ExportInfo, ExportPick, ExportSettings, ExportStatus, ExportTarget } from '../../contract/export.ts'
 import { folderItem } from '../../contract/project.ts'
 import type { ShimmerError } from '../../contract/errors.ts'
 import type { Backend, DocRef, PreviewRequest, ScanHandle } from '../api.ts'
@@ -26,6 +27,7 @@ export interface DialogTexts {
   readonly pickPhotos: string
   readonly photoFilter: string
   readonly pickProjectsLocation: string
+  readonly pickExportFolder: string
 }
 
 /** 外壳的项目事件（shimmer_io::ProjectEvent） */
@@ -53,6 +55,7 @@ export class TauriBackend implements Backend {
   private readonly saveListeners = new Set<(e: SaveStateEvent) => void>()
   private readonly engineListeners = new Set<(e: EngineInfo) => void>()
   private readonly closeListeners = new Set<() => Promise<void>>()
+  private readonly exportListeners = new Set<(s: ExportStatus) => void>()
   private readonly refusedListeners = new Set<(unsaved: readonly Unsaved[]) => void>()
   /** 项目里登记过的照片编号：文件夹连不上时扫描不会列出它们，要另外取 */
   private readonly photoIds = new Map<string, readonly string[]>()
@@ -84,6 +87,15 @@ export class TauriBackend implements Backend {
       for (const l of this.engineListeners) l(e)
     }
     void invoke('engine_subscribe', { events: engine }).catch(() => {})
+    const exports = new Channel<ExportStatus>()
+    const onExport = (s: ExportStatus) => {
+      for (const l of this.exportListeners) l(s)
+    }
+    exports.onmessage = onExport
+    // 网页重新载入过：队列里已经有的接着显示
+    void invoke<ExportStatus[] | null>('export_subscribe', { events: exports })
+      .then((now) => now?.forEach(onExport))
+      .catch(() => {})
     const close = new Channel<RawCloseEvent>()
     close.onmessage = (e) => {
       if (e.type === 'refused') {
@@ -155,6 +167,19 @@ export class TauriBackend implements Backend {
       parseFrame(await call('view_thumbnail', { projectId, photoId, variantId, longEdge: edge })),
     onPhotoStatus: (l: (e: PhotoStatusEvent) => void) => this.listen(this.statusListeners, l),
     onSaveState: (l: (e: SaveStateEvent) => void) => this.listen(this.saveListeners, l),
+  }
+
+  readonly export = {
+    info: () => call<ExportInfo>('export_info'),
+    pickFolder: (from: string) => call<ExportTarget | null>('export_pick_folder', { title: this.texts().pickExportFolder, from }),
+    estimate: (projectId: string, photoIds: readonly string[], settings: ExportSettings, target: string) =>
+      call<ExportEstimate>('export_estimate', { projectId, photoIds, settings, target }),
+    start: (projectId: string, photos: readonly ExportPick[], settings: ExportSettings, target: string, today: string) =>
+      call<ExportStatus>('export_start', { projectId, photos, settings, target, today }),
+    cancel: (id: number) => call<void>('export_cancel', { id }),
+    dismiss: (id: number) => call<void>('export_dismiss', { id }),
+    reveal: (id: number) => call<void>('export_reveal', { id }),
+    onStatus: (l: (s: ExportStatus) => void) => this.listen(this.exportListeners, l),
   }
 
   readonly app = {

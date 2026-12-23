@@ -258,7 +258,7 @@ pub fn open_path(
         decoded.meta.warnings.len(),
         match (cache.is_some(), pending.is_some()) {
             (false, _) => "未启用",
-            (true, true) => "未命中（稍后写入）",
+            (true, true) => "未命中",
             (true, false) => "不收这种格式或不可用",
         }
     );
@@ -315,6 +315,16 @@ impl Opener {
     /// 同一时间只解一张；第二个请求排队。没命中解码缓存时，解码完在后台线程写缓存。
     /// 用户已经换到别的照片时用 `cancel` 停下来，不必等它解完。
     pub fn open(&self, path: &Path, cancel: &CancelToken) -> Result<Opened, OpenError> {
+        self.open_with(path, cancel, true)
+    }
+
+    /// 只用这一次（IO-20261216-03 导出）：缓存里有就读，没有也不写。一批导出几百张时，
+    /// 写缓存要多写几十 GB，还会挤掉用户正在修的那些。
+    pub fn open_once(&self, path: &Path, cancel: &CancelToken) -> Result<Opened, OpenError> {
+        self.open_with(path, cancel, false)
+    }
+
+    fn open_with(&self, path: &Path, cancel: &CancelToken, store: bool) -> Result<Opened, OpenError> {
         let mut slot = self.decoder.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
             let config = self
@@ -324,7 +334,7 @@ impl Opener {
             *slot = Some(Decoder::new(config));
         }
         let mut opened = open_path(slot.as_mut().expect("刚放进去"), self.cache.as_ref(), path, cancel)?;
-        if let Some(pending) = opened.pending.take() {
+        if let Some(pending) = opened.pending.take().filter(|_| store) {
             let mut writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
             // 上一条还没写完就等它写完（一般早就写完了：这张照片的解码比写缓存慢）
             if let Some(previous) = writer.take() {

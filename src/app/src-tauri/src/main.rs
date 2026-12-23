@@ -11,6 +11,7 @@
 mod close; // UI-20261216-02：关窗口
 mod edit; // CORE-20261216-01：通用操作接口
 mod engine;
+mod export_cmd; // IO-20261216-03：导出
 mod local; // UI-20261216-02：本机设置和打开过的项目
 mod photo; // CORE-20261216-02：打开照片
 mod project_cmd; // IO-20261216-02
@@ -253,6 +254,15 @@ fn main() {
         project_cmd::project_delete_variant,
         project_cmd::project_set_active_variant,
         project_cmd::project_rename_variant,
+        // IO-20261216-03：导出
+        export_cmd::export_info,
+        export_cmd::export_pick_folder,
+        export_cmd::export_estimate,
+        export_cmd::export_start,
+        export_cmd::export_cancel,
+        export_cmd::export_dismiss,
+        export_cmd::export_reveal,
+        export_cmd::export_subscribe,
         bench_save
     ]);
     #[cfg(not(feature = "bench"))]
@@ -303,6 +313,15 @@ fn main() {
         project_cmd::project_delete_variant,
         project_cmd::project_set_active_variant,
         project_cmd::project_rename_variant,
+        // IO-20261216-03：导出
+        export_cmd::export_info,
+        export_cmd::export_pick_folder,
+        export_cmd::export_estimate,
+        export_cmd::export_start,
+        export_cmd::export_cancel,
+        export_cmd::export_dismiss,
+        export_cmd::export_reveal,
+        export_cmd::export_subscribe,
         log_error
     ]);
 
@@ -354,6 +373,7 @@ fn main() {
             });
             // IO-20261216-02：项目库，并给 edit_command 装上按照片和修法找文档；UI-20261216-02：加上打开照片、预览、缩略图
             project_cmd::manage(app, &data, args.data_dir.is_some(), renderer)?;
+            export_cmd::manage(app, &data, args.data_dir.is_some()); // IO-20261216-03
 
             // 网页出错没能调用 window_ready 时，也要让用户看到窗口
             std::thread::spawn(move || {

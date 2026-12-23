@@ -16,6 +16,7 @@ src\                              Rust 工作区根（Cargo.toml、Cargo.lock、
 │   │                             操作登记表和通用调用接口（N05 起）
 │   ├── shimmer-core\             图像内核：渲染器（GPU 与 CPU 两条路）、预览缩小图、测试图
 │   ├── shimmer-io\               文件访问与项目包（N07 起）
+│   ├── shimmer-export\           导出：缩放、输出锐化、编码、拍摄信息、文件名、队列（N09 起，见 IO-导出.md）
 │   └── shimmer-platform\         平台适配层：窗口与 WebView2 设置、预览显示通道、数据目录、日志
 └── app\
     ├── src-tauri\                应用外壳（Tauri 2）：命令行参数、渲染线程、界面调用的命令、打包配置、图标
@@ -39,6 +40,7 @@ app/ui  ──(命令和预览通道)──▶  app/src-tauri
                  ┌────────────────┼────────────────┐
                  ▼                ▼                ▼
           shimmer-platform   shimmer-core       shimmer-io
+                             shimmer-export（依赖 shimmer-core、shimmer-io）
                              shimmer-decode（解码子进程的主进程一侧，依赖 shimmer-core）
                                   │                │
                                   └──▶ shimmer-contract ◀──┘
@@ -49,7 +51,7 @@ app/ui  ──(命令和预览通道)──▶  app/src-tauri
 
 ### 1.3 平台无关（铁律 5）
 
-- `shimmer-core`、`shimmer-contract`、`shimmer-io` 两个平台编译同一份源码：不得出现按平台区分的条件编译（`cfg(windows)`、`target_os` 等），不得有按平台区分的依赖，不得直接依赖平台专用的包。由 `tools\dev\check-platform-independence.ps1` 检查。
+- `shimmer-core`、`shimmer-contract`、`shimmer-io`、`shimmer-export` 两个平台编译同一份源码：不得出现按平台区分的条件编译（`cfg(windows)`、`target_os` 等），不得有按平台区分的依赖，不得直接依赖平台专用的包。由 `tools\dev\check-platform-independence.ps1` 检查。
 - 平台差异只放在 `shimmer-platform` 和 `app\src-tauri`。第三方库内部怎么区分平台不在此限。
 
 ### 1.4 AI 不另开通道

@@ -31,6 +31,8 @@ shimmer-decode.workspace = true
 # IO-20261216-02：项目与照片的命令（project_cmd.rs）
 shimmer-io.workspace = true
 tauri-plugin-dialog.workspace = true
+# IO-20261216-03：导出（export_cmd.rs）
+shimmer-export.workspace = true
 # UI-20261216-02：缩略图缓存的存取格式；测试里也用它生成打开照片用的 PNG
 png.workspace = true
 

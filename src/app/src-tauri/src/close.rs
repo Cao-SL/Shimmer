@@ -5,7 +5,10 @@
 //!
 //! 有内容写不进硬盘时这次不关，把是哪些、为什么告诉界面，由用户选再试（再关一次）还是放弃（[`close_window`]）。
 //! 界面出不了提示时（没载入、出错页、卡住），第二次点关闭就放行，见 [`Projects`] 的 `close_window`。
-use crate::project_cmd::Projects;
+//!
+//! 导出队列在改动都写进去了才停：有内容写不进去、或用户选了"先不关"，正在做的导出接着做。停在关项目之前，
+//! 已经导出的那些还来得及记进项目。停要几秒，这期间又改了的停完再写一遍，写不进去照样不关（这时导出已经停了）。
+use crate::{export_cmd::Exports, project_cmd::Projects};
 use serde::Serialize;
 use shimmer_io::CloseError;
 use std::{
@@ -103,10 +106,17 @@ impl Closing {
     }
 }
 
+/// 停掉导出：正写着的临时文件删掉，已经导出的记进项目。要在关项目之前调。
+fn stop_exports<R: Runtime>(app: &impl Manager<R>) {
+    if let Some(e) = app.try_state::<Exports>() {
+        e.stop();
+    }
+}
+
 /// 写完并关掉所有项目。有内容写不进去、窗口先不能关时告诉界面，返回假。
 fn close_projects<R: Runtime>(window: &Window<R>, can_prompt: bool) -> bool {
     let Some(projects) = window.try_state::<Projects>() else { return true };
-    match projects.close_window(can_prompt) {
+    match projects.close_window(can_prompt, || stop_exports(window)) {
         Ok(()) => true,
         Err(unsaved) => {
             window.state::<Closing>().refused(unsaved);
@@ -143,6 +153,7 @@ pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
             }
         },
         WindowEvent::Destroyed => {
+            stop_exports(window);
             if let Some(p) = window.try_state::<Projects>() {
                 p.close_all();
             }
@@ -171,6 +182,7 @@ pub fn close_window(
     discard: bool,
 ) -> Result<(), crate::project_cmd::CmdError> {
     let closed = if discard {
+        stop_exports(&window);
         projects.close_all();
         window.destroy()
     } else {

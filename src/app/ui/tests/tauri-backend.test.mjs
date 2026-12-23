@@ -33,7 +33,7 @@ function shell(handlers) {
   const channelOf = (cmd) => calls.find(([c]) => c === cmd)[1].events
   return { calls, send, channelOf }
 }
-const texts = () => ({ pickFolder: '选文件夹', pickPhotos: '选照片', photoFilter: '照片', pickProjectsLocation: '选位置' })
+const texts = () => ({ pickFolder: '选文件夹', pickPhotos: '选照片', photoFilter: '照片', pickProjectsLocation: '选位置', pickExportFolder: '选导出位置' })
 const settle = () => new Promise((r) => setTimeout(r, 0))
 
 const photo = (id, extra = {}) => ({
@@ -369,4 +369,37 @@ test('改完设置马上关窗口：设置在回话之前已经写了', async ()
   assert.ok(order.indexOf('settings_save') >= 0 && order.indexOf('settings_save') < order.indexOf('close_ready'))
   assert.equal(saved.at(-1).language, 'en')
   app.dispose()
+})
+
+test('导出：参数照外壳的命令传，重新载入时队列里已有的接着显示，进展送到界面', async () => {
+  const status = (extra) => ({ id: 1, phase: 'running', total: 2, succeeded: 0, failures: [], current: null, progress: 0, unrecorded: 0, incomplete: 0, ...extra })
+  const s = shell({
+    export_subscribe: () => [status()],
+    export_pick_folder: () => null,
+    export_info: () => {
+      throw { code: 'io', message: 'x', io: { kind: 'offline', op: 'read', path: 'D:\\私人', retryable: true } }
+    },
+    export_start: () => status({ id: 2, phase: 'waiting' }),
+  })
+  const b = new TauriBackend(texts)
+  const seen = []
+  b.export.onStatus((x) => seen.push([x.id, x.succeeded]))
+  await settle()
+  s.send(s.channelOf('export_subscribe'), status({ succeeded: 1 }))
+  assert.deepEqual(seen, [[1, 0], [1, 1]])
+
+  assert.equal(await b.export.pickFolder('t'), null)
+  await b.export.start('p', [{ photoId: 'a', variantId: 'v' }], { version: 1 }, 't', '20261216')
+  await b.export.estimate('p', ['a'], { version: 1 }, 't')
+  for (const f of ['cancel', 'dismiss', 'reveal']) await b.export[f](2)
+  assert.deepEqual(s.calls.filter(([c]) => c.startsWith('export_') && c !== 'export_subscribe'), [
+    ['export_pick_folder', { title: '选导出位置', from: 't' }],
+    ['export_start', { projectId: 'p', photos: [{ photoId: 'a', variantId: 'v' }], settings: { version: 1 }, target: 't', today: '20261216' }],
+    ['export_estimate', { projectId: 'p', photoIds: ['a'], settings: { version: 1 }, target: 't' }],
+    ['export_cancel', { id: 2 }],
+    ['export_dismiss', { id: 2 }],
+    ['export_reveal', { id: 2 }],
+  ])
+  // 错误只带代码，不带路径
+  await assert.rejects(b.export.info(), (e) => e instanceof BackendError && e.error.code === 'offline' && !JSON.stringify(e.error).includes('私人'))
 })

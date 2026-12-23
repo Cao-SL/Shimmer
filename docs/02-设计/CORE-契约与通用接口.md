@@ -170,5 +170,5 @@ const reply = JSON.parse(await invoke<string>('edit_command', { request: JSON.st
 - 白平衡：RAW 的绝对色温和色调在 `develop.color.whiteBalance`，`adjust.whiteBalance` 是相对调整（默认 0）。如果 N06 认为应该合并，走变更单。
 - 混合模式的公式、蒙版各形状的精确渲染规则：由 N06 写进契约说明。
 - `retouch.*`、`warp.*`、`adjust.skinSmooth`、`adjust.hsl`、`adjust.colorGrading`、`adjust.detail` 只登记了形状，算法在后续需求里做，参数可能还会调整。
-- `PhotoEntry` 的指纹字段、`ExportRecord` 的字段：N07、N09 落地时可能增加（新增字段不算破坏）。
+- `PhotoEntry` 的指纹字段、`ExportRecord` 的字段：N07、N09 落地时可能增加（新增字段不算破坏）。`ExportRecord` 已按 `CORE-20261216-01` 变更单 2 加了 WebP 和十个可省略字段（成片尺寸、缩放方式、锐化、拍摄信息、压缩），字段表见契约《工程文件》第 4 节；省略时的含义以那张表为准；写着"旧记录，不知道"的，不要当成某个默认设置。
 - `Viewer::measure` 的度量种类会增加。
