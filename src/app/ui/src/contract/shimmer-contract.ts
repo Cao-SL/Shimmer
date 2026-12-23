@@ -54,6 +54,15 @@ export interface BrushStroke {
   [key: string]: unknown;
 }
 
+/** 画布范围：原图坐标里的矩形（左上角 + 宽高）。存在文档里，所以和其他对象一样保留不认识的字段。 */
+export interface CanvasRect {
+  height: number;
+  width: number;
+  x: number;
+  y: number;
+  [key: string]: unknown;
+}
+
 /** 一个选项。 */
 export interface ChoiceOption {
   label: Text;
@@ -242,7 +251,7 @@ export interface DevelopSettings {
 /** 编辑文档。 */
 export interface EditDocument {
   /** 画布范围（原图坐标）。不扩图时是 `{x:0, y:0, width:1, height:1}`。 */
-  canvas?: Rect;
+  canvas?: CanvasRect;
   /** 冲洗设置：最先做的事，一份文档只有一组。 */
   develop?: DevelopSettings;
   /** 固定为 `"shimmer.edit"`。 */
@@ -772,7 +781,10 @@ export interface RadialGradient {
 /** 只读的原因。 */
 export type ReadOnlyReason = "newerVersion" | "invalidDocument";
 
-/** 原图坐标里的矩形（左上角 + 宽高）。 */
+/**
+ * 原图坐标里的矩形（左上角 + 宽高），只用作命令的参数，和命令一样拒绝多余的字段。
+ * 存进文档的画布范围用 [`CanvasRect`]，那里不认识的字段要保留。
+ */
 export interface Rect {
   height: number;
   width: number;

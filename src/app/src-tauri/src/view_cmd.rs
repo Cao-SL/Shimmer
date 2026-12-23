@@ -306,7 +306,7 @@ impl Views {
             Layers::Named(LayerLimit::None) => {
                 original = EditDocument {
                     geometry: document.geometry.clone(),
-                    canvas: document.canvas,
+                    canvas: document.canvas.clone(),
                     ..EditDocument::new()
                 };
                 (&original, None)
