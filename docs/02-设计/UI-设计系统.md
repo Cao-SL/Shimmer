@@ -40,7 +40,7 @@
 | 照片上的标记 | `badge-bg`、`on-badge`、`mark`、`mark-halo`、`shadow-mark`、`scrim`、`mask-tint` | 缩略图角标（格式、状态）、编号标注、遮罩 |
 | 阴影 | `shadow-1`、`shadow-2` | 卡片；浮层（菜单、对话框、窄窗口下的检查器） |
 | 调色专用 | `hue-0`～`hue-7`、`wheel-*`、`channel-r/g/b` | 色相标记、色轮（N11 用）；直方图的红绿蓝 |
-| 组件尺寸 | `size-toolbar` 48、`sidebar` 216、`inspector` 332、`filmstrip` 72、`control` 28、`control-sm` 22、`icon` 16、`track` 3、`thumb` 14、`label` 68、`label-wide` 96、`value` 44、`histogram` 88、`menu` 220、`card-min` 168、`thumb-default` 180、`content-max` 760、`modal` 440、`narrow` 1000 等 | 布局的固定尺寸 |
+| 组件尺寸 | `size-toolbar` 48、`sidebar` 216、`inspector` 332、`filmstrip` 72、`control` 28、`control-sm` 22、`icon` 16、`track` 3、`thumb` 14、`label` 68、`label-wide` 96、`value` 56、`histogram` 88、`menu` 220、`card-min` 168、`thumb-default` 180、`content-max` 760、`modal` 440、`narrow` 1000 等 | 布局的固定尺寸 |
 
 ### 1.3 N08 新增和改动的 token
 
@@ -53,6 +53,7 @@
 | `badge-bg`、`on-badge` | 新增 | 缩略图上的格式、"原图不在"等角标，照片全白或全黑时文字都 ≥4.5:1 |
 | `shadow-thumb` | 改为引用 `thumb-ring` | 同上 |
 | `size-label-wide` | 新增 96 | 英文的滑块标签（Temperature、Highlights）比中文长，英文界面用宽的一档（讨论稿 5.10） |
+| `size-value` | 44 改为 56 | 滑块数值列：五位数色温（`14620 K`）在 44 里放不下，单位被截掉 |
 | `size-histogram`、`size-menu`、`size-narrow` | 新增 | 直方图高度、菜单宽度、窄窗口的分界（1000 像素，计划 2.2 第 5 条） |
 | `opacity-*`、`z-*` | 新增（协调方 2026-12-17） | 原来 CSS 里直接写 0.4～0.85 的不透明度和 2～30 的层级，取值不变，改为 token；`check-ui-rules.mjs` 的 literals 检查同时加上不透明度和层级 |
 
