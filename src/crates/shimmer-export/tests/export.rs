@@ -254,6 +254,19 @@ fn v1_无损格式与内核逐像素相同() {
     }
 }
 
+#[test]
+fn 隔几秒再导出一次_文件完全相同() {
+    let dir = TempDir::new("same");
+    let p = pyramid(synth::checker());
+    let (_, prep) = edited(&p);
+    let all = [settings(Format::Png, 8), settings(Format::Tiff, 16), settings(Format::Webp, 8)];
+    let once = || all.each_ref().map(|s| std::fs::read(run(&p, &prep, s, &dir, "same").path.as_path()).unwrap());
+    let first = once();
+    // 色彩配置的生成时间精确到秒
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(first == once());
+}
+
 /// 像照片那样有粗有细的纹理，颜色缓慢变化
 fn texture() -> SourceImage {
     let (w, h) = (320u32, 240u32);

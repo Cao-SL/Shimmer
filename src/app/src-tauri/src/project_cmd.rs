@@ -194,7 +194,7 @@ impl Hub {
         }
     }
 
-    fn lib(&self) -> Library {
+    pub(crate) fn lib(&self) -> Library {
         self.lib.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
@@ -202,11 +202,11 @@ impl Hub {
         lock(&self.tokens).issue(p)
     }
 
-    fn token_path(&self, token: &str) -> R<SourcePath> {
+    pub(crate) fn token_path(&self, token: &str) -> R<SourcePath> {
         lock(&self.tokens).path(token)
     }
 
-    fn project(&self, id: &str) -> R<Project> {
+    pub(crate) fn project(&self, id: &str) -> R<Project> {
         lock(&self.open).get(id).cloned().ok_or_else(|| CmdError::new("unknownProject", "项目没有打开"))
     }
 
@@ -465,7 +465,7 @@ impl Hub {
     }
 
     /// 关闭项目：写完改动、释放项目锁。
-    fn close(&self, project_id: &str) {
+    pub(crate) fn close(&self, project_id: &str) {
         let p = lock(&self.open).remove(project_id);
         if let Some(p) = p {
             lock(&self.doc_owner).retain(|_, o| o.id() != project_id);
@@ -754,7 +754,7 @@ pub fn project_photo_ids(
 // ---------------------------------------------------------------- 本机设置（local.rs）
 
 /// 本机设置和记录（tauri 管理）
-pub struct Local(Arc<LocalStore>);
+pub struct Local(pub(crate) Arc<LocalStore>);
 
 /// 设置文件的内容；还没有时为 null。
 #[tauri::command(async)]

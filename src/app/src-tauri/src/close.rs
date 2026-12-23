@@ -2,7 +2,7 @@
 //! 再关掉项目、放掉项目锁，最后关窗口。
 //!
 //! 界面没订阅（还没载入好、测速模式）时直接关；界面卡住时最多等 [`LIMIT`]，不会关不掉。
-use crate::project_cmd::Projects;
+use crate::{export_cmd::Exports, project_cmd::Projects};
 use std::{
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
     time::Duration,
@@ -71,6 +71,10 @@ impl Closing {
 }
 
 fn close_projects<R: Runtime>(window: &Window<R>) {
+    // 先停导出：正写着的临时文件要删掉，已经导出的要记进项目
+    if let Some(e) = window.try_state::<Exports>() {
+        e.stop();
+    }
     if let Some(p) = window.try_state::<Projects>() {
         p.close_all();
     }

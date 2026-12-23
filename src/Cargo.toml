@@ -87,6 +87,9 @@ opt-level = 3
 # CORE-20261216-02 新增：解码子进程里的像素转换
 [profile.dev.package.shimmer-decode]
 opt-level = 3
+# IO-20261216-03 新增：缩放、锐化、按条压缩
+[profile.dev.package.shimmer-export]
+opt-level = 3
 
 [profile.release]
 debug = "line-tables-only"

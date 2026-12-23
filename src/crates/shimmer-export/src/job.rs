@@ -90,7 +90,7 @@ pub fn export(
     }
 
     let space = settings.color_space.output();
-    let icc = space.icc().map_err(|e| ExportError::new(Reason::Other, format!("{e:#}")))?;
+    let icc = fixed_date(space.icc().map_err(|e| ExportError::new(Reason::Other, format!("{e:#}")))?);
     let ppi = if settings.sharpen.medium == Medium::Print { 300 } else { 72 };
     let exif =
         Exif::build(photo.exif, settings.metadata, NewFile { width, height, color_space: settings.color_space, ppi });
@@ -127,4 +127,17 @@ pub fn export(
     let path = file.commit(|_| names.next(|| env.fs.list_dir(&SourcePath::new(dir.as_path()), opts()).wait().ok()))?;
     progress(1.0);
     Ok(Exported { path, width, height, bytes })
+}
+
+/// Little CMS 把"现在"写进配置文件头，同一张照片两次导出就会差几个字节。生成时间改成固定值，
+/// 由它算出的编号清零（规范允许：表示没有算）。
+fn fixed_date(mut icc: Vec<u8>) -> Vec<u8> {
+    const DATE: [u16; 6] = [2026, 1, 1, 0, 0, 0];
+    if icc.len() >= 128 {
+        for (to, v) in icc[24..36].chunks_exact_mut(2).zip(DATE) {
+            to.copy_from_slice(&v.to_be_bytes());
+        }
+        icc[84..100].fill(0);
+    }
+    icc
 }

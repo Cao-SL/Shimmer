@@ -21,10 +21,11 @@ use shimmer_contract::{
 };
 use shimmer_core::{
     AdapterChoice,
+    doc::Assets,
     gpu_pipeline::AutoPipeline,
     output::{OutputSpace, OutputTransform},
     pipeline::{CpuPipeline, LayerCache, View, prepare, to_rgba8},
-    source::Region,
+    source::{Pyramid, Region},
     viewer::PhotoViewer,
 };
 use shimmer_decode::CancelToken;
@@ -414,6 +415,29 @@ impl Views {
         Ok(pixels)
     }
 
+    // ---------------------------------------------------------------- 导出
+
+    /// 正开着的那张照片的宽高；不是它时为 None。
+    pub fn opened_size(&self, photo_id: &str) -> Option<(u32, u32)> {
+        self.session(photo_id).map(|s| (s.photo.pyramid.source.width, s.photo.pyramid.source.height))
+    }
+
+    /// 导出要用的照片（IO-20261216-03）：正开着的直接用，否则临时解一张，用完就放掉。
+    /// 和缩略图排同一条队打开：同一时间只临时解一张大图。
+    pub fn photo_for_export(
+        &self,
+        photo_id: &str,
+        src: &SourcePath,
+        cancel: &CancelToken,
+    ) -> Result<(Arc<Pyramid>, Arc<Assets>), OpenError> {
+        let _turn = lock(&self.thumbing);
+        if let Some(s) = self.session(photo_id) {
+            return Ok((s.photo.pyramid.clone(), s.photo.assets.clone()));
+        }
+        let photo = self.opener.open_once(src.as_path(), cancel)?.photo;
+        Ok((photo.pyramid, photo.assets))
+    }
+
     // ---------------------------------------------------------------- 缓存
 
     /// 缓存一共多少字节：解码缓存加缩略图缓存。
@@ -543,7 +567,7 @@ pub async fn cache_clear(app: AppHandle) -> R<u64> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! 打开照片、预览、缩略图、项目卡片和按编号重开，用程序生成的 PNG，经过真的解码子进程和 CPU 渲染。
     use super::*;
     use crate::local::LocalStore;
@@ -553,10 +577,10 @@ mod tests {
     use shimmer_io::{FsConfig, Library, LibraryConfig, WritableRoot};
     use std::path::{Path, PathBuf};
 
-    struct TempDir(PathBuf);
+    pub(crate) struct TempDir(pub PathBuf);
 
     impl TempDir {
-        fn new(name: &str) -> Self {
+        pub fn new(name: &str) -> Self {
             let base = std::env::var_os("SHIMMER_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
             let p = base.join(format!("{name}-{}", shimmer_io::random_id()));
             std::fs::create_dir_all(&p).unwrap();
@@ -571,7 +595,7 @@ mod tests {
     }
 
     /// 横向渐变，`shift` 让几张图不一样
-    fn write_png(path: &Path, w: u32, h: u32, shift: u32) {
+    pub(crate) fn write_png(path: &Path, w: u32, h: u32, shift: u32) {
         let rgba = (0..h)
             .flat_map(|y| {
                 (0..w).flat_map(move |x| [((x + shift) * 200 / w + 20) as u8, (y * 200 / h + 20) as u8, 90, 255])
@@ -581,15 +605,16 @@ mod tests {
         std::fs::write(path, t.data).unwrap();
     }
 
-    struct World {
-        dir: TempDir,
-        hub: Arc<Hub>,
-        views: Views,
-        edits: EditSession,
+    pub(crate) struct World {
+        pub dir: TempDir,
+        pub hub: Arc<Hub>,
+        pub views: Views,
+        pub edits: EditSession,
+        pub local: Arc<LocalStore>,
     }
 
     /// 一套和应用里同样接法的后端。同一个目录可以建第二套，相当于关掉重开。
-    fn world(dir: TempDir) -> World {
+    pub(crate) fn world(dir: TempDir) -> World {
         let root = dir.0.clone();
         let fs = Fs::new(FsConfig::default());
         std::fs::create_dir_all(root.join("data")).unwrap();
@@ -601,12 +626,12 @@ mod tests {
         cfg.registry = registry.clone();
         cfg.autosave_delay = std::time::Duration::from_millis(50);
         let decoder = Arc::new(ThumbDecoder::new(Some(photo_config())));
-        let hub = Arc::new(Hub::new(Library::new(fs.clone(), cfg)).with_local(local, cache.clone(), decoder));
+        let hub = Arc::new(Hub::new(Library::new(fs.clone(), cfg)).with_local(local.clone(), cache.clone(), decoder));
         let edits = EditSession::new();
         edits.set_store(hub.clone());
         let opener = Opener::with_config(Some(photo_config()), Some(DecodeCache::new(root.join("cache/decoded"))));
         let views = Views::new(opener, fs, cache, registry, None);
-        World { dir, hub, views, edits }
+        World { dir, hub, views, edits, local }
     }
 
     fn photo_config() -> shimmer_decode::Config {
@@ -614,7 +639,7 @@ mod tests {
     }
 
     /// 两张图的文件夹，扫描完；返回项目编号和照片编号（按文件名）
-    fn open_folder(w: &World) -> (String, Vec<String>) {
+    pub(crate) fn open_folder(w: &World) -> (String, Vec<String>) {
         let photos = w.dir.0.join("photos");
         if !photos.exists() {
             std::fs::create_dir_all(&photos).unwrap();
@@ -627,15 +652,15 @@ mod tests {
         (id.clone(), w.hub.photo_ids_by_name(&id))
     }
 
-    fn doc(photo: &str, variant: &str) -> DocRef {
+    pub(crate) fn doc(photo: &str, variant: &str) -> DocRef {
         DocRef { photo_id: photo.to_owned(), variant_id: variant.to_owned() }
     }
 
-    fn active(w: &World, project: &str, photo: &str) -> String {
+    pub(crate) fn active(w: &World, project: &str, photo: &str) -> String {
         w.hub.active_variant(project, photo)
     }
 
-    fn expose(w: &World, d: &DocRef, v: f64) {
+    pub(crate) fn expose(w: &World, d: &DocRef, v: f64) {
         let cmd = json!({"cmd": "setOperation", "layerId": "base", "type": "adjust.tone", "params": {"exposure": v}});
         let r: Value = serde_json::from_str(&w.edits.handle_json(Some(d), &cmd.to_string())).unwrap();
         assert_eq!(r["ok"], true, "{r}");
@@ -760,7 +785,7 @@ mod tests {
 
         // 关掉，换一套新的后端（相当于重开应用）
         w.hub.close_all();
-        let World { dir, hub, views, edits } = w;
+        let World { dir, hub, views, edits, .. } = w;
         drop((hub, views, edits));
         let w = world(dir);
         // 项目没有打开时，封面从项目包里看，和关掉前一样
