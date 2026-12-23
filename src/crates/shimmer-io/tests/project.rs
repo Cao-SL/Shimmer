@@ -188,6 +188,7 @@ fn v1_打开文件夹建立项目_再次打开得到同一个() {
         let upper = PathBuf::from(format!("{}{}", photos.to_string_lossy().to_uppercase(), std::path::MAIN_SEPARATOR));
         assert_eq!(lib2.package_for_folder(&SourcePath::new(&upper), 0), p2.package());
     }
+    p2.close();
     drop(p2);
     assert_eq!(packages(&projects).len(), 1);
     // 照片文件夹一个字节都没变、一个文件都没多（V4）
@@ -227,6 +228,7 @@ fn v1_单张照片进散图项目() {
     // 散图项目的扫描：逐张核对
     let events = scan_all(&p);
     assert!(events.iter().any(|e| matches!(e, ProjectScanEvent::Checked { checked: 2, ok: 2, .. })));
+    p.close();
     drop(p);
     assert_eq!(packages(&projects), vec![projects.join("散图.shimmer")]);
 }
@@ -388,6 +390,8 @@ fn v8_更新版本的项目描述只读_照片编辑照常() {
     scan_all(&p);
     let id = id_of(&p, "IMG_0001.JPG");
     let pkg = p.package().to_path_buf();
+    // 先 close 再动磁盘上的文件：只 drop 不保证是最后一份（见 `Project` 的说明）
+    p.close();
     drop(p);
     let pj = pkg.join(layout::PROJECT_FILE);
     bump_version(&pj, "1.9");
@@ -406,19 +410,76 @@ fn v8_更新版本的项目描述只读_照片编辑照常() {
     assert!(edit_file(&p, &id).is_file());
     drop(p);
 
-    // 读不懂的更新版本（主版本号更大且结构不对）：打不开，不改文件
+    // 主版本号更大、但当前程序读得出内容：也是只读打开（契约 `编辑文档.md` 第 8 节）
+    bump_version(&pj, "9.0");
+    let before = std::fs::read(&pj).unwrap();
+    let p = library(&projects).open_project(&pkg).unwrap();
+    assert_eq!(p.read_only().map(|r| r.reason), Some(ReadOnlyKind::NewerVersion));
+    assert_eq!(p.set_rating(&id, 3).unwrap_err().code, ProjectErrorCode::ReadOnly);
+    p.close();
+    assert_eq!(std::fs::read(&pj).unwrap(), before);
+
+    // 读不懂的更新版本（主版本号更大且结构不对）：打不开，说明是版本不支持，不改文件
     std::fs::write(&pj, r#"{"format":"shimmer.project","formatVersion":"9.0","whatever":true}"#).unwrap();
     let before = std::fs::read(&pj).unwrap();
-    match library(&projects).open_project(&pkg) {
-        Ok(p) => assert_eq!(p.read_only().map(|r| r.reason), Some(ReadOnlyKind::NewerVersion)),
-        Err(e) => assert!(matches!(e.code, OpenErrorCode::UnsupportedVersion | OpenErrorCode::Unreadable), "{e}"),
-    }
+    let err = library(&projects).open_project(&pkg).unwrap_err();
+    assert_eq!(err.code, OpenErrorCode::UnsupportedVersion, "{err}");
     assert_eq!(std::fs::read(&pj).unwrap(), before);
     // 损坏的项目描述：打不开，不覆盖
     std::fs::write(&pj, "{ 坏了").unwrap();
     let err = library(&projects).open_folder(&SourcePath::new(&photos)).unwrap_err();
     assert_eq!(err.code, OpenErrorCode::Unreadable);
     assert_eq!(std::fs::read(&pj).unwrap(), "{ 坏了".as_bytes());
+}
+
+/// 同一个程序里，比程序新的项目只读（或打不开）时，**其他项目**照常打开、修改、保存。
+#[test]
+fn v8_更新版本的项目只读时_其他项目照常使用() {
+    let dir = TempDir::new("v8-others");
+    let projects = dir.path().join("projects");
+    let folders = ["新版本", "读不懂", "普通"].map(|n| dir.path().join(n));
+    for f in &folders {
+        std::fs::create_dir_all(f).unwrap();
+        make_photo_folder(f);
+    }
+    // 前两个项目先建好，再改成更新的版本
+    for (f, version) in [(&folders[0], "1.9"), (&folders[1], "9.0")] {
+        let p = library(&projects).open_folder(&SourcePath::new(f)).unwrap();
+        scan_all(&p);
+        p.close();
+        let pj = p.package().join(layout::PROJECT_FILE);
+        if version == "9.0" {
+            std::fs::write(&pj, r#"{"format":"shimmer.project","formatVersion":"9.0","whatever":true}"#).unwrap();
+        } else {
+            bump_version(&pj, version);
+        }
+    }
+
+    // 普通项目先开着，再在同一个库里打开那两个
+    let lib = library(&projects);
+    let ok = lib.open_folder(&SourcePath::new(&folders[2])).unwrap();
+    scan_all(&ok);
+    let id = id_of(&ok, "IMG_0001.JPG");
+    let newer = lib.open_folder(&SourcePath::new(&folders[0])).unwrap();
+    assert_eq!(newer.read_only().map(|r| r.reason), Some(ReadOnlyKind::NewerVersion));
+    scan_all(&newer);
+    assert_eq!(lib.open_folder(&SourcePath::new(&folders[1])).unwrap_err().code, OpenErrorCode::UnsupportedVersion);
+    let newer_id = newer.summary().photo_ids[0].clone();
+    assert_eq!(newer.set_rating(&newer_id, 1).unwrap_err().code, ProjectErrorCode::ReadOnly);
+
+    // 只读的开着时，普通项目能改、能存
+    assert!(ok.read_only().is_none());
+    assert!(reply_ok(&ok.edit(&id, None, &tone(0.6)).unwrap()));
+    ok.set_rating(&id, 4).unwrap();
+    ok.flush().unwrap();
+    let pf = load_project(&std::fs::read_to_string(ok.package().join(layout::PROJECT_FILE)).unwrap()).unwrap().value;
+    assert!(pf.photos.iter().any(|x| x.id == id && x.rating == 4));
+    assert!(edit_file(&ok, &id).is_file());
+    // 关掉再开也照常
+    ok.close();
+    let ok = lib.open_folder(&SourcePath::new(&folders[2])).unwrap();
+    assert!(ok.read_only().is_none());
+    assert_eq!(exposure(&ok, &id, None), Some(0.6));
 }
 
 #[test]
@@ -437,6 +498,7 @@ fn v8_更新版本的编辑文件只读_其他照片照常_不认识的文件保
         assert!(reply_ok(&p.edit(id, None, &tone(0.1)).unwrap()));
     }
     let pkg = p.package().to_path_buf();
+    p.close();
     drop(p);
 
     // a：更新版本；c：损坏；包里放一些不认识的文件
@@ -556,11 +618,16 @@ fn 扫描核对_离线_被替换_修改时间变了内容没变() {
     let moved_to = dir.path().join("别处");
     std::fs::create_dir_all(&moved_to).unwrap();
     std::fs::rename(photos.join("IMG_0001.ARW"), moved_to.join("改名.ARW")).unwrap();
+    // 修改时间明确往后拨，不靠"过一会儿再写就会不同"：大小和修改时间都没变的照片不会再核对
+    let bump_mtime = |name: &str| {
+        let f = std::fs::File::options().write(true).open(photos.join(name)).unwrap();
+        let t = f.metadata().unwrap().modified().unwrap() + Duration::from_secs(5);
+        f.set_modified(t).unwrap();
+    };
     let size = std::fs::metadata(photos.join("DSC_0002.NEF")).unwrap().len() as usize;
     std::fs::write(photos.join("DSC_0002.NEF"), bytes(555, size)).unwrap();
-    std::thread::sleep(Duration::from_millis(30));
-    let data = std::fs::read(photos.join("IMG_0004.dng")).unwrap();
-    std::fs::write(photos.join("IMG_0004.dng"), data).unwrap(); // 内容不变，修改时间变了
+    bump_mtime("DSC_0002.NEF");
+    bump_mtime("IMG_0004.dng"); // 内容不变，修改时间变了
 
     let p = library(&projects).open_folder(&SourcePath::new(&photos)).unwrap();
     let statuses = Arc::new(Mutex::new(Vec::new()));
@@ -572,7 +639,7 @@ fn 扫描核对_离线_被替换_修改时间变了内容没变() {
     });
     let ev = scan_all(&p);
     assert!(ev.iter().any(|e| matches!(e, ProjectScanEvent::Done { offline: 1, added: 0, .. })), "{ev:?}");
-    assert!(ev.iter().any(|e| matches!(e, ProjectScanEvent::Checked { replaced: 1, .. })), "{ev:?}");
+    assert!(ev.iter().any(|e| matches!(e, ProjectScanEvent::Checked { checked: 2, replaced: 1, .. })), "{ev:?}");
     let views = p.describe(&[gone.clone(), replaced.clone(), touched.clone()]);
     assert_eq!(views[0].status, PhotoStatus::Offline);
     assert_eq!(views[0].status_reason, Some(ErrorKind::NotFound));
@@ -651,12 +718,14 @@ fn 项目包被删掉一部分() {
     let id = id_of(&p, "IMG_0001.JPG");
     assert!(reply_ok(&p.edit(&id, None, &tone(0.4)).unwrap()));
     let pkg = p.package().to_path_buf();
+    p.close();
     drop(p);
     // 照片的目录被删：这张照片回到没编辑过，其他照常
     std::fs::remove_dir_all(pkg.join(layout::photo_dir(&id))).unwrap();
     let p = library(&projects).open_project(&pkg).unwrap();
     assert_eq!(exposure(&p, &id, None), None);
     assert!(!p.describe(std::slice::from_ref(&id))[0].edited);
+    p.close();
     drop(p);
     // 项目描述被删：按项目打开时报错、不改动；按文件夹打开时重新建立
     std::fs::remove_file(pkg.join(layout::PROJECT_FILE)).unwrap();
@@ -676,14 +745,21 @@ fn 扫描可以取消() {
     }
     let p = library(&dir.path().join("projects")).open_folder(&SourcePath::new(&photos)).unwrap();
     let (tx, rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    let mut first = true;
     let ctl = p.scan(ScanOptions::default(), move |e| {
         let _ = tx.send(e);
+        // 送出第一批后停在这里，等主线程取消完再往下走：否则机器快时，取消之前就可能已经核对完
+        if std::mem::take(&mut first) {
+            go_rx.recv().unwrap();
+        }
     });
     // 第一批到了就暂停、再取消
     let first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
     assert!(matches!(first, ProjectScanEvent::Batch { .. }));
     ctl.pause();
     ctl.cancel();
+    go_tx.send(()).unwrap();
     let t0 = Instant::now();
     loop {
         match rx.recv_timeout(Duration::from_secs(5)).expect("取消后应当结束") {
