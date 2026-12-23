@@ -1,19 +1,21 @@
 // 编辑页：工具栏、画布、检查器、胶片条（讨论稿 UI-01 5.4）。
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PhotoFlag } from '../contract/project.ts'
-import { filterSort } from '../model/grid.ts'
+import { filterSort, neighborPhoto } from '../model/grid.ts'
+import { type Zoom, nextStep } from '../model/zoom.ts'
+import { openWarningText } from '../openWarning.ts'
 import { shortcutById, shortcutText } from '../shortcuts.ts'
 import { Banner, Button, EmptyState, FlagButtons, IconButton, MenuButton, Spinner, Stars } from '../ui/controls.tsx'
 import { useApp, useEditor, useServices } from '../ui/context.tsx'
 import { useShortcuts } from '../ui/hooks.ts'
 import { CompareIcon, Icon } from '../ui/icons.tsx'
-import { Canvas, type CompareMode, ZOOM_STEPS, type Zoom, nearestStep } from './editor/Canvas.tsx'
+import { Canvas, type CompareMode } from './editor/Canvas.tsx'
 import { Filmstrip } from './editor/Filmstrip.tsx'
 import { Inspector, type InspectorTab } from './editor/Inspector.tsx'
 
 export function EditorScreen({ projectId, photoId }: { projectId: string; photoId: string }) {
   const { app, editor, t, mac, locale } = useServices()
-  const project = useApp((s) => (s.project?.summary.id === projectId ? s.project : null))
+  const project = useApp((s) => (s.project?.summary.id === projectId && !s.project.closed ? s.project : null))
   const prefs = useApp((s) => s.settings.grid)
   const inspectorOpen = useApp((s) => s.settings.inspectorOpen)
   const engine = useApp((s) => s.engine)
@@ -25,7 +27,11 @@ export function EditorScreen({ projectId, photoId }: { projectId: string; photoI
   const variantId = photo ? (photo.activeVariant ?? photo.variants[0]?.id ?? 'v1') : null
   const warnings = useEditor((s) => s.photo?.warnings)
   const [zoom, setZoom] = useState<Zoom>('fit')
-  const [compare, setCompare] = useState<CompareMode>('off')
+  const fitScale = useRef(0)
+  // 按住看原图、左右分屏分开记：按住时松开，还回到分屏
+  const [holding, setHolding] = useState(false)
+  const [splitView, setSplitView] = useState(false)
+  const compare: CompareMode = holding ? 'hold' : splitView ? 'split' : 'off'
   const [split, setSplit] = useState(0.5)
   const [tab, setTab] = useState<InspectorTab>('adjust')
   const [dragging, setDragging] = useState(false)
@@ -40,24 +46,32 @@ export function EditorScreen({ projectId, photoId }: { projectId: string; photoI
     if (photo) app.select(photo.id)
   }, [photoId])
 
-  // 按住 \ 看原图，松开回来
+  // 按住 \ 看原图，松开回来。认按下时的那个键（中途按了 Shift，松开时的字符会变）；
+  // 按着的时候切到别的窗口，松开的事件收不到，窗口失去焦点就算松开
+  const heldKey = useRef('')
   useEffect(() => {
     const up = (e: KeyboardEvent) => {
-      if (e.key === '\\') setCompare((c) => (c === 'hold' ? 'off' : c))
+      if (e.code === heldKey.current) setHolding(false)
     }
+    const release = () => setHolding(false)
     window.addEventListener('keyup', up)
-    return () => window.removeEventListener('keyup', up)
+    window.addEventListener('blur', release)
+    return () => {
+      window.removeEventListener('keyup', up)
+      window.removeEventListener('blur', release)
+    }
   }, [])
 
-  const go = (d: number) => {
-    const i = strip.findIndex((p) => p.id === photoId)
-    const next = strip[i + d]
+  const position = strip.findIndex((p) => p.id === photoId)
+  const go = (d: 1 | -1) => {
+    const next = project && neighborPhoto(project.photos, prefs, strip, photoId, d)
     if (next) app.navigate({ name: 'editor', projectId, photoId: next.id })
   }
-  const zoomBy = (d: number) => {
-    const cur = zoom === 'fit' ? null : zoom
-    const i = cur === null ? nearestStep(0.25) : nearestStep(cur)
-    setZoom(ZOOM_STEPS[Math.min(ZOOM_STEPS.length - 1, Math.max(0, i + d))]!)
+  // 从现在画面实际的大小算下一档；适合窗口时不一定在档位上
+  const zoomBy = (d: 1 | -1) => {
+    const now = zoom === 'fit' ? fitScale.current : zoom
+    const next = now ? nextStep(now, d) : null
+    if (next !== null) setZoom(next)
   }
   const setFlag = (flag: PhotoFlag) => photo && void app.setFlag(photo.id, flag)
 
@@ -71,10 +85,12 @@ export function EditorScreen({ projectId, photoId }: { projectId: string; photoI
         editor.redo()
         break
       case 'compareHold':
-        if (!e.repeat) setCompare('hold')
+        if (e.repeat) break
+        heldKey.current = e.code
+        setHolding(true)
         break
       case 'compareSplit':
-        setCompare((c) => (c === 'split' ? 'off' : 'split'))
+        setSplitView((on) => !on)
         break
       case 'prevPhoto':
         go(-1)
@@ -83,8 +99,10 @@ export function EditorScreen({ projectId, photoId }: { projectId: string; photoI
         go(1)
         break
       case 'back':
-        if (compare !== 'off') setCompare('off')
-        else app.navigate({ name: 'grid', projectId })
+        if (compare !== 'off') {
+          setHolding(false)
+          setSplitView(false)
+        } else app.navigate({ name: 'grid', projectId })
         break
       case 'zoomFit':
         setZoom('fit')
@@ -196,10 +214,29 @@ export function EditorScreen({ projectId, photoId }: { projectId: string; photoI
           <Icon.redo />
         </IconButton>
         <span className="sep" />
-        <IconButton label={t('editor.compareHold')} shortcut={sc('compareHold')} pressed={compare === 'hold'} onClick={() => setCompare((c) => (c === 'hold' ? 'off' : 'hold'))}>
+        <IconButton
+          label={t('editor.compareHold')}
+          shortcut={sc('compareHold')}
+          pressed={holding}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return
+            // 拖到按钮外面再松开也收得到
+            e.currentTarget.setPointerCapture(e.pointerId)
+            setHolding(true)
+          }}
+          onPointerUp={() => setHolding(false)}
+          onLostPointerCapture={() => setHolding(false)}
+          onKeyDown={(e) => {
+            if (e.key === ' ' || e.key === 'Enter') setHolding(true)
+          }}
+          onKeyUp={(e) => {
+            if (e.key === ' ' || e.key === 'Enter') setHolding(false)
+          }}
+          onBlur={() => setHolding(false)}
+        >
           <CompareIcon />
         </IconButton>
-        <IconButton label={t('editor.compareSplit')} shortcut={sc('compareSplit')} pressed={compare === 'split'} onClick={() => setCompare((c) => (c === 'split' ? 'off' : 'split'))}>
+        <IconButton label={t('editor.compareSplit')} shortcut={sc('compareSplit')} pressed={splitView} onClick={() => setSplitView((on) => !on)}>
           <Icon.split />
         </IconButton>
         <span className="sep" />
@@ -230,13 +267,14 @@ export function EditorScreen({ projectId, photoId }: { projectId: string; photoI
           <Banner tone="info">{t(engine.reason === 'gpu-lost' ? 'editor.gpuLost' : 'editor.noGpu')}</Banner>
         )}
         {photo.status === 'replaced' && <Banner tone="warning">{t('editor.replaced')}</Banner>}
-        {warnings && warnings.length > 0 && <Banner tone="warning">{t('open.warning', { warning: warnings.join(locale === 'zh-CN' ? '；' : '; ') })}</Banner>}
+        {warnings && warnings.length > 0 && <Banner tone="warning">{t('open.warning', { warning: openWarningText(t, warnings, locale === 'zh-CN' ? '；' : '; ') })}</Banner>}
         {photo.kind === 'photo' ? (
           <Canvas
             key={`${photo.id}/${variantId}`}
             photo={photo}
             zoom={zoom}
             onZoom={setZoom}
+            fitRef={fitScale}
             compare={compare}
             split={split}
             onSplit={setSplit}
@@ -251,7 +289,9 @@ export function EditorScreen({ projectId, photoId }: { projectId: string; photoI
       {inspectorOpen && <Inspector tab={tab} onTab={setTab} onGesture={setDragging} />}
       <Filmstrip projectId={projectId} photos={strip} current={photo.id} onPick={(id) => app.navigate({ name: 'editor', projectId, photoId: id })} />
       <span className="sr-only" aria-live="polite">
-        {t('editor.position', { n: (strip.findIndex((p) => p.id === photo.id) + 1).toLocaleString(locale), total: strip.length.toLocaleString(locale) })}
+        {position < 0
+          ? t('editor.positionHidden', { total: strip.length.toLocaleString(locale) })
+          : t('editor.position', { n: (position + 1).toLocaleString(locale), total: strip.length.toLocaleString(locale) })}
       </span>
     </div>
   )

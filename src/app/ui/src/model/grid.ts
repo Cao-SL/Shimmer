@@ -19,15 +19,35 @@ export function filterSort(photos: readonly PhotoItem[], prefs: GridPrefs): Phot
         return true
     }
   })
+  return sortPhotos(out, prefs)
+}
+
+function sortPhotos(photos: readonly PhotoItem[], prefs: GridPrefs): PhotoItem[] {
   const byName = (a: PhotoItem, b: PhotoItem) => collator.compare(a.fileName, b.fileName)
-  if (prefs.sort === 'name') return out.sort(byName)
+  if (prefs.sort === 'name') return [...photos].sort(byName)
   // 按拍摄时间：没有拍摄时间的排在最后，再按文件名
-  return out.sort((a, b) => {
+  return [...photos].sort((a, b) => {
     if (a.captureTime === b.captureTime) return byName(a, b)
     if (a.captureTime === null) return 1
     if (b.captureTime === null) return -1
     return a.captureTime < b.captureTime ? -1 : 1
   })
+}
+
+/**
+ * 编辑页的上一张（d 为 -1）、下一张（d 为 1）；没有了是 undefined。strip 是胶片条里的照片。
+ * 当前这张可能刚被筛掉（比如按星级筛选时改了它的星级）：从它不筛选时排的位置往前后找最近的一张。
+ */
+export function neighborPhoto(photos: readonly PhotoItem[], prefs: GridPrefs, strip: readonly PhotoItem[], id: string, d: 1 | -1): PhotoItem | undefined {
+  const at = strip.findIndex((p) => p.id === id)
+  if (at >= 0) return strip[at + d]
+  const all = sortPhotos(photos, prefs)
+  const shown = new Set(strip.map((p) => p.id))
+  let i = all.findIndex((p) => p.id === id)
+  if (i < 0) return undefined
+  do i += d
+  while (all[i] && !shown.has(all[i]!.id))
+  return all[i]
 }
 
 /** 子文件夹按名字的数字顺序排（"第 2 天"在"第 10 天"前面），不受照片的筛选和排序影响 */

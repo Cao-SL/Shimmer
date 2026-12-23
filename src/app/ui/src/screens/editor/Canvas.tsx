@@ -1,11 +1,11 @@
 // 画布：适合窗口、100%、放大缩小、拖动平移；按住看原图；左右分屏对比（UI-02 2.1）。
 // 每次只向后端要看得见的那一块、按屏幕像素的大小（CORE-01 2.4 第 15 条的"预览"命令），
 // 拖滑块时要一半分辨率的，松手后再要清晰的。请求一次只发一个，新的覆盖还没发的。
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { PreviewFrame } from '../../backend/api.ts'
-import type { Rect } from '../../contract/shimmer-contract.ts'
 import { type ShimmerError, toShimmerError } from '../../contract/errors.ts'
 import type { PhotoItem } from '../../contract/project.ts'
+import { type Frame, type Geometry, type View, type Zoom, clampCenter, computeGeometry, fitScale, nextStep, zoomAt } from '../../model/zoom.ts'
 import { Button, EmptyState, Spinner } from '../../ui/controls.tsx'
 import { useEditor, useServices } from '../../ui/context.tsx'
 import { tokenPx, useElementSize } from '../../ui/hooks.ts'
@@ -13,29 +13,13 @@ import { Icon } from '../../ui/icons.tsx'
 import { errorText } from '../../ui/notices.tsx'
 import { drawFrame } from '../../ui/Thumb.tsx'
 
-export type Zoom = 'fit' | number
 export type CompareMode = 'off' | 'hold' | 'split'
-
-/** 缩放的档位：每个 CSS 像素对应几个原图像素的倒数（1 表示 100%，按设备像素算） */
-export const ZOOM_STEPS = [0.05, 0.1, 0.125, 0.25, 1 / 3, 0.5, 2 / 3, 1, 2, 4] as const
-
-export interface CanvasHandle {
-  zoom: Zoom
-  setZoom: (z: Zoom) => void
-}
-
-interface View {
-  /** 显示比例：一个原图像素占几个设备像素 */
-  scale: number
-  /** 视野中心（原图坐标 0～1） */
-  cx: number
-  cy: number
-}
 
 export function Canvas({
   photo,
   zoom,
   onZoom,
+  fitRef,
   compare,
   split,
   onSplit,
@@ -44,6 +28,8 @@ export function Canvas({
   photo: PhotoItem
   zoom: Zoom
   onZoom: (z: Zoom) => void
+  /** 适合窗口时的显示比例，工具栏的放大、缩小从它算起 */
+  fitRef: RefObject<number>
   compare: CompareMode
   split: number
   onSplit: (x: number) => void
@@ -68,11 +54,14 @@ export function Canvas({
 
   // ---------- 几何 ----------
   // 适合窗口时四周留一圈边距（和样稿一样），放大后铺满画布
-  const pad = tokenPx('--space-5')
-  const fitScale = size.width > pad * 2 && size.height > pad * 2 ? Math.min(((size.width - pad * 2) * dpr) / srcW, ((size.height - pad * 2) * dpr) / srcH) : 0
-  const scale = zoom === 'fit' ? fitScale : zoom
+  const frame: Frame = { srcW, srcH, hostW: size.width, hostH: size.height, dpr }
+  const fit = fitScale(frame, tokenPx('--space-5'))
+  const scale = zoom === 'fit' ? fit : zoom
   const view: View = { scale, ...center }
-  const geom = computeGeometry(view, srcW, srcH, size.width, size.height, dpr)
+  const geom = computeGeometry(view, frame)
+  useLayoutEffect(() => {
+    fitRef.current = fit
+  }, [fitRef, fit])
 
   useEffect(() => {
     if (zoom === 'fit') setCenter({ cx: 0.5, cy: 0.5 })
@@ -127,12 +116,19 @@ export function Canvas({
   // ---------- 平移和滚轮缩放 ----------
   const drag = useRef<{ x: number; y: number; cx: number; cy: number } | null>(null)
   const canPan = geom.region.width < 1 || geom.region.height < 1
+  // 以鼠标所在的位置为中心；往小滚到适合窗口为止
   const onWheel = (e: React.WheelEvent) => {
-    if (!scale) return
-    const i = nearestStep(scale)
-    const next = e.deltaY < 0 ? ZOOM_STEPS[Math.min(ZOOM_STEPS.length - 1, i + 1)]! : ZOOM_STEPS[Math.max(0, i - 1)]!
-    if (next <= fitScale && e.deltaY > 0) onZoom('fit')
-    else onZoom(next)
+    const next = scale && e.deltaY ? nextStep(scale, -e.deltaY) : null
+    if (next === null) return
+    if (e.deltaY > 0 && next <= fit) {
+      if (scale > fit) onZoom('fit')
+      return
+    }
+    const box = e.currentTarget.getBoundingClientRect()
+    const to = zoomAt(view, next, e.clientX - box.left, e.clientY - box.top, frame)
+    setCenter(to)
+    if (drag.current) drag.current = { x: e.clientX, y: e.clientY, ...to }
+    onZoom(next)
   }
 
   const errorMessage = docError ?? frameError
@@ -260,38 +256,4 @@ function SplitHandle({ geom, split, onSplit }: { geom: Geometry; split: number; 
 
 function paint(canvas: HTMLCanvasElement | null, frame: PreviewFrame | null) {
   if (canvas && frame) drawFrame(canvas, frame)
-}
-
-export interface Geometry {
-  /** 看得见的原图区域 */
-  region: Rect
-  /** 画面在画布里的位置和大小（CSS 像素） */
-  cssW: number
-  cssH: number
-  offX: number
-  offY: number
-}
-
-/** 由显示比例和视野中心算出要请求的区域和画面的位置 */
-export function computeGeometry(v: View, srcW: number, srcH: number, hostW: number, hostH: number, dpr: number): Geometry {
-  if (!v.scale || !hostW || !hostH) return { region: { x: 0, y: 0, width: 1, height: 1 }, cssW: 0, cssH: 0, offX: 0, offY: 0 }
-  const fullW = (srcW * v.scale) / dpr
-  const fullH = (srcH * v.scale) / dpr
-  const w = Math.min(1, hostW / fullW)
-  const h = Math.min(1, hostH / fullH)
-  const c = clampCenter(v, w, h)
-  const region = { x: c.cx - w / 2, y: c.cy - h / 2, width: w, height: h }
-  const cssW = Math.round(fullW * w)
-  const cssH = Math.round(fullH * h)
-  return { region, cssW, cssH, offX: Math.round((hostW - cssW) / 2), offY: Math.round((hostH - cssH) / 2) }
-}
-
-function clampCenter(c: { cx: number; cy: number }, w: number, h: number) {
-  return { cx: Math.min(1 - w / 2, Math.max(w / 2, c.cx)), cy: Math.min(1 - h / 2, Math.max(h / 2, c.cy)) }
-}
-
-export function nearestStep(scale: number): number {
-  let best = 0
-  for (let i = 0; i < ZOOM_STEPS.length; i++) if (Math.abs(Math.log(ZOOM_STEPS[i]! / scale)) < Math.abs(Math.log(ZOOM_STEPS[best]! / scale))) best = i
-  return best
 }

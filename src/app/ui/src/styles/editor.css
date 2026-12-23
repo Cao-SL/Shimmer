@@ -262,6 +262,8 @@
   border-radius: var(--radius-md);
   background: var(--color-bg-canvas);
   display: grid;
+  /* 行高写死成外框的高：不写时按画布自己的比例撑高，下半截被裁掉 */
+  grid-template-rows: 100%;
   place-items: center;
   overflow: hidden;
 }

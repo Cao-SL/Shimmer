@@ -349,7 +349,8 @@
   border-color: var(--color-border-control);
   background: var(--color-surface-raised);
   color: var(--color-text-primary);
-  padding: 0 var(--space-1);
+  /* 左边不留空：五位数色温（14620 K）刚好放下 */
+  padding-right: var(--space-1);
 }
 .slider-value.is-invalid {
   border-color: var(--color-danger);

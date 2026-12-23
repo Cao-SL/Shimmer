@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { BlendMode, Layer, Operation, OperationSpec, RegistryExport, UnknownContent } from '../../contract/shimmer-contract.ts'
 import type { MessageKey } from '../../i18n.ts'
 import { type DocView, newGesture } from '../../model/editor.ts'
+import { histogramCeiling, histogramHeight } from '../../model/histogram.ts'
 import { type RawWhiteBalance, rawWhiteBalanceOf, TEMPERATURE, WHITE_BALANCE } from '../../edit.ts'
 import {
   BASE_LAYER_ID,
@@ -196,14 +197,13 @@ function Histogram() {
           if (!g) return
           g.clearRect(0, 0, w, hh)
           const n = h.bins
-          const inner = (a: readonly number[]) => a.slice(1, n - 1)
-          const max = Math.max(1, ...inner(h.luminance), ...inner(h.red), ...inner(h.green), ...inner(h.blue))
+          const ceiling = histogramCeiling(h)
           const draw = (bins: readonly number[], color: string, alpha: number) => {
             g.globalAlpha = alpha
             g.fillStyle = color
             g.beginPath()
             g.moveTo(0, hh)
-            bins.forEach((v, i) => g.lineTo((i / Math.max(1, n - 1)) * w, hh - Math.min(1, v / max) * hh))
+            bins.forEach((v, i) => g.lineTo((i / Math.max(1, n - 1)) * w, hh - histogramHeight(v, ceiling) * hh))
             g.lineTo(w, hh)
             g.closePath()
             g.fill()

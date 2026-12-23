@@ -38,6 +38,8 @@ export function SliderRow({ label, spec, value, disabled, onChange, onGesture, w
   const [local, setLocal] = useState<number | null>(null)
   const [editing, setEditing] = useState<string | null>(null)
   const [invalid, setInvalid] = useState(false)
+  // 按了 Esc：接着马上失焦，那时 editing 还是旧的，靠它知道不要提交
+  const abandoned = useRef(false)
   const shown = local ?? value
 
   useEffect(() => {
@@ -145,6 +147,7 @@ export function SliderRow({ label, spec, value, disabled, onChange, onGesture, w
           disabled={disabled}
           value={editing ?? formatParam(shown, spec)}
           onFocus={(e) => {
+            abandoned.current = false
             setEditing(formatParam(shown, spec))
             e.currentTarget.select()
           }}
@@ -159,13 +162,13 @@ export function SliderRow({ label, spec, value, disabled, onChange, onGesture, w
             } else if (e.key === 'Escape') {
               e.preventDefault()
               e.stopPropagation()
-              setEditing(null)
-              setInvalid(false)
+              abandoned.current = true
               e.currentTarget.blur()
             }
           }}
           onBlur={() => {
-            if (editing !== null) commitText()
+            if (!abandoned.current) commitText()
+            abandoned.current = false
             setEditing(null)
             setInvalid(false)
           }}
