@@ -1,8 +1,9 @@
 //! V9：图层规则，每条一个通过、一个不通过的例子。
 
 use crate::common::{engine, fails, ok};
-use serde_json::Value;
-use shimmer_contract::{Engine, ErrorCode, Registry};
+use serde_json::{Value, json};
+use shimmer_contract::validate::UnknownWhat;
+use shimmer_contract::{Access, Engine, ErrorCode, Registry};
 use std::sync::Arc;
 
 const PNG: &str = r#"{"hash":"sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","mediaType":"image/png","width":10,"height":10}"#;
@@ -141,4 +142,88 @@ fn 不能局部的操作不能放进带蒙版的图层() {
     ok(&mut e, r#"{"cmd":"setOperation","layerId":"a","type":"adjust.skinSmooth","params":{"amount":30}}"#);
     ok(&mut e, r#"{"cmd":"setMask","layerId":"a","mask":null}"#);
     assert!(e.document().layer("a").unwrap().mask.is_none());
+}
+
+/// 打开一份文档。
+fn open(v: &Value) -> Engine {
+    Engine::open_json(Arc::new(Registry::builtin()), &v.to_string()).unwrap()
+}
+
+/// 一份合规的文档：基础调整图层一步，上面一个调整图层一步。
+fn two_layers() -> Value {
+    let tone = |id: &str| json!([{ "id": id, "type": "adjust.tone", "params": { "exposure": 1.0 } }]);
+    json!({
+        "format": "shimmer.edit", "formatVersion": "1.0", "nextId": 9,
+        "layers": [
+            { "id": "base", "content": { "kind": "adjustment", "operations": tone("op1") } },
+            { "id": "L2", "content": { "kind": "adjustment", "operations": tone("op3") } }
+        ]
+    })
+}
+
+/// 文档应只读打开，违规清单正好是这几条（错误码、字段）。
+fn read_only_because(v: &Value, want: &[(ErrorCode, &str)]) {
+    let e = open(v);
+    assert!(e.access().is_read_only(), "应只读：{v}");
+    let got: Vec<_> = e.report().problems.iter().map(|p| (p.code, p.field.as_deref().unwrap_or(""))).collect();
+    assert_eq!(got, want, "{v}");
+}
+
+#[test]
+fn 文件里基础调整图层改了不透明度或混合模式时只读() {
+    // 通过：写明默认值；其他图层可以改。
+    let mut v = two_layers();
+    v["layers"][0]["opacity"] = json!(1.0);
+    v["layers"][0]["blendMode"] = json!("normal");
+    v["layers"][1]["opacity"] = json!(0.5);
+    v["layers"][1]["blendMode"] = json!("multiply");
+    let e = open(&v);
+    assert_eq!(e.access(), &Access::Editable, "{:?}", e.report());
+
+    // 不通过。
+    let mut v = two_layers();
+    v["layers"][0]["opacity"] = json!(0.5);
+    read_only_because(&v, &[(ErrorCode::InvalidDocument, "layers[0].opacity")]);
+    v["layers"][0]["blendMode"] = json!("multiply");
+    read_only_because(
+        &v,
+        &[(ErrorCode::InvalidDocument, "layers[0].opacity"), (ErrorCode::InvalidDocument, "layers[0].blendMode")],
+    );
+    // 不认识的混合模式也不是 normal，同样违反；仍然列进"不认识的内容"。
+    let mut v = two_layers();
+    v["layers"][0]["blendMode"] = json!("hardMix");
+    read_only_because(&v, &[(ErrorCode::InvalidDocument, "layers[0].blendMode")]);
+    assert!(open(&v).report().unknown.iter().any(|u| u.what == UnknownWhat::BlendMode && u.name == "hardMix"));
+}
+
+#[test]
+fn 图层和操作共用一个编号空间() {
+    // 通过：编号都不同。
+    let e = open(&two_layers());
+    assert_eq!(e.access(), &Access::Editable, "{:?}", e.report());
+
+    // 不通过：操作与后面的图层、自己所在的图层、前面的图层同号。
+    let mut v = two_layers();
+    v["layers"][0]["content"]["operations"][0]["id"] = json!("L2");
+    read_only_because(&v, &[(ErrorCode::DuplicateId, "layers[base].operations[L2]")]);
+    let mut v = two_layers();
+    v["layers"][1]["content"]["operations"][0]["id"] = json!("L2");
+    read_only_because(&v, &[(ErrorCode::DuplicateId, "layers[L2].operations[L2]")]);
+    let mut v = two_layers();
+    v["layers"][1]["content"]["operations"][0]["id"] = json!("base");
+    read_only_because(&v, &[(ErrorCode::DuplicateId, "layers[L2].operations[base]")]);
+    // 图层之间、操作之间同号照旧报出，每处只报一次。
+    let mut v = two_layers();
+    v["layers"][1]["content"]["operations"][0]["id"] = json!("op1");
+    read_only_because(&v, &[(ErrorCode::DuplicateId, "layers[L2].operations[op1]")]);
+
+    // 命令一侧本来就按一个编号空间：新图层不能用操作的编号，自动编号跳过已占用的。
+    let mut e = open(&two_layers());
+    fails(&mut e, r#"{"cmd":"addLayer","layer":{"kind":"adjustment","id":"op1"}}"#, ErrorCode::DuplicateId);
+    ok(&mut e, r#"{"cmd":"addLayer","layer":{"kind":"adjustment","id":"op9"}}"#);
+    ok(&mut e, r#"{"cmd":"setOperation","layerId":"op9","type":"adjust.tone","params":{"exposure":1}}"#);
+    assert_eq!(e.document().layer("op9").unwrap().operations()[0].id, "op10");
+    assert_eq!(e.access(), &Access::Editable);
+    let reopened = Engine::open_json(Arc::new(Registry::builtin()), &e.save_json().unwrap()).unwrap();
+    assert_eq!(reopened.access(), &Access::Editable);
 }

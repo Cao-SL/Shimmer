@@ -334,3 +334,23 @@ fn 从字节出缩略图() {
     assert_eq!((j.width, j.height, j.from_preview), (16, 12, false));
     assert_eq!(j.format, shimmer_decode::proto::Format::Jpeg);
 }
+
+/// 截断的 JPEG：照样打开（缺的部分是灰色，和以前一样），但要有一条"数据不完整"的提示；完整的 JPEG 没有提示
+#[test]
+fn 截断的_jpeg_照样打开但有提示() {
+    let (w, h) = (256u32, 192u32);
+    let data = pattern_rgb8(w, h);
+    let full = jpeg::encode(w, h, 3, &data, &[]);
+    let complete = decode(&full, "jpg");
+    assert!(complete.meta.warnings.is_empty(), "{:?}", complete.meta.warnings);
+    let (_, whole) = pixels(&complete);
+
+    for keep in [full.len() * 6 / 10, full.len() / 3] {
+        let img = decode(&full[..keep], "jpg");
+        assert_eq!((img.width, img.height), (w, h));
+        assert!(img.meta.warnings.iter().any(|w| w.contains("不完整")), "截到 {keep} 字节：{:?}", img.meta.warnings);
+        // 前面的行和完整的图相同（解码结果与以前的宽松模式一致）
+        let (_, px) = pixels(&img);
+        assert_eq!(px[..w as usize * 8], whole[..w as usize * 8]);
+    }
+}

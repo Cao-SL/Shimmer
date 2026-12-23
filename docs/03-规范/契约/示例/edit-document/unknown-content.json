@@ -5,16 +5,19 @@
     "x": 0.0,
     "y": 0.0,
     "width": 1.0,
-    "height": 1.0
+    "height": 1.0,
+    "futureCanvasField": "keep"
   },
   "develop": {
     "decode": {
-      "highlights": "clip"
+      "highlights": "clip",
+      "futureDecodeField": 0.5
     },
     "color": {
       "profile": "auto",
       "whiteBalance": {
-        "mode": "asShot"
+        "mode": "asShot",
+        "futureWhiteBalanceField": true
       },
       "futureColorField": 1
     },
@@ -22,7 +25,11 @@
       "enabled": false,
       "distortion": true,
       "vignetting": true,
-      "chromaticAberration": true
+      "chromaticAberration": true,
+      "futureLensField": [
+        "a",
+        "b"
+      ]
     },
     "futureDevelopField": true
   },
@@ -34,7 +41,8 @@
       "opacity": 1.0,
       "blendMode": "normal",
       "source": {
-        "by": "user"
+        "by": "user",
+        "futureSourceField": "keep"
       },
       "content": {
         "kind": "adjustment",
@@ -115,7 +123,10 @@
             },
             "futurePartField": 2
           }
-        ]
+        ],
+        "futureMaskField": {
+          "refine": 0.25
+        }
       },
       "source": {
         "by": "user"
@@ -145,7 +156,20 @@
     }
   ],
   "geometry": {
-    "quarterTurns": 0
+    "crop": {
+      "center": [
+        0.5,
+        0.5
+      ],
+      "width": 1.0,
+      "height": 1.0,
+      "angle": 0.0,
+      "futureCropField": "keep"
+    },
+    "quarterTurns": 0,
+    "futureGeometryField": {
+      "warp": null
+    }
   },
   "nextId": 5,
   "futureTopLevel": {

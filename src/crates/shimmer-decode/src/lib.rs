@@ -6,6 +6,7 @@
 //!
 //! 原图只读（铁律 1）：主进程以只读方式打开照片，读进共享内存后立即关闭；子进程不打开任何文件。
 
+pub mod cache; // 解码缓存
 mod decoder;
 mod os;
 pub mod proto;
@@ -17,7 +18,8 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use shimmer_core::source::{PixelBytes, RawColor as CoreRawColor, SourceColor, SourceImage, SourceLayout};
 
-pub use decoder::{CancelToken, Config, Decoded, Decoder, Failure, Stats};
+pub use cache::DecodeCache;
+pub use decoder::{CancelToken, Config, Decoded, Decoder, Failure, Stats, reason};
 pub use os::{own_peak_memory, process_alive, quiet_crashes};
 pub use proto::{Format, Layout, Meta, Want};
 pub use shm::{Shm, unique_name};
@@ -27,6 +29,8 @@ pub use thumbnail::{MAX_THUMBNAIL_EDGE, Thumbnail, orient_rgba8};
 pub const WORKER_NAME: &str = "shimmer-decode-worker";
 
 /// 解码子进程转换颜色、旋转方向的算法版本。结果会变的改动都要加一（解码缓存按它失效）。
+/// 升级 LibRaw、zune-jpeg、png、tiff、Little CMS 等会让解码结果变化时，也要加一
+/// （解码缓存另外按应用版本号失效，见 `cache.rs`）。
 pub const DECODE_VERSION: u32 = 1;
 
 impl PixelBytes for Shm {
@@ -49,16 +53,21 @@ impl Decoded {
             proto::Layout::RgbaF32 => SourceLayout::RgbaF32,
             proto::Layout::Jpeg => bail!("这是内嵌预览，不是解码后的图"),
         };
-        let color = match &self.meta.raw {
-            Some(r) => SourceColor::Raw(CoreRawColor {
-                as_shot_mul: r.as_shot_mul,
-                cam_to_working: r.cam_to_working,
-                xyz_to_cam: r.xyz_to_cam,
-                monochrome: r.monochrome,
-            }),
-            None => SourceColor::Rendered,
-        };
         let data: Arc<dyn PixelBytes> = self.data.clone();
-        SourceImage::new(self.width, self.height, layout, color, data).context("解码结果不能用作照片源")
+        SourceImage::new(self.width, self.height, layout, source_color(&self.meta), data)
+            .context("解码结果不能用作照片源")
+    }
+}
+
+/// 解码说明里的色彩信息 → 内核的照片源色彩。解码和读缓存共用，两条路得到的完全相同。
+pub(crate) fn source_color(meta: &proto::Meta) -> SourceColor {
+    match &meta.raw {
+        Some(r) => SourceColor::Raw(CoreRawColor {
+            as_shot_mul: r.as_shot_mul,
+            cam_to_working: r.cam_to_working,
+            xyz_to_cam: r.xyz_to_cam,
+            monochrome: r.monochrome,
+        }),
+        None => SourceColor::Rendered,
     }
 }

@@ -38,7 +38,7 @@ export interface OpenRequest {
   startup?: boolean
 }
 
-/** 打开照片：取消时得到 null，打不开时抛出原因（文字） */
+/** 打开照片：取消时得到 null，打不开时抛出原因代码（见 openFailure.ts，界面按语言取一句话） */
 export function openPhoto(request: OpenRequest): Promise<PhotoInfo | null> {
   return serial(() => invoke<PhotoInfo | null>('photo_open', { request }))
 }

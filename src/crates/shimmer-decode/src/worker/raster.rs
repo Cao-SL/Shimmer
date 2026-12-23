@@ -33,7 +33,12 @@ struct Decoded {
     png_color: Option<PngColor>,
     orientation: u16,
     source_format: String,
+    /// 解码时的提示（如 JPEG 数据不完整）
+    warning: Option<&'static str>,
 }
+
+/// JPEG 数据不完整时给用户的提示（照片照样打开，缺的部分是灰色）
+const JPEG_INCOMPLETE: &str = "照片数据不完整（文件可能被截断或已损坏），缺失的部分显示为灰色";
 
 #[derive(Clone, Copy)]
 struct PngColor {
@@ -58,6 +63,7 @@ pub fn decode(job: &Job, data: &[u8], format: Format) -> Result<(), Failed> {
     };
     let mut meta =
         Meta { format, orientation: image.orientation, source_format: image.source_format.clone(), ..Meta::default() };
+    meta.warnings.extend(image.warning.map(String::from));
     meta.timings.open_ms = ms(started);
 
     let started = Instant::now();
@@ -232,26 +238,78 @@ fn finish(mut d: Decoded, job: &Job) -> Result<Decoded, Failed> {
     Ok(d)
 }
 
-fn jpeg(job: &Job, data: &[u8]) -> Result<Decoded, Failed> {
+/// 一遍 JPEG 解码的结果：宽、高、ICC、EXIF 方向、RGB 像素
+type JpegPass = (u32, u32, Option<Vec<u8>>, u16, Vec<u8>);
+
+/// 一遍 JPEG 解码没成功
+enum JpegError {
+    /// 文件头解析失败
+    Header(zune_jpeg::errors::DecodeErrors),
+    /// 像素解码失败
+    Decode(zune_jpeg::errors::DecodeErrors),
+    /// 不支持、太大：换一种模式也一样，直接报
+    Final(Failed),
+}
+
+fn jpeg_pass(job: &Job, data: &[u8], strict: bool) -> Result<JpegPass, JpegError> {
     use zune_core::bytestream::ZCursor;
     use zune_core::colorspace::ColorSpace;
     use zune_core::options::DecoderOptions;
     use zune_jpeg::JpegDecoder;
 
-    let options =
-        DecoderOptions::default().set_max_width(65535).set_max_height(65535).jpeg_set_out_colorspace(ColorSpace::RGB);
+    let options = DecoderOptions::default()
+        .set_max_width(65535)
+        .set_max_height(65535)
+        .jpeg_set_out_colorspace(ColorSpace::RGB)
+        .set_strict_mode(strict);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(data), options);
-    decoder.decode_headers().map_err(|e| e.to_string()).map_err(corrupt("open"))?;
-    let info = decoder.info().ok_or(("open", code::CORRUPT, "missing JPEG header".to_string()))?;
+    decoder.decode_headers().map_err(JpegError::Header)?;
+    let info = decoder.info().ok_or(JpegError::Final(("open", code::CORRUPT, "missing JPEG header".to_string())))?;
     if matches!(decoder.input_colorspace(), Some(ColorSpace::CMYK | ColorSpace::YCCK)) {
-        return Err(("open", code::UNSUPPORTED, "CMYK JPEG is not supported".into()));
+        return Err(JpegError::Final(("open", code::UNSUPPORTED, "CMYK JPEG is not supported".into())));
     }
     let (width, height) = (u32::from(info.width), u32::from(info.height));
-    job.check_pixels(width, height)?;
+    job.check_pixels(width, height).map_err(JpegError::Final)?;
     let icc = decoder.icc_profile().filter(|p| !p.is_empty());
     let orientation = decoder.exif().map_or(1, |e| orient::from_exif(e));
     job.progress("decode");
-    let pixels = decoder.decode().map_err(|e| e.to_string()).map_err(corrupt("decode"))?;
+    let pixels = decoder.decode().map_err(JpegError::Decode)?;
+    Ok((width, height, icc, orientation, pixels))
+}
+
+/// 严格模式下这些错误表示数据没到结尾就断了（宽松模式会把缺的部分填成灰色、照样返回）。
+/// zune-jpeg 0.5 没有单独的"数据不完整"错误，只能认文字：读到文件末尾后位缓冲不再补充，
+/// 才会出现 "Code length … more than bits left …"（遇到标记时会补零，不会出现）。
+/// 升级 zune-jpeg 后这些文字可能变，`tests\raster.rs` 的截断测试会发现。
+fn jpeg_truncated(e: &zune_jpeg::errors::DecodeErrors) -> bool {
+    use zune_jpeg::errors::DecodeErrors;
+    match e {
+        DecodeErrors::ExhaustedData | DecodeErrors::IoErrors(_) => true,
+        DecodeErrors::FormatStatic(m) => m.contains("Premature end"),
+        DecodeErrors::Format(m) => m.contains("No more bytes") || m.contains("more than bits left"),
+        _ => false,
+    }
+}
+
+/// 先按严格模式解：完整的 JPEG 一遍就成（结果和宽松模式相同）。严格模式报错时再按宽松模式（和以前一样）解一遍；
+/// 严格模式报的是"数据没到结尾就断了"时，照片照样打开，加一条提示。
+fn jpeg(job: &Job, data: &[u8]) -> Result<Decoded, Failed> {
+    let mut warning = None;
+    let (width, height, icc, orientation, pixels) = match jpeg_pass(job, data, true) {
+        Ok(pass) => pass,
+        Err(JpegError::Final(f)) => return Err(f),
+        Err(strict) => match jpeg_pass(job, data, false) {
+            Ok(pass) => {
+                if matches!(&strict, JpegError::Decode(e) if jpeg_truncated(e)) {
+                    warning = Some(JPEG_INCOMPLETE);
+                }
+                pass
+            }
+            Err(JpegError::Final(f)) => return Err(f),
+            Err(JpegError::Header(e)) => return Err(corrupt("open")(e.to_string())),
+            Err(JpegError::Decode(e)) => return Err(corrupt("decode")(e.to_string())),
+        },
+    };
     let gray_icc = icc
         .as_deref()
         .and_then(|p| Profile::new_icc(p).ok())
@@ -267,6 +325,7 @@ fn jpeg(job: &Job, data: &[u8]) -> Result<Decoded, Failed> {
         png_color: None,
         orientation,
         source_format: String::new(),
+        warning,
     };
     let mut d = finish(d, job)?;
     if gray_icc {
@@ -334,6 +393,7 @@ fn png(job: &Job, data: &[u8]) -> Result<Decoded, Failed> {
             png_color: Some(png_color),
             orientation,
             source_format: String::new(),
+            warning: None,
         },
         job,
     )
@@ -394,6 +454,7 @@ fn tiff(job: &Job, data: &[u8]) -> Result<Decoded, Failed> {
             png_color: None,
             orientation,
             source_format: String::new(),
+            warning: None,
         },
         job,
     )

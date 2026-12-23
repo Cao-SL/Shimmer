@@ -2885,6 +2885,7 @@ name = "shimmer-decode"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "bytemuck",
  "lcms2",
  "libc",
  "log",

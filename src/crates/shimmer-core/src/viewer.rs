@@ -225,7 +225,7 @@ fn staged<'a>(document: &'a EditDocument, stage: &'a Stage) -> (Cow<'a, EditDocu
         Stage::Original => {
             let mut original = EditDocument::new();
             original.geometry = document.geometry.clone();
-            original.canvas = document.canvas;
+            original.canvas = document.canvas.clone();
             (Cow::Owned(original), None)
         }
     }
