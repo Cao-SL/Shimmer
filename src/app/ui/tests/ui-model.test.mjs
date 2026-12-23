@@ -497,6 +497,96 @@ test('进子文件夹后马上回来：等前一个关完再打开；正在打�
   app.dispose()
 })
 
+// ---------- 最近项目只记用户自己打开的（变更单 2） ----------
+
+test('最近项目：进出子文件夹不加、不改先后，存下来的也一样；三种"自己打开"照常记', async () => {
+  const { app, backend } = await setup()
+  const recent = () => app.state.settings.recent
+  const ids = () => recent().map((r) => r.id)
+  // 打开文件夹、打开照片、从"最近"里点开：都放到最前
+  await app.openProject('p-trip')
+  assert.equal(ids()[0], 'p-trip')
+  await app.openFolder()
+  assert.deepEqual(ids().slice(0, 2), ['p-weekend', 'p-trip'])
+  await app.openPhotos()
+  const loose = app.state.project.summary
+  assert.equal(loose.kind, 'loose')
+  assert.deepEqual(ids().slice(0, 3), [loose.id, 'p-weekend', 'p-trip'])
+
+  // 从"最近"进一个文件夹再把别的顶到前面，然后逛：先后、时间、条数都不变
+  await app.openProject('p-trip')
+  await scanned(app, 'p-trip')
+  const before = recent()
+  assert.deepEqual(before.slice(0, 3).map((r) => r.id), ['p-trip', loose.id, 'p-weekend'])
+  await app.openSubfolder(folderNamed(app, '第 2 天'))
+  await scanned(app, 'p-trip-2')
+  await app.openSubfolder(folderNamed(app, '精选'))
+  await scanned(app, 'p-trip-2-best')
+  assert.deepEqual(recent(), before, '点进两层')
+  await app.openParent()
+  await scanned(app, 'p-trip-2')
+  await app.openParent()
+  await scanned(app, 'p-trip')
+  assert.deepEqual(recent(), before, '再逐层回来')
+
+  // 前进后退、换页顺带打开的也不算
+  app.navigate({ name: 'grid', projectId: 'p-trip-2' })
+  await scanned(app, 'p-trip-2')
+  assert.deepEqual(recent(), before, '后退到子文件夹')
+  app.navigate({ name: 'home' })
+  await waitFor(() => app.state.recent.status === 'ready', '首页的最近项目')
+  assert.deepEqual(app.state.recent.items.map((r) => r.id), before.map((r) => r.id))
+  await app.saveNow()
+  assert.deepEqual((await backend.app.loadSettings()).recent, before, '关掉重开后还是这些')
+  app.dispose()
+})
+
+test('最近项目：在别的项目后面的文件夹里逛，不会把它提到前面', async () => {
+  const { app } = await setup()
+  await app.openProject('p-trip')
+  await scanned(app, 'p-trip')
+  await app.openSubfolder(folderNamed(app, '第 2 天'))
+  await scanned(app, 'p-trip-2')
+  await app.openFolder()
+  await scanned(app, 'p-weekend')
+  const before = app.state.settings.recent
+  assert.deepEqual(before.slice(0, 2).map((r) => r.id), ['p-weekend', 'p-trip'])
+  // 后退回子文件夹，再回到上一层
+  app.navigate({ name: 'grid', projectId: 'p-trip-2' })
+  await scanned(app, 'p-trip-2')
+  await app.openParent()
+  await scanned(app, 'p-trip')
+  assert.deepEqual(app.state.settings.recent, before)
+  app.dispose()
+})
+
+test('最近项目：打不开时的"重试"照原来的来路算', async () => {
+  const { app, backend } = await setup()
+  await app.openProject('p-trip')
+  await scanned(app, 'p-trip')
+  const before = app.state.settings.recent
+  const retry = () => app.state.notices.find((n) => n.key === 'notice.openFailed').action.run()
+  // 点进子文件夹失败后重试；换页顺带打开失败后重试：都不记
+  backend.injectFault('project.open', 'offline')
+  await app.openSubfolder(folderNamed(app, '第 2 天'))
+  retry()
+  await scanned(app, 'p-trip-2')
+  backend.injectFault('project.open', 'offline')
+  app.navigate({ name: 'grid', projectId: 'p-trip-10' })
+  await waitFor(() => app.state.route.name === 'home', '打不开时回首页')
+  retry()
+  await scanned(app, 'p-trip-10')
+  assert.deepEqual(app.state.settings.recent, before)
+  // 从"最近"点开失败后重试：记
+  backend.injectFault('project.open', 'offline')
+  await app.openProject('p-weekend')
+  assert.deepEqual(app.state.settings.recent, before, '没打开就不记')
+  retry()
+  await scanned(app, 'p-weekend')
+  assert.equal(app.state.settings.recent[0].id, 'p-weekend')
+  app.dispose()
+})
+
 test('自动保存失败一直提醒，恢复后收起', async () => {
   const { app, backend } = await setup()
   backend.setSaveState({ projectId: 'p-weekend', error: { code: 'disk-full' } })

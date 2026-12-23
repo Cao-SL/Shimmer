@@ -6,6 +6,7 @@ import { TauriBackend } from '../src/backend/tauri/index.ts'
 import { parseFrame } from '../src/backend/tauri/convert.ts'
 import { mapError } from '../src/backend/tauri/errors.ts'
 import { ALL_ERROR_CODES, BackendError } from '../src/contract/errors.ts'
+import { AppModel } from '../src/model/app.ts'
 
 /** 装一个假外壳：handlers 是命令名 → 处理函数，返回收到的调用和往通道发事件的办法 */
 function shell(handlers) {
@@ -145,6 +146,41 @@ test('子文件夹：跟着扫描事件送来，令牌原样交回去打开；�
   ])
   const opened = await b.project.openFolder(events[0].folders[0].token)
   assert.deepEqual([opened.project.id, opened.parent], ['q', 't-top'])
+})
+
+test('真实外壳的数据层：进出子文件夹不进最近项目，打开文件夹、打开照片、从最近点开照常记', async () => {
+  const s = shell({
+    settings_load: () => null,
+    project_pick_folder: () => 't-top',
+    project_pick_photos: () => ['t-photo'],
+    project_open_folder: ({ token }) => summary({ id: token === 't-sub' ? 'q' : 'p' }),
+    project_open_known: ({ projectId }) => summary({ id: projectId }),
+    project_open_photos: () => summary({ id: 'loose' }),
+    project_photo_ids: () => ['a'],
+    project_cards: ({ ids }) => ids.map((id) => ({ ...card, id })),
+    project_parent: ({ projectId }) => (projectId === 'q' ? 't-top' : null),
+    project_scan: () => 'scan1',
+  })
+  const app = new AppModel(new TauriBackend(texts))
+  await app.init()
+  const now = () => [app.state.project.summary.id, app.state.settings.recent.map((r) => r.id)]
+  await app.openFolder()
+  assert.deepEqual(now(), ['p', ['p']])
+  await app.openPhotos()
+  assert.deepEqual(now(), ['loose', ['loose', 'p']])
+  await app.openProject('p')
+  assert.deepEqual(now(), ['p', ['p', 'loose']])
+  const before = app.state.settings.recent
+  await app.openSubfolder({ kind: 'folder', id: 'folder/第 2 天', name: '第 2 天', token: 't-sub' })
+  assert.equal(app.state.project.summary.id, 'q')
+  assert.equal(app.state.settings.recent, before)
+  await app.openParent()
+  assert.equal(app.state.project.summary.id, 'p')
+  assert.equal(app.state.settings.recent, before)
+  assert.deepEqual(s.calls.filter(([c]) => c === 'project_open_folder').map(([, a]) => a.token), ['t-top', 't-sub', 't-top'])
+  await app.saveNow()
+  assert.deepEqual(s.calls.findLast(([c]) => c === 'settings_save')[1].value.recent, before)
+  app.dispose()
 })
 
 test('扫描：全在线时直接结束；取消后不再送事件', async () => {

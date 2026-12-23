@@ -167,7 +167,7 @@ export class AppModel {
 
   navigate(route: Route) {
     this.store.set({ route })
-    if ((route.name === 'grid' || route.name === 'editor') && this.state.project?.summary.id !== route.projectId) void this.openProject(route.projectId, route)
+    if ((route.name === 'grid' || route.name === 'editor') && this.state.project?.summary.id !== route.projectId) void this.openProject(route.projectId, route, false)
     if (route.name === 'home') void this.refreshRecent()
     if (route.name === 'settings') void this.refreshSettingsPage()
   }
@@ -226,6 +226,14 @@ export class AppModel {
 
   // ---------- 最近项目 ----------
 
+  /**
+   * 记进最近项目：只有用户自己打开的才记（选的文件夹、照片，从"最近"里点开的）。
+   * 进出子文件夹、按地址或前进后退回到某一页都不记，也不改变已有的先后（变更单 2）。
+   */
+  private rememberRecent(id: string) {
+    this.updateSettings({ recent: touchRecent(this.state.settings.recent, id, new Date().toISOString()) })
+  }
+
   async refreshRecent() {
     const ids = this.state.settings.recent.map((r) => r.id)
     this.store.set((s) => ({ recent: { ...s.recent, status: 'loading' } }))
@@ -257,6 +265,7 @@ export class AppModel {
     await this.guardOpen(async () => {
       const opened = await this.backend.project.openFolder(path)
       this.startProject(opened)
+      this.rememberRecent(opened.project.id)
       this.store.set({ route: { name: 'grid', projectId: opened.project.id } })
     })
   }
@@ -277,18 +286,25 @@ export class AppModel {
     await this.guardOpen(async () => {
       const opened = await this.backend.project.openPhotos(paths)
       this.startProject(opened)
+      this.rememberRecent(opened.project.id)
       const first = opened.photoIds[0]
       this.store.set({ route: first ? { name: 'editor', projectId: opened.project.id, photoId: first } : { name: 'grid', projectId: opened.project.id } })
     })
   }
 
-  async openProject(projectId: string, route: Route = { name: 'grid', projectId }) {
-    await this.guardOpen(async () => {
-      await this.closing.get(projectId)
-      const opened = await this.backend.project.openProject(projectId)
-      this.startProject(opened)
-      this.store.set({ route })
-    }, projectId)
+  /** 按编号打开。`byUser`：用户从"最近"里点开的，记进最近项目；换页时顺带打开的（`navigate`）不记 */
+  async openProject(projectId: string, route: Route = { name: 'grid', projectId }, byUser = true) {
+    await this.guardOpen(
+      async () => {
+        await this.closing.get(projectId)
+        const opened = await this.backend.project.openProject(projectId)
+        this.startProject(opened)
+        if (byUser) this.rememberRecent(opened.project.id)
+        this.store.set({ route })
+      },
+      projectId,
+      byUser,
+    )
   }
 
   /** 点进子文件夹：它是另一个项目 */
@@ -302,7 +318,7 @@ export class AppModel {
     if (p?.parent) await this.walk(p.parent, folderId(p.summary.name))
   }
 
-  /** 在上下层文件夹之间走。打不开时留在原来的文件夹，不回首页 */
+  /** 在上下层文件夹之间走。打不开时留在原来的文件夹，不回首页；不进最近项目 */
   private async walk(token: string, selected: string | null) {
     if (this.state.opening) return
     this.store.set({ opening: true })
@@ -326,13 +342,13 @@ export class AppModel {
     return want
   }
 
-  private async guardOpen(run: () => Promise<void>, projectId?: string) {
+  private async guardOpen(run: () => Promise<void>, projectId?: string, byUser = true) {
     this.store.set({ opening: true })
     try {
       await run()
     } catch (e) {
       const error = toShimmerError(e)
-      const retry = projectId ? { key: 'action.retry' as const, run: () => void this.openProject(projectId) } : undefined
+      const retry = projectId ? { key: 'action.retry' as const, run: () => void this.openProject(projectId, undefined, byUser) } : undefined
       this.notify('error', 'notice.openFailed', { error, ...(retry ? { action: retry } : {}) })
       // 打不开时回到首页，不停在空白页
       if (this.state.route.name !== 'home' && this.state.project?.summary.id !== projectId) this.store.set({ route: { name: 'home' } })
@@ -349,7 +365,6 @@ export class AppModel {
     this.store.set({ project: { summary, readOnly, photos: [], folders: [], parent, scan: 'scanning', scanError: null, selected } })
     if (readOnly === 'locked') this.notify('warning', 'notice.projectLocked')
     if (readOnly === 'newer-version') this.notify('warning', 'notice.projectNewer')
-    this.updateSettings({ recent: touchRecent(this.state.settings.recent, summary.id, new Date().toISOString()) })
     this.scan(summary.id)
   }
 
