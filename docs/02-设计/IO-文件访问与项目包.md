@@ -105,7 +105,9 @@
   - `Offline { reason }`：不存在、离线或超时。编辑记录照常保留；
   - `Replaced`：同一路径上内容换了。**界面提示用户，不自动套用原来的编辑**；
   - `Unreadable { reason }`：在，但读不了（无权限、被占用……）。
-  - 快速比较是 `Likely` 且存的指纹有完整哈希时，自动再算一次完整哈希确认。
+  - 快速比较是 `Likely` 且存的指纹有完整哈希时，自动再算一次完整哈希确认。完整哈希读不出来时状态停在 `Likely`，
+    `current` 为空：调用方不得改动记下的指纹（记下新的修改时间、丢掉完整哈希之后，就再也认不出内容换过）。
+  - 修改时间只存到毫秒。修改时间相同（同一毫秒）且快速指纹相同时直接判 `Same`，不算完整哈希。
 - 拍摄信息（拍摄时间、机型、尺寸）由解码器（N06）读出后填进指纹，本模块只比较。
 - 给界面的形式都是 camelCase：`PhotoState` 以 `state` 区分（`online`、`offline`、`replaced`、`unreadable`），`Identity` 是 `same`、`likely`、`different`。
 
@@ -117,7 +119,8 @@
 - `ReadOnly { holder }`：别的实例正在写，只读打开并提示。
 - 机制：项目包里的 `.shimmer-lock` 用操作系统的独占锁锁住（`File::try_lock`），持有者进程结束时系统自动释放，
   所以"对方在不在"不靠猜；`.shimmer-lock.json` 记持有者信息和每 5 秒一次的心跳，正常释放时删除。
-- 文件系统不支持加锁时（部分网络共享），退回心跳：30 秒内更新过就认为对方还在。
+- 文件系统不支持加锁时（部分网络共享），退回心跳：30 秒内更新过就认为对方还在。信息文件在、但读不出或认不出内容时看它的修改时间；
+  连修改时间都拿不到就当作对方还在，只读打开（宁可只读，不能两个实例同时写）。
 
 ### 2.7 缩略图缓存（已稳定；解码器由 N06 实现）
 
@@ -143,7 +146,8 @@
 代码在 `src/project/`：`mod.rs`（库、项目、打开）、`edits.rs`（照片的编辑和修法）、`save.rs`（自动保存）、`sync.rs`（扫描核对）。
 文件的格式、目录布局、读写校验都用契约的 `shimmer_contract::project`（`load_*` / `save_*`、`layout`），本模块只管磁盘、锁和保存时机。
 
-**库**：`Library::new(fs, LibraryConfig { projects_dir, app_version, autosave_delay, registry })`，`with_thumbnails(cache, decoder)`。应用里只建一个。
+**库**：`Library::new(fs, LibraryConfig { projects_dir, app_version, autosave_delay, registry })`，`with_thumbnails(cache, decoder)`。应用里只建一个；改了项目存放位置时用**同一个 `Fs`** 另建一个。
+"本进程里打开了哪些项目"的登记表跟着 `Fs` 走（不在 `Library` 里），所以换了 `Library` 还认得已经打开的项目。
 
 | 打开 | 规则 |
 |---|---|
@@ -155,7 +159,15 @@
 - **只读的两种原因**（`summary().readOnly`）：`locked`（另一个实例在用：什么都不写，编辑在内存里可以试，但不保存）；
   `newerVersion`（项目描述是更新的小版本：项目描述不写回，星级、旗标、修法列表改不了；照片的编辑文件各自按自己的版本决定，照常保存）。
 - **打不开**（`OpenError`）：`unsupportedVersion`（主版本更新、读不懂）、`unreadable`（损坏、被删）、`invalidInput`、`io`。这些情况下**不覆盖任何文件**。
-  项目描述被删时按项目打开报错；按文件夹打开会重新建一个（旧的照片编辑目录原样留着，但新项目的照片编号不同，不会自动认回，见第 8 节）。
+  列不出 `photos/`（超时、无权限、掉线……）也是打不开（`io`）：这份清单决定哪些照片"没编辑过、不用读磁盘"，
+  不完整时一改就会把原来的编辑整个盖掉。
+- **读失败不当成"没有"**：只有确实不存在才当成"没编辑过"或"新项目"。`project.json`、`photos/`、`edit.json` 报"不存在"时再核实一次
+  （`confirm_missing`：从上一级往上找第一个列得出来的目录，里面确实没有这一项才算）；整个项目包不见了（盘拔掉、共享断开）按"离线"报错。
+- **同一个项目在本进程里只有一份**：再次打开拿到同一个 `Project`，否则后一份会被自己进程的项目锁挡成只读。
+  - 从查登记表到登记，同一个项目包只让一处走（按项目包的键一把锁）：两处同时第一次打开时，后来的等先来的打开完，拿到同一个。
+  - 正在关闭、或最后一份刚被丢掉还在写盘时再打开：等它写完、放掉锁之后重新打开；关不成（有内容写不进去，项目还开着）时就给还开着的那个。
+  - `open_folder` 先看这个文件夹的项目是不是正开着，是就给它，不管项目包放在哪里（改过项目存放位置也一样）；关掉之后才按现在的存放位置找。
+- 项目描述被删时按项目打开报错；按文件夹打开会重新建一个（旧的照片编辑目录原样留着，但新项目的照片编号不同，不会自动认回，见第 8 节）。
 - **照片的编辑**：第一次用到时才读 `photos/<编号>/edit.json`。不存在时是一份新的（一种修法 `v1`，"修法 1"）；更新的小版本只读；读不懂或损坏时这张照片报
   `editsUnreadable`，其他照片照常。没改过的照片不写编辑文件。
 - **不认识的内容原样保留**：契约类型的 `extra` 字段带回未知字段；包里不认识的文件和目录不读、不删、不改。
@@ -175,17 +187,26 @@
 | `relink(照片, 新位置) -> Identity` | 用户给出移走或改名后的位置；`same`、`likely` 时改过去，`different` 时不改 |
 | `accept_replacement(照片)` | 用户确认被替换的文件还是这张，保留编辑 |
 | `thumbnail(照片, 修法, 边长)` | 阻塞；按原图出缩略图（修法暂不起作用，要等 N06 能渲染） |
-| `flush()`、`has_unsaved()`、`close()` | `close` 写完并释放锁；`Project` 最后一个克隆被丢掉时也会做 |
-| `on_event(f)` | `photoStatus`、`saveFailed`（带 `IoErrorView`）、`saveRecovered` |
+| `flush()`、`has_unsaved()`、`close()`、`close_anyway()`、`is_closing()`、`is_closed()` | `close` 写完并释放锁，几处同时关闭时后来的等先来的结束再返回；有内容写不进去时返回 `CloseError`、项目不关（见下面"关闭时写不进去"）。`is_closing` 只在关闭进行中为真，关完后 `is_closed` 为真，关不成时两个都是假；都不拿锁。`Project` 最后一个克隆被丢掉时按 `close_anyway` 做。扫描进行中时扫描线程也拿着一份克隆，所以要确定写完请调 `close`，不要只丢掉自己那份。`has_unsaved` 在写盘**开始**时就变成 `false`，确定写完用 `flush` 或 `close`。开始关闭之后，所有修改都回 `readOnly`，不会"返回成功却没保存" |
+| `on_event(f)` | `photoStatus`、`saveFailed`（带 `IoErrorView`；写盘出错会自动重试，内容不合契约时分类为 `other`、不自动重试）、`saveRecovered` |
 
 **扫描**：每次一个线程。先列文件夹（只一层；子文件夹作为 `folders` 列出，隐藏的和项目包除外，见 2.4；打开它是另一个项目），新照片立即加入（指纹只有大小和修改时间），
 大小和修改时间没变的直接算 `ok`，不在了的算 `offline`；然后逐张核对（读头尾算快速指纹，`check_photo`）。事件（以 `type` 区分）：
 `batch { photos, folders, others }`、`done { listed, ignored, photos, added, offline }`、`failed { error }`、
 `checked { checked, ok, replaced, offline, unreadable }`、`cancelled`。可以暂停、继续、取消。
+扫描线程先放掉自己那份 `Project` 再发 `checked` / `cancelled`：收到它们就说明扫描已经放手。
+加入时没拿到大小和修改时间的照片（列目录时读不到）没有可比的东西，核对时补上指纹，不算 `replaced`。
 
 **自动保存**：每个可写的项目一个线程（`shimmer-autosave`）。改动标记"脏"，最早的改动满 1 秒（`AUTOSAVE_DELAY`）就写：
 项目描述、每张改过的照片各一个文件，都用原子写。写失败时改动留着，2 秒后重试，并发 `saveFailed`；重试成功发 `saveRecovered`。
+内容不合契约（程序自己的缺陷）时不写盘、发 `saveFailed`、不自动重试（重试也一样）；那张照片再次改动、`flush` 或关闭时再试，写成后发 `saveRecovered`。
 强制结束时丢失的最多是最后约 1 秒加一次写盘的时间（测试的门槛是 2 秒，见第 4 节）。
+
+**关闭时写不进去**：`close()` 返回 `CloseError { projectId, unsavedProject, unsavedPhotos, error }`（项目描述有没有写成、哪些照片的编辑没写成、第一个出错的原因），
+**项目保持打开**：内容还在内存里、还能改、项目锁还拿着、自动保存每 2 秒接着重试，可以过一会儿再关。同时照常发 `saveFailed`。
+选"保持打开"而不是"关掉、把没写成的内容交给调用方"：内容的格式、写到哪里、什么时候重试都是项目自己的事，交出去等于让每个调用方各写一套重试；
+而且锁一放，别的实例就能写，再补写会互相盖掉。代价是写不进去的项目关不掉，所以另有 `close_anyway()`：再写一次，不管写没写成都关，返回丢了什么，只在用户明确放弃时用。
+`Project` 被直接丢掉时没有人能接着重试，写不成的内容只能记日志，所以要关项目请调 `close()`。
 
 ### 2.9 给界面的命令（N08 已接上）
 
@@ -196,7 +217,7 @@
 - **路径令牌**：界面不接触路径。选文件夹、选照片（`project_pick_folder` / `project_pick_photos`，用 `tauri-plugin-dialog` 弹系统对话框，只在 Rust 里调用，
   不给网页开插件权限，不初始化 `tauri-plugin-fs`）和扫描结果里的子文件夹得到的是随机令牌，打开时交回来；同一路径同一个令牌；
   不认识的令牌回 `unknownToken`；最多记 10 万个，超过时清掉最早的一半（界面再选一次即可）。
-- **项目**：`project_open_folder` / `project_open_photos` / `project_open_project`（返回 `ProjectSummary`，带只读原因）、`project_close`、
+- **项目**：`project_open_folder` / `project_open_photos` / `project_open_project`（返回 `ProjectSummary`，带只读原因）、`project_close`（有内容写不进去时回 `notSaved`，见下）、
   `project_subscribe`（照片状态、保存失败事件，Channel）、`project_describe`、`project_scan`（事件走 Channel，返回扫描编号）、`project_scan_control`、
   `project_set_rating`、`project_set_flag`、`project_accept_replacement`、`project_relink`、`project_thumbnail`（二进制）、
   修法 `project_variants` / `project_create_variant` / `project_delete_variant` / `project_set_active_variant` / `project_rename_variant`，共 20 个。
@@ -221,7 +242,14 @@
   `changed`（文档变了）时只调 `Project::mark_edited` 做记号，写盘由自动保存线程在后台做。`changed` 被调用时还拿着引擎锁，
   而自动保存是"先拿项目状态的锁、再读引擎"，所以 `changed` 不能去问项目：照片属于哪个项目在 `engine` 时记进一张只查表的小表，
   `mark_edited` 也只写一把里面不再拿锁的小锁（`Shared::external_marks`），由保存线程（和 `flush`、`close`、`has_unsaved`）并进待保存的列表。
-- **窗口关闭**（`CloseRequested` / `Destroyed`）：取消扫描，逐个 `close` 项目（写完改动、释放锁）。
+- **关闭项目**（`project_close`）：先写完再从打开的项目表里移除。写的这段时间里来的修改回 `readOnly`；另一次关闭、窗口关闭都等它写完。
+  有内容写不进去时回 `{code: "notSaved", message, unsaved: CloseError}`，项目留在表里、还能改，界面给"再试一次""先不关"和"放弃这些修改并关闭"（`UI-主界面.md` 第 5 节）；放弃时带 `discard: true` 再调一次（再写一次，写不成也关）。
+  正在关的项目又按编号打开（`project_open_known`）时，等它写完再重新打开；那个位置上现在是另一个正开着的项目时只回"找不到"，不碰它。
+- **窗口关闭**（`CloseRequested`）：先把所有项目写一遍（`flush`）。都写成了就取消扫描、逐个关闭项目、释放锁，窗口照常关。
+  有项目写不进去时**不关窗口**，写得进去的项目也照样开着：内容只在内存里，窗口一关就没了。外壳从 `close_subscribe` 的通道告诉界面
+  `{type: "refused", unsaved: [CloseError…]}`，界面列出是哪些项目、什么原因，用户再试（`close_window`，等于再点一次关闭）或放弃（`close_window {discard: true}`，再写一次，写不成也关窗口）。
+  界面能提示时（`close_ready` 带 `canPrompt`）每次关都拦；界面没有回应或出不了提示时，第二次放行（写不成的只能记日志），免得盘一直回不来时窗口关不掉；中间写成过（`saveRecovered`）则重新算第一次。`Destroyed` 时不管写没写成都关。
+- 已知的小空档：界面在关闭之前拿到引擎、在关闭写完之后才改的那一次命令会返回成功但不保存（`changed` 时项目已关闭，只记日志）。
 - **只读项目能看不能改**：CORE-20261216-01 在 `DocumentStore::engine` 上加了用途 `Purpose`（外壳先解析命令再决定），
   项目层据此对"只看"给引擎、对"要改"回 `readOnly`。只读项目的引擎不会写盘：`changed` 只在"改"成功之后调用，而"改"拿不到引擎；
   即使有人调用 `mark_edited`，被占用的项目也不记改动；编辑文件只读（来自更新版本）的照片，引擎自己也拒绝修改。
@@ -236,7 +264,7 @@
 | `photos <照片…> --projects <项目目录>` | 打开单张照片（散图） |
 | `info <项目包>` | 同上，按项目包打开 |
 | `check <项目包>` | 逐个文件检查：按契约读得出吗、版本、是否只读、遗留的临时文件、不认识的文件。只读，不改任何文件；有读不出的文件时退出码 1 |
-| `edit <项目包> <照片编号> <请求 JSON 或 @文件> [--variant v2]` | 执行一条编辑命令，不主动保存，等自动保存写盘后退出；命令被拒绝或 10 秒内没写盘时退出码 1。`@文件` 从 UTF-8 文件读请求（Windows PowerShell 5.1 传参数时会丢掉 JSON 里的双引号） |
+| `edit <项目包> <照片编号> <请求 JSON 或 @文件> [--variant v2]` | 执行一条编辑命令，不主动保存，等自动保存写盘后退出；命令被拒绝、10 秒内自动保存没开始写、或写盘出错时退出码 1。`@文件` 从 UTF-8 文件读请求（Windows PowerShell 5.1 传参数时会丢掉 JSON 里的双引号） |
 
 ## 3. 错误分类（已稳定，计划 2.4 冻结）
 
@@ -269,11 +297,17 @@
 - 改名后对目录做 `fsync`（macOS 上有效；Windows 打不开目录，跳过）。
 - "不覆盖"的写入用硬链接（目标存在时系统保证失败）；文件系统不支持硬链接时退回"先确认不存在再改名"，
   两步之间有极短的空档，别的程序恰好此刻建了同名文件会被覆盖。这只影响导出到 FAT 盘或部分网络共享。
-- 调用方已经拿到"超时"或"已取消"后，后台不会再把临时文件换上去。
+- 调用方拿到"超时"或"已取消"之后：
+  - 还没走到改名这一步的，后台不会再把临时文件换上去，清掉临时文件。
+  - 已经卡在改名里的收不回来（系统调用已经发出），以后可能真的换上去——所以"超时"的意思是**不知道写没写成**，目标要么是旧内容、要么是这次的完整内容，调用方要再写一次才算数。
+  - **不会盖掉后来写成的内容**：同一个目标上的改名、删除按先后排队（`commit.rs`），先发出的没完成之前，后来的不发出，一直等到自己的期限为止，等不到就放弃并清掉临时文件，由调用方以后再试（自动保存 2 秒一次）。
+    只给每次写入编号、改名之前核对"自己是不是最新的"不够：核对完再卡住，新的先换上、旧的才落地，照样盖掉。
+  - 排队只在一个 `Fs` 之内。别的实例由项目锁挡着：`close()` 写不成时项目不关、锁不放；`close_anyway()` 或丢掉项目时，如果还有改名卡着，等它落地才放锁（这期间别的实例只读，本进程里再打开会等，等不到报"超时"）。
 - 强制结束测试：子进程不停地原子写 8 个文件（1～300 KB），父进程在随机时刻（50～400 毫秒）强制结束它，
   每次检查所有文件都能解析、内容与序号一致，再清理临时文件。快速档 20 次随普通测试跑，慢速档 200 次。
 - 自动保存的强制结束测试（`tests/autosave_kill.rs`，V2）：子进程打开项目，不停地改一张照片的曝光（序号/1000）、另一张的修法名称（`seq-序号`）、
-  第三张的星级，每改一轮打印序号；父进程在第一行之后随机 0.3～4 秒强制结束它。检查：所有文件都能按契约读出；保存下来的序号不小于
+  第三张的星级，第四张走产品界面的路（`Project::engine` 拿引擎改、再 `mark_edited`），每改一轮打印序号；星级只有 0～5，每 100 轮换一次值，按能取到的值检查丢失上限；
+  父进程在第一行之后随机 0.3～4 秒强制结束它。检查：所有文件都能按契约读出；保存下来的序号不小于
   "强制结束前 2 秒时已经收到的最大序号"，也不大于"收到的最大序号 + 1"（子进程先改后打印序号，在两者之间被结束时磁盘上恰好多 1）；重开项目可写（接管了锁）、遗留的临时文件被清掉。快速档 5 次随普通测试跑，
   慢速档 200 次（`cargo test -p shimmer-io --test autosave_kill -- --ignored v2_强制结束200次`）。
 - 覆盖不了的：断电时磁盘自己的缓存没落盘。
@@ -283,6 +317,8 @@
 - 线程池可伸缩：有活而没有空闲线程时补一个，上限 32；空闲 30 秒的多余线程退出。
 - 看门狗：全局一个线程，按期限结束超时的操作。
 - 扫描：每次扫描一个线程（项目的扫描核对也是）。项目锁的心跳：每个锁一个线程。每个可写的项目一个自动保存线程。
+- 改名、删除的排队等待在线程池里进行，占一个线程，最多等到那次操作的期限。每个项目同一时间只有一次写盘，所以卡住的盘最多让每个项目占住两个线程（卡住的一次、等着的一次）。
+- 打开项目：同一个项目包一把锁，打开的全过程拿着，里面会等文件操作；拿着它时不再拿别的项目包的这种锁。
 - 项目的状态在一把锁里；写盘在锁外（先收集要写的内容）。锁的顺序是"项目状态 → 引擎"；拿着引擎锁时（`edit_command` 的 `changed`）只能调 `mark_edited`。事件回调在状态锁里调用，回调里不能再调项目的方法（会死锁），只转发。
 
 ## 6. 平台差异
@@ -320,19 +356,22 @@
 
 ## 9. 静态检查的例外
 
+检查只跳过 `#[cfg(test)]` 的 `mod … { … }` 块本身，块前后的代码、`#[cfg(test)]` 的单个函数都照查。
+能只豁免几行的就按整行内容豁免，同一个文件里其他代码照查；清单里的文件或行不再用到时检查也会失败，提醒删掉。
+按行匹配，`Path::exists()` 这类挂在路径上的方法、起了别名的写法查不出来。
 `src/crates/shimmer-io/tests/fs_access_static.rs` 里的例外清单：
 
-| 文件 | 理由 |
-|---|---|
-| `crates/shimmer-io/src/backend/std_fs.rs` | 访问层的底层，唯一入口 |
-| `crates/shimmer-platform/src/logging.rs` | N04 的日志，写程序自己的日志目录，早于访问层；待迁移 |
-| `crates/shimmer-platform/src/window.rs` | N04 建 WebView2 数据目录；待迁移 |
-| `app/src-tauri/src/main.rs` | N04 性能测试模式写结果文件；待迁移 |
-| `crates/shimmer-contract/src/generate.rs` | N05 的 contract-gen 开发工具读写仓库里生成的 schema 和 TypeScript 文件，不在产品运行路径上；契约包不依赖 `shimmer-io`。已报给 N05：最好挪出产品库 |
-| `crates/shimmer-decode/src/cache.rs` | N06 的解码缓存：读写程序自己的缓存目录，照片只读打开、读开头和末尾算键；整图要按文件映射给内核，访问层没有映射接口。UI-20261216-02 合并 N06、N07 时登记；待迁移 |
-| `crates/shimmer-decode/src/decoder.rs` | N06：只读打开照片，直接读进和解码子进程共用的内存，读完就关。没有访问层的超时保护：照片在断掉的网络盘上时会等系统自己超时。UI-20261216-02 合并时登记；待迁移 |
-| `crates/shimmer-decode/src/shm.rs` | N06：macOS 上主进程和解码子进程之间的共享内存，不是文件。UI-20261216-02 合并时登记 |
-| `crates/shimmer-raw-sys/build.rs` | N06：编译 LibRaw 的构建脚本，不在产品里。UI-20261216-02 合并时登记 |
+| 文件 | 范围 | 理由 |
+|---|---|---|
+| `crates/shimmer-io/src/backend/std_fs.rs` | 整个文件 | 访问层的底层，唯一入口 |
+| `crates/shimmer-platform/src/logging.rs` | 整个文件 | N04 的日志，写程序自己的日志目录，早于访问层；待迁移 |
+| `crates/shimmer-platform/src/window.rs` | 一行 | N04 建 WebView2 数据目录；待迁移 |
+| `app/src-tauri/src/main.rs` | 一行 | N04 性能测试模式（发布的安装包不开）写结果文件；待迁移 |
+| `crates/shimmer-contract/src/generate.rs` | 整个文件 | N05 的 contract-gen 开发工具读写仓库里生成的 schema 和 TypeScript 文件，不在产品运行路径上；契约包不依赖 `shimmer-io`。已报给 N05：最好挪出产品库 |
+| `crates/shimmer-decode/src/cache.rs` | 整个文件 | N06 的解码缓存：读写程序自己的缓存目录，照片只读打开、读开头和末尾算键；整图要按文件映射给内核，访问层没有映射接口。UI-20261216-02 合并 N06、N07 时登记；待迁移 |
+| `crates/shimmer-decode/src/decoder.rs` | 整个文件 | N06：只读打开照片，直接读进和解码子进程共用的内存，读完就关。没有访问层的超时保护：照片在断掉的网络盘上时会等系统自己超时。UI-20261216-02 合并时登记；待迁移 |
+| `crates/shimmer-decode/src/shm.rs` | 整个文件 | N06：macOS 上主进程和解码子进程之间的共享内存，不是文件。UI-20261216-02 合并时登记 |
+| `crates/shimmer-raw-sys/build.rs` | 整个文件 | N06：编译 LibRaw 的构建脚本，不在产品里。UI-20261216-02 合并时登记 |
 
 ## 10. 契约里还缺的（已报给 N05）
 

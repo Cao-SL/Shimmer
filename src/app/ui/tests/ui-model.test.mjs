@@ -7,7 +7,7 @@ import { ALL_ERROR_CODES, BackendError } from '../src/contract/errors.ts'
 import { AppModel } from '../src/model/app.ts'
 import { EditorModel } from '../src/model/editor.ts'
 import { ExportModel } from '../src/model/export.ts'
-import { filterSort, gridLayout, moveIndex, sortFolders, visibleRows } from '../src/model/grid.ts'
+import { clickFlag, filterSort, gridLayout, moveIndex, sortFolders, visibleRows } from '../src/model/grid.ts'
 import { clampParam, formatParam, isEdited, parseParam, panelSpecs } from '../src/model/params.ts'
 import { DEFAULT_SETTINGS, RECENT_LIMIT, parseSettings, serializeSettings, touchRecent } from '../src/model/settings.ts'
 import { ThumbLoader } from '../src/model/thumbs.ts'
@@ -638,14 +638,43 @@ test('移除时最近项目正在刷新：刷新的结果不会让它又冒出�
   app.dispose()
 })
 
+test('点格子里的旗标：没标过的标为留用，留用和排除都去掉；写进后端', async () => {
+  assert.deepEqual(['none', 'pick', 'reject'].map(clickFlag), ['pick', 'none', 'none'])
+  const { app } = await setup()
+  await openWeekend(app)
+  await app.setFlag('w1', 'none')
+  for (const want of ['pick', 'none']) {
+    await app.setFlag('w1', clickFlag(app.photo('w1').flag))
+    assert.equal(app.photo('w1').flag, want)
+  }
+  app.dispose()
+})
+
 test('自动保存失败一直提醒，恢复后收起', async () => {
   const { app, backend } = await setup()
   backend.setSaveState({ projectId: 'p-weekend', error: { code: 'disk-full' } })
-  const failed = app.state.notices.find((n) => n.key === 'notice.saveFailed')
-  assert.ok(failed.sticky && failed.error.code === 'disk-full')
+  const failed = () => app.state.notices.filter((n) => n.key.startsWith('notice.saveFailed'))
+  assert.deepEqual(failed().map((n) => [n.key, n.sticky]), [['notice.saveFailed.diskFull', true]])
+  // 后端每两秒再试一次：原因没变，同一条提示留着不动；变了才换
+  const { id } = failed()[0]
+  backend.setSaveState({ projectId: 'p-weekend', error: { code: 'disk-full' } })
+  assert.deepEqual(failed().map((n) => n.id), [id])
+  backend.setSaveState({ projectId: 'p-weekend', error: { code: 'offline' } })
+  assert.deepEqual(failed().map((n) => n.key), ['notice.saveFailed.offline'])
   backend.setSaveState({ projectId: 'p-weekend', error: null })
-  assert.ok(!app.state.notices.some((n) => n.key === 'notice.saveFailed'))
+  assert.deepEqual(failed(), [])
   assert.ok(app.state.notices.some((n) => n.key === 'notice.saveRecovered'))
+  app.dispose()
+})
+
+test('自动保存失败的提示按原因分：不会一直自动再试的那几类不说"会自动再试"', async () => {
+  const { app, backend } = await setup()
+  const keyOf = (code) => {
+    backend.setSaveState({ projectId: 'p-weekend', error: { code } })
+    return app.state.notices.find((n) => n.key.startsWith('notice.saveFailed')).key.split('.').at(-1)
+  }
+  assert.deepEqual(['offline', 'timeout', 'permission', 'not-found', 'busy', 'disk-full'].map(keyOf), ['offline', 'timeout', 'permission', 'notFound', 'busy', 'diskFull'])
+  for (const code of ['other', 'corrupt', 'cancelled', 'someFutureError']) assert.equal(keyOf(code), 'other', code)
   app.dispose()
 })
 

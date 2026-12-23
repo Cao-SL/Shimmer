@@ -249,10 +249,59 @@ fn rgba(px: &[u16]) -> Vec<[f32; 4]> {
 
 // ---------------------------------------------------------------- V1 V2
 
+/// 一张当作 RAW 的图：`cell` 见方的色块，从很暗到远超过白，含饱和色（会触发显示曲线里的向灰靠拢）
+fn raw(cell: u32) -> SourceImage {
+    use shimmer_core::source::{RawColor, SourceColor, SourceLayout};
+    const HUES: [[f32; 3]; 6] =
+        [[1.0; 3], [1.0, 0.05, 0.02], [0.1, 1.0, 0.1], [0.05, 0.1, 1.0], [1.0, 0.7, 0.05], [0.9, 0.1, 1.0]];
+    let (w, h) = (cell * 8, cell * 6);
+    let px = |x: u32, y: u32| {
+        let level = ((x / cell) as f32 * 1.5 - 8.0).exp2();
+        let [r, g, b] = HUES[(y / cell) as usize].map(|v| v * level);
+        [r, g, b, 1.0]
+    };
+    let data: Vec<f32> = (0..h).flat_map(|y| (0..w).flat_map(move |x| px(x, y))).collect();
+    let color = RawColor {
+        as_shot_mul: [1.0; 3],
+        cam_to_working: shimmer_core::color::to_f32(&shimmer_core::color::IDENTITY),
+        xyz_to_cam: None,
+        monochrome: false,
+    };
+    SourceImage::new(w, h, SourceLayout::RgbaF32, SourceColor::Raw(color), Arc::new(data)).unwrap()
+}
+
+/// RAW 的显示曲线在目标空间里做、缩放和锐化在工作空间里做：缩放、锐化之后，色块中间的颜色仍与内核出的相同
+#[test]
+fn raw_缩放和锐化后颜色与内核一致() {
+    let dir = TempDir::new("raw-look");
+    let p = pyramid(raw(32));
+    let prep = plain(&p);
+    assert!(prep.raw_look);
+    for space in ColorSpace::ALL {
+        let mut s = ExportSettings { color_space: space, ..settings(Format::Png, 16) };
+        s.sharpen = Sharpen { level: SharpenLevel::High, medium: Medium::Screen };
+        s.size.mode = SizeMode::Percent;
+        s.size.value = 50;
+        let back = read_back(run(&p, &prep, &s, &dir, "raw").path.as_path());
+        let full = kernel(&p, &prep, space.output(), 16);
+        assert_eq!((back.width, back.height), (128, 96));
+        for by in 0..6usize {
+            for bx in 0..8usize {
+                let small = ((by * 16 + 8) * 128 + bx * 16 + 8) * 3;
+                let big = ((by * 32 + 16) * 256 + bx * 32 + 16) * 3;
+                for c in 0..3 {
+                    let (a, b) = (back.px[small + c], full[big + c]);
+                    assert!(a.abs_diff(b) <= 24, "{space:?} 第 {by} 行第 {bx} 块：{a} {b}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn v1_无损格式与内核逐像素相同() {
     let dir = TempDir::new("lossless");
-    for (name, src) in [("ramps", synth::ramps()), ("checker", synth::checker())] {
+    for (name, src) in [("ramps", synth::ramps()), ("checker", synth::checker()), ("raw", raw(16))] {
         let p = pyramid(src);
         let (_, prep) = edited(&p);
         for space in ColorSpace::ALL {

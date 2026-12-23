@@ -233,8 +233,9 @@ impl Source<Job> for AppSource {
         );
         let Some(record) = record else { return false };
         for attempt in 1.. {
-            // 项目已经关掉（回了首页）时临时打开项目包，写完就放掉
-            let open = self.with(|hub, _| hub.project(&job.project_id).ok());
+            // 项目已经关掉、正在关（回了首页）时临时打开项目包，写完就放掉；正在关的由项目库等它写完
+            let open =
+                self.with(|hub, _| hub.project(&job.project_id).ok()).filter(|p| !p.is_closing() && !p.is_closed());
             let closed = open.is_none();
             let project = match open {
                 Some(p) => p,
@@ -249,7 +250,11 @@ impl Source<Job> for AppSource {
             match project.add_export_record(record.clone()) {
                 Ok(()) => return true,
                 // 项目正在关：锁马上就放掉，等一下再写
-                Err(e) if closed && e.code == ProjectErrorCode::ReadOnly && attempt < 5 => {
+                Err(e)
+                    if (closed || project.is_closing() || project.is_closed())
+                        && e.code == ProjectErrorCode::ReadOnly
+                        && attempt < 5 =>
+                {
                     drop(project);
                     std::thread::sleep(Duration::from_millis(300));
                 }
@@ -593,7 +598,7 @@ mod tests {
         let b = bed("export-closed");
         let s = b.start(png_settings(), "out").unwrap();
         // 回首页：项目关了，导出接着做
-        b.w.hub.close(&b.project);
+        b.w.hub.close(&b.project, false).unwrap();
         let s = b.wait(s.id);
         assert_eq!((s.succeeded, s.unrecorded), (2, 0), "{s:?}");
         assert_eq!(b.exports.queue.statuses().len(), 1);

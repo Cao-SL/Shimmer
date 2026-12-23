@@ -20,6 +20,7 @@ import type {
   ProjectSummary,
   SaveStateEvent,
   ScanEvent,
+  Unsaved,
 } from '../contract/project.ts'
 import type { ExportEstimate, ExportInfo, ExportPick, ExportSettings, ExportStatus, ExportTarget } from '../contract/export.ts'
 import type { Command, Rect, Reply } from '../contract/shimmer-contract.ts'
@@ -88,8 +89,11 @@ export interface ProjectApi {
   /** 放进"散图"项目，返回这几张照片的编号 */
   openPhotos(paths: readonly string[]): Promise<OpenedProject & { readonly photoIds: readonly string[] }>
   openProject(projectId: string): Promise<OpenedProject>
-  /** 关闭项目：写完没保存的改动，放掉项目锁 */
-  close(projectId: string): Promise<void>
+  /**
+   * 关闭项目：写完没保存的改动，放掉项目锁。有内容写不进去时返回是哪些，项目还开着，可以再关一次；
+   * `discard`（用户决定放弃）时再写一次，写不成也关掉。
+   */
+  close(projectId: string, discard?: boolean): Promise<Unsaved | null>
   /** 按编号取项目概要；项目包已经不在的为 null（最近列表里要标出来） */
   describe(projectIds: readonly string[]): Promise<readonly (ProjectSummary | null)[]>
   /** 分批列出照片和这一层的子文件夹；先给第一批 */
@@ -137,6 +141,10 @@ export interface AppApi {
   startupPhotos(): Promise<readonly string[]>
   /** 用户要关窗口：等 listener 写完还没写的东西再关（外壳最多等 2 秒） */
   onClose(listener: () => Promise<void>): () => void
+  /** 有内容写不进去，窗口这次没有关 */
+  onCloseRefused(listener: (unsaved: readonly Unsaved[]) => void): () => void
+  /** 再关一次窗口（写不进去时还是不关，再走一遍 onCloseRefused）；`discard` 时写不进去也关 */
+  closeWindow(discard: boolean): Promise<void>
 }
 
 export interface Backend {

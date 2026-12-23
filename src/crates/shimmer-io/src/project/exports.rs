@@ -2,7 +2,7 @@
 //!
 //! 每次追加都重新读一遍再原子地写回：导出不频繁，这样不用在内存里另存一份，也不会盖掉文件里
 //! 不认识的字段。文件来自更新版本或读不懂时**不写**，把原因告诉调用方；成片已经导出成功，不受影响。
-use super::{MAX_JSON_BYTES, Project, ProjectError, ProjectErrorCode, Shared, lock};
+use super::{CLOSED_MESSAGE, MAX_JSON_BYTES, Project, ProjectError, ProjectErrorCode, Shared, lock};
 use crate::{ErrorKind, Opts};
 use shimmer_contract::{
     Access,
@@ -44,6 +44,11 @@ impl Project {
         }
         // 与自动保存共用一把锁：一次只写一份，两次追加也不会互相丢
         let _order = lock(&sh.save_lock);
+        // 关闭先立标志、再等这把锁写最后一遍：到这里还没立，这一条就赶在关之前写完；立了就不写，
+        // 项目锁可能已经放掉、别的程序在用
+        if sh.closing() {
+            return Err(ProjectError::new(ProjectErrorCode::ReadOnly, CLOSED_MESSAGE));
+        }
         let (mut file, access) = load(sh)?;
         if let Access::ReadOnly { message, .. } = access {
             return Err(ProjectError::new(ProjectErrorCode::ReadOnly, message));
@@ -114,7 +119,9 @@ mod tests {
                 s.spawn(move || p.add_export_record(record(n)).unwrap());
             }
         });
-        p.close();
+        p.close().unwrap();
+        // 关了以后项目锁已经放掉，不能再写
+        assert_eq!(p.add_export_record(record(8)).unwrap_err().code, ProjectErrorCode::ReadOnly);
         drop(p);
         let p = lib.open_folder(&photos).unwrap();
         let mut ids: Vec<_> = p.export_log().unwrap().records.into_iter().map(|r| r.id).collect();
@@ -148,11 +155,16 @@ mod tests {
     #[test]
     fn 被别的窗口占用时不写() {
         let (_d, lib, photos) = setup();
-        let first = lib.open_folder(&photos).unwrap();
-        // 另一个项目库等于另一个窗口
-        let other = Library::new(lib.fs().clone(), lib.config().clone()).open_folder(&photos).unwrap();
-        assert!(other.read_only().is_some());
-        assert_eq!(other.add_export_record(record(1)).unwrap_err().code, ProjectErrorCode::ReadOnly);
-        assert!(first.export_log().unwrap().records.is_empty());
+        let p = lib.open_folder(&photos).unwrap();
+        let package = p.package().to_path_buf();
+        p.close().unwrap();
+        // 同一进程里同一个项目只有一份，所以直接占住项目锁，等于别的窗口开着它
+        let root = crate::WritableRoot::project_package(&package);
+        let held = lib.fs().lock_project(&root, "test", Opts::default()).wait().unwrap();
+        assert!(matches!(held, crate::LockOutcome::Acquired { .. }));
+        let p = lib.open_folder(&photos).unwrap();
+        assert!(p.read_only().is_some());
+        assert_eq!(p.add_export_record(record(1)).unwrap_err().code, ProjectErrorCode::ReadOnly);
+        assert!(p.export_log().unwrap().records.is_empty());
     }
 }

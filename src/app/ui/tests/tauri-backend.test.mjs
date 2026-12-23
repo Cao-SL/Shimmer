@@ -286,7 +286,7 @@ test('关窗口：等界面写完再回话；写失败、没有人监听也回�
   let finish
   const off = b.app.onClose(() => new Promise((r) => (finish = r)))
   const ch = s.channelOf('close_subscribe')
-  s.send(ch, null)
+  s.send(ch, { type: 'ask' })
   await settle()
   assert.equal(ready(), 0, '还没写完就回话了')
   finish()
@@ -294,13 +294,65 @@ test('关窗口：等界面写完再回话；写失败、没有人监听也回�
   assert.equal(ready(), 1)
   off()
   const offFailing = b.app.onClose(() => Promise.reject(new Error('写不了')))
-  s.send(ch, null)
+  s.send(ch, { type: 'ask' })
   await settle()
   assert.equal(ready(), 2)
   offFailing()
-  s.send(ch, null)
+  s.send(ch, { type: 'ask' })
   await settle()
   assert.equal(ready(), 3)
+})
+
+test('写不进去：关项目返回没存成的内容，不当成出错；关窗口被拦下时告诉界面，都不带路径', async () => {
+  const raw = { projectId: 'p', unsavedProject: true, unsavedPhotos: ['a', 'b'], error: { kind: 'diskFull', op: 'write', path: 'D:\\私人', retryable: true } }
+  const unsaved = { projectId: 'p', marks: true, photoIds: ['a', 'b'], error: { code: 'disk-full' } }
+  let refuse = true
+  const s = shell({
+    project_close: ({ discard }) => {
+      if (refuse && !discard) throw { code: 'notSaved', message: 'x', unsaved: raw }
+      return null
+    },
+  })
+  const b = new TauriBackend(texts)
+  assert.deepEqual(await b.project.close('p'), unsaved)
+  assert.equal(await b.project.close('p', true), null)
+  assert.deepEqual(s.calls.filter(([c]) => c === 'project_close').map(([, a]) => a.discard), [false, true])
+  refuse = false
+  assert.equal(await b.project.close('p'), null)
+
+  // 界面能出提示时才告诉外壳可以一直拦
+  b.app.onClose(() => Promise.resolve())
+  const ch = s.channelOf('close_subscribe')
+  const canPrompt = () => s.calls.filter(([c]) => c === 'close_ready').at(-1)[1].canPrompt
+  s.send(ch, { type: 'ask' })
+  await settle()
+  assert.equal(canPrompt(), false)
+  const got = []
+  const off = b.app.onCloseRefused((u) => got.push(u))
+  s.send(ch, { type: 'ask' })
+  await settle()
+  assert.equal(canPrompt(), true)
+  s.send(ch, { type: 'refused', unsaved: [raw] })
+  off()
+  assert.deepEqual(got, [[unsaved]])
+  await b.app.closeWindow(true)
+  assert.deepEqual(s.calls.at(-1), ['close_window', { discard: true }])
+})
+
+test('打开项目时文件读不出来：换成文件层的错误，不当成空项目', async () => {
+  const io = () => {
+    throw { code: 'io', message: 'x', io: { kind: 'timeout', op: 'listDir', path: 'D:\\私人', retryable: true } }
+  }
+  const s = shell({ project_open_known: io, project_open_folder: io, project_cards: () => [], engine_info: () => ({ backend: 'cpu' }) })
+  const app = new AppModel(new TauriBackend(texts))
+  await app.init()
+  await app.openProject('p')
+  assert.equal(app.state.project, null)
+  assert.equal(app.state.route.name, 'home')
+  const n = app.state.notices.find((x) => x.key === 'notice.openFailed')
+  assert.equal(n.error.code, 'timeout')
+  assert.ok(s.calls.some(([c]) => c === 'project_open_known'))
+  app.dispose()
 })
 
 test('改完设置马上关窗口：设置在回话之前已经写了', async () => {
@@ -310,7 +362,7 @@ test('改完设置马上关窗口：设置在回话之前已经写了', async ()
   await app.init()
   app.backend.app.onClose(() => app.flush())
   app.updateSettings({ language: 'en' })
-  s.send(s.channelOf('close_subscribe'), null)
+  s.send(s.channelOf('close_subscribe'), { type: 'ask' })
   for (let i = 0; i < 20 && !s.calls.some(([c]) => c === 'close_ready'); i++) await settle()
   const order = s.calls.map(([c]) => c)
   assert.ok(order.includes('close_ready'))

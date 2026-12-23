@@ -8,6 +8,8 @@ on:
     paths:
       - src/**
       - tests/**
+      - testdata/**
+      - docs/03-规范/契约/**
       - tools/dev/**
       - rustfmt.toml
       - THIRD-PARTY-NOTICES.md

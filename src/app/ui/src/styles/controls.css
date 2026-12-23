@@ -345,6 +345,10 @@
   color: var(--color-text-secondary);
   user-select: text;
 }
+/* 改过的（不是默认值）加深（讨论稿 UI-01 5.5） */
+.slider-value.is-set {
+  color: var(--color-text-primary);
+}
 .slider-value:hover:not(:disabled) {
   border-color: var(--color-border-subtle);
 }
@@ -419,6 +423,18 @@
 .flag.is-reject {
   color: var(--color-danger);
 }
+/* 网格格子里能点的旗标：没标过的和没亮的星一样淡，点得到的范围和一颗星一样大 */
+.flag-toggle {
+  width: var(--space-4);
+  height: var(--size-control-sm);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-tertiary);
+}
+.flag-toggle:not(.is-pick, .is-reject):hover {
+  color: var(--color-text-primary);
+}
 .flag-buttons {
   display: inline-flex;
   gap: var(--border-width);
@@ -455,6 +471,9 @@
   border: 0;
   background: transparent;
   text-align: left;
+  font-weight: var(--weight-semibold);
+}
+.group-head .chip {
   font-weight: var(--weight-semibold);
 }
 .group-title {
@@ -559,9 +578,33 @@
 }
 .dialog-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-2);
   margin-top: var(--space-2);
+}
+/* 没能存进硬盘的内容（UnsavedDialog） */
+.unsaved,
+.unsaved li {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.unsaved ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.unsaved li {
+  gap: 0;
+  padding: var(--space-2) 0;
+  overflow-wrap: anywhere;
+}
+.unsaved b {
+  color: var(--color-text-primary);
+  font-weight: var(--weight-medium);
 }
 
 /* ---------- 空状态、横幅、加载 ---------- */

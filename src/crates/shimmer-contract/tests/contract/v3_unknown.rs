@@ -1,7 +1,7 @@
 //! V3：不认识的字段在每一层都保留；不认识的操作类型保留并标出；更新版本的文档只读、给出明确错误码、不能写回。
 
 use crate::common::{example, fails, ok};
-use serde_json::Value;
+use serde_json::{Value, json};
 use shimmer_contract::project::{load_photo_edits, save_photo_edits};
 use shimmer_contract::validate::UnknownWhat;
 use shimmer_contract::version::ReadOnlyReason;
@@ -35,6 +35,7 @@ fn 不认识的字段每一层都保留() {
 
     // 逐项确认几个代表性的位置真的在。
     assert_eq!(saved["futureTopLevel"]["note"], original["futureTopLevel"]["note"]);
+    assert_eq!(saved["canvas"]["futureCanvasField"], "keep");
     assert_eq!(saved["develop"]["futureDevelopField"], true);
     assert_eq!(saved["develop"]["color"]["futureColorField"], 1.0);
     assert_eq!(saved["layers"][0]["futureLayerField"], "keep me");
@@ -86,6 +87,60 @@ fn 不认识的操作图层蒙版混合模式保留并标出() {
     // 但可以删除（用户决定不要它）。
     ok(&mut e, r#"{"cmd":"removeOperation","layerId":"base","opId":"op2"}"#);
     assert!(!e.report().unknown.iter().any(|u| u.name == "adjust.futureGlow"));
+}
+
+/// 一份文档，基础调整图层里有一步 `adjust.tone`，版本号由参数给，带一个不认识的字段。
+fn tone_version(version: u32) -> Value {
+    json!({
+        "format": "shimmer.edit", "formatVersion": "1.0", "nextId": 5,
+        "layers": [{ "id": "base", "content": { "kind": "adjustment", "operations": [
+            { "id": "op1", "type": "adjust.tone", "opVersion": version, "params": { "exposure": 1.0, "futureParam": 7.0 } },
+            { "id": "op2", "type": "adjust.color", "params": { "vibrance": 5.0 } }
+        ] } }]
+    })
+}
+
+#[test]
+fn 操作版本比登记表新时保留并标出() {
+    let registry = Arc::new(Registry::builtin());
+    let newer = registry.get("adjust.tone").unwrap().op_version + 1;
+    let original = tone_version(newer);
+    let mut e = Engine::open_json(Arc::clone(&registry), &original.to_string()).unwrap();
+    assert_eq!(e.access(), &Access::Editable, "只含更新版本的操作时仍可编辑：{:?}", e.report());
+    let marked: Vec<_> =
+        e.report().unknown.iter().map(|u| (u.what, u.layer_id.as_str(), u.op_id.as_deref(), u.name.as_str())).collect();
+    let name = format!("adjust.tone@{newer}");
+    assert_eq!(marked, [(UnknownWhat::OperationVersion, "base", Some("op1"), name.as_str())]);
+    // 界面收到的取值。
+    let reply: Value = serde_json::from_str(&e.handle_json(r#"{"cmd":"getDocument"}"#)).unwrap();
+    assert_eq!(reply["result"]["unknown"][0]["what"], "operationVersion");
+    assert_eq!(reply["result"]["unknown"][0]["opId"], "op1");
+
+    // 不能改（给不给 opId 都一样），别的照常可以改；改完它原样还在，仍被标出。
+    for id in [r#""opId":"op1","#, ""] {
+        let c =
+            format!(r#"{{"cmd":"setOperation","layerId":"base",{id}"type":"adjust.tone","params":{{"exposure":2}}}}"#);
+        assert_eq!(fails(&mut e, &c, ErrorCode::OperationNotAllowed).field.as_deref(), Some("opId"));
+    }
+    ok(&mut e, r#"{"cmd":"setOperation","layerId":"base","type":"adjust.color","params":{"vibrance":9}}"#);
+    let saved: Value = serde_json::from_str(&e.save_json().unwrap()).unwrap();
+    let find = |v: &Value| {
+        let ops = v["layers"][0]["content"]["operations"].as_array().unwrap();
+        ops.iter().find(|o| o["id"] == "op1").cloned().unwrap()
+    };
+    assert_eq!(missing(&find(&original), &find(&saved), "op1"), None);
+    assert_eq!(e.report().unknown.len(), 1);
+
+    // 可以删除，删掉后不再标出；撤销后又回来。
+    ok(&mut e, r#"{"cmd":"removeOperation","layerId":"base","opId":"op1"}"#);
+    assert!(e.report().unknown.is_empty());
+    ok(&mut e, r#"{"cmd":"undo"}"#);
+    assert_eq!(e.report().unknown.len(), 1);
+
+    // 反例：版本与登记表一样时不标出，里面不认识的参数按违规处理。
+    let e = Engine::open_json(Arc::clone(&registry), &tone_version(newer - 1).to_string()).unwrap();
+    assert!(e.report().unknown.is_empty(), "{:?}", e.report());
+    assert!(e.report().problems.iter().any(|p| p.code == ErrorCode::UnknownParam), "{:?}", e.report());
 }
 
 #[test]

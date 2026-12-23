@@ -1,6 +1,6 @@
 // 界面的应用模型：页面、本机设置、最近项目、当前项目和照片列表、提示条。
 // 只通过 Backend 接口取数据和改数据（V7）；不引用 React 和文字资源，方便 node --test 测"出错后界面还能用"（V10）。
-import { type EngineInfo, type FolderItem, folderId, type OpenedProject, type PhotoFlag, type PhotoItem, type ProjectSummary } from '../contract/project.ts'
+import { type EngineInfo, type FolderItem, folderId, type OpenedProject, type PhotoFlag, type PhotoItem, type ProjectSummary, type SaveStateEvent, type Unsaved } from '../contract/project.ts'
 import { type ShimmerError, toShimmerError } from '../contract/errors.ts'
 import type { ExportPick, ExportSettings } from '../contract/export.ts'
 import type { Backend, ScanHandle } from '../backend/api.ts'
@@ -63,6 +63,16 @@ export interface ProjectView {
   readonly closed: boolean
 }
 
+/** 关项目或关窗口时有内容写不进硬盘：问用户再试还是放弃 */
+export interface UnsavedPrompt {
+  /** 在关什么：项目（回首页、换项目）还是窗口 */
+  readonly scope: 'project' | 'window'
+  readonly items: readonly (Unsaved & { readonly project: ProjectSummary | null })[]
+  readonly busy: boolean
+  /** 点过"再试一次"，还是不行 */
+  readonly again: boolean
+}
+
 export interface AppState {
   readonly ready: boolean
   readonly route: Route
@@ -74,6 +84,7 @@ export interface AppState {
   /** 正在打开项目或照片 */
   readonly opening: boolean
   readonly notices: readonly Notice[]
+  readonly unsaved: UnsavedPrompt | null
   readonly engine: EngineInfo
   readonly cache: { readonly bytes: number | null; readonly clearing: boolean }
   readonly projectsLocation: string | null
@@ -82,6 +93,19 @@ export interface AppState {
 }
 
 const SAVE_DELAY_MS = 300
+/** 关窗口时写盘超过这么久，才说一声正在存 */
+const SLOW_CLOSE_MS = 1000
+
+const SAVE_FAILED = 'notice.saveFailed.'
+/** 自动保存失败：哪一类、接下来会怎样。没列出来的（多半是程序自己的问题）不会一直自动再试 */
+const SAVE_FAILED_KEYS: Readonly<Record<string, MessageKey>> = {
+  offline: 'notice.saveFailed.offline',
+  timeout: 'notice.saveFailed.timeout',
+  permission: 'notice.saveFailed.permission',
+  'not-found': 'notice.saveFailed.notFound',
+  busy: 'notice.saveFailed.busy',
+  'disk-full': 'notice.saveFailed.diskFull',
+}
 
 type MarkField = 'rating' | 'flag' | 'activeVariant'
 
@@ -110,6 +134,11 @@ export class AppModel {
   /** 没走完的打开；都走完才知道过期的那个项目到底还要不要 */
   private readonly openings = new Set<Promise<void>>()
   private recentSeq = 0
+  /** 打开过的项目（提示里要写名字） */
+  private readonly summaries = new Map<string, ProjectSummary>()
+  /** 用户选了"先不关"的项目：后端还开着、还在自动再试，写成了就替用户关掉 */
+  private readonly kept = new Set<string>()
+  private slowClose: ReturnType<typeof setTimeout> | null = null
   /** 星级、旗标、当前修法：一张照片一条队，按先后写 */
   private readonly writes = new Map<string, Promise<void>>()
   private readonly unwritten = new Map<string, Unwritten>()
@@ -134,6 +163,7 @@ export class AppModel {
       project: null,
       opening: false,
       notices: [],
+      unsaved: null,
       engine: { renderer: 'gpu', reason: null },
       cache: { bytes: null, clearing: false },
       projectsLocation: null,
@@ -174,13 +204,8 @@ export class AppModel {
       }),
       this.backend.app.onEngineInfo((engine) => this.store.set({ engine })),
       // 保存失败要一直提醒，恢复了就收起来
-      this.backend.project.onSaveState((e) => {
-        if (e.error) this.notify('error', 'notice.saveFailed', { error: e.error, sticky: true })
-        else if (this.state.notices.some((n) => n.key === 'notice.saveFailed')) {
-          this.store.set((s) => ({ notices: s.notices.filter((n) => n.key !== 'notice.saveFailed') }))
-          this.notify('success', 'notice.saveRecovered')
-        }
-      }),
+      this.backend.project.onSaveState((e) => this.onSaveState(e)),
+      this.backend.app.onCloseRefused((unsaved) => this.askUnsaved('window', unsaved)),
     )
     void this.backend.app.engineInfo().then(
       (engine) => this.store.set({ engine }),
@@ -192,6 +217,7 @@ export class AppModel {
   dispose() {
     this.scanHandle?.cancel()
     for (const u of this.unsubscribe) u()
+    if (this.slowClose) clearTimeout(this.slowClose)
     // 界面出错时整个界面会撤下来，刚改的设置照样要写
     if (this.saveTimer) void this.saveNow()
   }
@@ -283,6 +309,82 @@ export class AppModel {
     await this.beforeClose()
     await this.marksDone()
     await (this.saveTimer ? this.saveNow() : this.saving)
+  }
+
+  // ---------- 没能存进硬盘的内容 ----------
+
+  /** 用户关窗口：写完界面这边的，外壳再写项目。外壳那边要很久时（盘没有回应）说一声，不然像是没点到 */
+  async windowClosing() {
+    await this.flush()
+    if (this.slowClose) clearTimeout(this.slowClose)
+    this.slowClose = setTimeout(() => {
+      if (!this.state.unsaved) this.notify('info', 'notice.closing', { sticky: true })
+    }, SLOW_CLOSE_MS)
+  }
+
+  private onSaveState({ projectId, error }: SaveStateEvent) {
+    const asking = this.state.unsaved?.items.some((i) => i.projectId === projectId)
+    if (error) {
+      // 正问着用户的不再另外提示
+      if (asking) return
+      const key = SAVE_FAILED_KEYS[error.code] ?? 'notice.saveFailed.other'
+      // 后端每隔两秒再试一次，每次失败都会来：原因没变就不动，免得读屏软件一遍遍地念
+      if (this.state.notices.some((n) => n.key === key)) return
+      this.dropSaveFailed()
+      this.notify('error', key, { sticky: true })
+      return
+    }
+    if (this.state.unsaved?.busy) return // 用户点了再试，结果由那边处理
+    if (this.dropSaveFailed() || asking) this.notify('success', 'notice.saveRecovered')
+    if (asking) {
+      this.store.set(({ unsaved: u }) => {
+        const items = u?.items.filter((i) => i.projectId !== projectId) ?? []
+        return { unsaved: u && items.length ? { ...u, items } : null }
+      })
+    }
+    if (this.kept.has(projectId) && !this.isOpen(projectId)) void this.letGo(projectId)
+  }
+
+  private dropSaveFailed(): boolean {
+    const kept = this.state.notices.filter((n) => !n.key.startsWith(SAVE_FAILED))
+    if (kept.length === this.state.notices.length) return false
+    this.store.set({ notices: kept })
+    return true
+  }
+
+  private askUnsaved(scope: UnsavedPrompt['scope'], unsaved: readonly Unsaved[], again = this.state.unsaved?.busy ?? false) {
+    if (this.slowClose) clearTimeout(this.slowClose)
+    this.dropSaveFailed()
+    this.store.set((s) => ({ notices: s.notices.filter((n) => n.key !== 'notice.closing') }))
+    const items = unsaved.map((u) => ({ ...u, project: this.summaries.get(u.projectId) ?? null }))
+    // 正问着窗口时又有项目关不掉：还是问窗口，窗口关掉时全都算上
+    const now = this.state.unsaved
+    const others = now ? now.items.filter((i) => !items.some((n) => n.projectId === i.projectId)) : []
+    this.store.set({ unsaved: { scope: now?.scope === 'window' ? 'window' : scope, items: scope === 'window' ? items : [...others, ...items], busy: false, again } })
+  }
+
+  /** 再写一次；`discard`：写不进去也关掉，这些内容就没了 */
+  async retryUnsaved(discard = false) {
+    const ask = this.state.unsaved
+    if (!ask || ask.busy) return
+    this.store.set({ unsaved: { ...ask, busy: true } })
+    if (ask.scope === 'window') {
+      // 关成了窗口就没了；没关成时 onCloseRefused 会再来
+      await this.backend.app.closeWindow(discard).catch(() => this.store.set({ unsaved: { ...ask, again: true } }))
+      return
+    }
+    const results = await Promise.all(ask.items.map((i) => this.release(i.projectId, discard)))
+    const left = results.filter((u) => u !== null)
+    this.store.set({ unsaved: null })
+    if (left.length) return this.askUnsaved('project', left, true)
+    this.dropSaveFailed()
+    if (discard) for (const id of ask.items.flatMap((i) => i.photoIds)) this.bumpThumb(id)
+    else this.notify('success', 'notice.saveRecovered')
+  }
+
+  /** 先不关：内容留在内存里，后端接着自动再试 */
+  keepUnsaved() {
+    if (!this.state.unsaved?.busy) this.store.set({ unsaved: null })
   }
 
   // ---------- 最近项目 ----------
@@ -458,7 +560,7 @@ export class AppModel {
   /** 过期的打开带回来的项目：等别的打开都走完，还是没人用就关掉 */
   private async discard(projectId: string) {
     while (this.openings.size) await Promise.allSettled(this.openings)
-    if (!this.isOpen(projectId) && !this.closing.has(projectId)) await this.release(projectId)
+    if (!this.isOpen(projectId) && !this.closing.has(projectId)) await this.letGo(projectId)
   }
 
   /** 正在关的都关完。选的是文件夹时不知道是哪个项目，只能都等（平时最多一个） */
@@ -476,7 +578,9 @@ export class AppModel {
     this.gridFocus = gridFocus
     this.scanHandle?.cancel()
     const previous = this.state.project
-    if (previous && !previous.closed && previous.summary.id !== summary.id) void this.release(previous.summary.id)
+    if (previous && !previous.closed && previous.summary.id !== summary.id) void this.letGo(previous.summary.id)
+    this.summaries.set(summary.id, summary)
+    this.kept.delete(summary.id)
     // 回了首页又进来：接着选中原来那一张
     const keep = previous?.closed && previous.summary.id === summary.id ? previous.selected : null
     this.store.set({ project: { summary, readOnly, photos: [], folders: [], parent, scan: 'scanning', scanError: null, selected: selected ?? keep, multi: [], closed: false } })
@@ -511,23 +615,29 @@ export class AppModel {
     })
   }
 
-  /** 后端放掉一个不再用的项目：先等没发完的修改发完；这期间又打开了它就不关 */
-  private async release(projectId: string) {
-    const done = this.closeNow(projectId).catch(() => {})
-    this.closing.set(projectId, done)
-    await done
-    if (this.closing.get(projectId) === done) this.closing.delete(projectId)
+  /** 放掉一个不再用的项目；有内容写不进去时它留着没关，问用户怎么办 */
+  private async letGo(projectId: string) {
+    const left = await this.release(projectId)
+    if (left) this.askUnsaved('project', [left])
   }
 
-  private async closeNow(projectId: string) {
+  /** 后端关掉项目：先等没发完的修改发完；这期间又打开了它就不关。返回没能写进去的内容 */
+  private async release(projectId: string, discard = false): Promise<Unsaved | null> {
+    // 没打开或已经关了的错误不影响界面
+    const run = this.closeNow(projectId, discard).catch(() => null)
+    const done = run.then(() => {})
+    this.closing.set(projectId, done)
+    const left = await run
+    if (this.closing.get(projectId) === done) this.closing.delete(projectId)
+    if (left) this.kept.add(projectId)
+    else this.kept.delete(projectId)
+    return left
+  }
+
+  private async closeNow(projectId: string, discard: boolean): Promise<Unsaved | null> {
     await this.beforeClose()
     await this.marksDone()
-    if (this.isOpen(projectId)) return
-    try {
-      await this.backend.project.close(projectId)
-    } catch {
-      // 没打开或已经关了，不影响界面
-    }
+    return this.isOpen(projectId) ? null : ((await this.backend.project.close(projectId, discard)) ?? null)
   }
 
   /** 回首页：停掉扫描，后端关掉项目（写盘、放掉项目锁）。侧栏还显示它，点回去时重新打开 */
@@ -536,7 +646,7 @@ export class AppModel {
     if (!p || p.closed) return
     this.scanHandle?.cancel()
     this.store.set({ project: { ...p, closed: true } })
-    void this.release(p.summary.id)
+    void this.letGo(p.summary.id)
   }
 
   /** 关掉项目并回首页，侧栏也不再显示它 */

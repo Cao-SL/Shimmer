@@ -166,6 +166,35 @@
       ],
       "type": "object"
     },
+    "CanvasRect": {
+      "additionalProperties": true,
+      "description": "画布范围：原图坐标里的矩形（左上角 + 宽高）。存在文档里，所以和其他对象一样保留不认识的字段。",
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
     "ChoiceOption": {
       "description": "一个选项。",
       "properties": {
@@ -918,7 +947,7 @@
       "description": "编辑文档。",
       "properties": {
         "canvas": {
-          "$ref": "#/$defs/Rect",
+          "$ref": "#/$defs/CanvasRect",
           "default": {
             "height": 1.0,
             "width": 1.0,
@@ -2598,7 +2627,8 @@
       ]
     },
     "Rect": {
-      "description": "原图坐标里的矩形（左上角 + 宽高）。",
+      "additionalProperties": false,
+      "description": "原图坐标里的矩形（左上角 + 宽高），只用作命令的参数，和命令一样拒绝多余的字段。\n存进文档的画布范围用 [`CanvasRect`]，那里不认识的字段要保留。",
       "properties": {
         "height": {
           "format": "double",

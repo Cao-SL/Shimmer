@@ -1,0 +1,15 @@
+{
+  "depth": 8,
+  "description": "Nikon Z fc，默认观感（无调整，拍摄白平衡），长边 1024",
+  "id": "samples/nikon-zfc-lossless",
+  "render_version": 3,
+  "size": [
+    1024,
+    682
+  ],
+  "tolerance": {
+    "max_abs_8bit": 4.0,
+    "mean_de": 0.3,
+    "min_ssim": 0.99
+  }
+}

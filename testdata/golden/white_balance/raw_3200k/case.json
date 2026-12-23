@@ -2,7 +2,7 @@
   "depth": 16,
   "description": "色卡当 RAW，3200 K、色调 0",
   "id": "white_balance/raw_3200k",
-  "render_version": 2,
+  "render_version": 3,
   "size": [
     256,
     161

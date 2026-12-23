@@ -3,9 +3,9 @@ mod common;
 
 use common::{TempDir, bytes, make_photo_folder, snapshot, within};
 use shimmer_io::{
-    EntryKind, ErrorKind, Fs, FsConfig, Opts, PhotoState, ScanEvent, ScanOptions, SourcePath, SourceReader, ThumbCache,
-    ThumbFormat, Thumbnail, ThumbnailDecoder, WritableRoot,
-    backend::fault::{BackendOp, FaultBackend},
+    EntryKind, ErrorKind, Fs, FsConfig, Opts, PhotoState, ScanControl, ScanEvent, ScanOptions, SourcePath,
+    SourceReader, ThumbCache, ThumbFormat, Thumbnail, ThumbnailDecoder, WritableRoot,
+    backend::fault::{BackendOp, Fault, FaultBackend, Rule},
 };
 use std::{
     path::Path,
@@ -227,7 +227,10 @@ fn 一万个文件_一秒内给出第一批_可暂停和取消() {
     assert_eq!((total, videos, photos), (9000, 1000, 7000));
     assert!(fb.accesses().iter().all(|a| a.op != BackendOp::OpenRead));
 
-    // 暂停：暂停后不再有新批次；继续后能走完
+    // 暂停：暂停后不再有新批次；继续后能走完。列到 1000 项以后每项慢 20 毫秒：剩下的要三分钟才列得完，
+    // 所以"暂停时还没列完"是确定的，不靠主线程抢在扫描线程前面
+    let slow = || Rule::new(Fault::Delay(Duration::from_millis(20))).ops(&[BackendOp::ReadDirNext]).after(1000);
+    fb.add_rule(slow());
     let mut scan = fs.scan_folder(&SourcePath::new(dir.path()), ScanOptions { batch: 100, ..ScanOptions::default() });
     let ctl = scan.control();
     let mut got = 0;
@@ -245,6 +248,7 @@ fn 一万个文件_一秒内给出第一批_可暂停和取消() {
     std::thread::sleep(Duration::from_millis(300));
     assert!(scan.next_event(Duration::from_millis(300)).is_none(), "暂停期间不应有新批次");
     assert!(paused_at < 9000);
+    fb.clear_rules();
     ctl.resume();
     let mut done = false;
     while !done {
@@ -257,18 +261,37 @@ fn 一万个文件_一秒内给出第一批_可暂停和取消() {
     }
     assert_eq!(got, 9000);
 
-    // 取消
+    // 取消：列到一半时取消。同样靠放慢保证取消时一定没列完，所以结束事件只能是"已取消"
+    fb.add_rule(slow());
+    fb.clear_accesses();
     let mut scan = fs.scan_folder(&SourcePath::new(dir.path()), ScanOptions { batch: 10, ..ScanOptions::default() });
+    let mut got = 0;
+    while got == 0 {
+        if let Some(ScanEvent::Batch(b)) = scan.next_event(Duration::from_millis(50)) {
+            got += b.len();
+        }
+    }
     scan.control().cancel();
     let ended = within(Duration::from_secs(2), || {
         loop {
             match scan.next_event(Duration::from_millis(50)) {
-                Some(ScanEvent::Batch(_)) | None => {}
+                Some(ScanEvent::Batch(b)) => got += b.len(),
+                None => {}
                 Some(e) => break e,
             }
         }
     });
-    assert!(matches!(ended, ScanEvent::Cancelled | ScanEvent::Finished { .. }), "{ended:?}");
+    assert!(matches!(ended, ScanEvent::Cancelled), "{ended:?}");
+    // 后台也真的停下了：没有接着把目录列完
+    let listed = fb.accesses().iter().filter(|a| a.op == BackendOp::ReadDirNext).count();
+    assert!(got < 9000 && listed < 10_000, "送出 {got}，列了 {listed}");
+
+    // 开始之前就取消了：一批都不送
+    let ctl = ScanControl::new();
+    ctl.cancel();
+    let mut scan = fs.scan_folder_with(&SourcePath::new(dir.path()), ScanOptions::default(), ctl);
+    let first = within(Duration::from_secs(2), || scan.next_event(Duration::from_secs(2)));
+    assert!(matches!(first, Some(ScanEvent::Cancelled)), "{first:?}");
 }
 
 #[test]

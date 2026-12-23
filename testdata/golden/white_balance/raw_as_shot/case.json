@@ -2,7 +2,7 @@
   "depth": 16,
   "description": "色卡当 RAW（拍摄时 5000 K），拍摄白平衡 + 基础观感曲线",
   "id": "white_balance/raw_as_shot",
-  "render_version": 2,
+  "render_version": 3,
   "size": [
     256,
     161

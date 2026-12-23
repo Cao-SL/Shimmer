@@ -110,6 +110,16 @@ export interface SaveStateEvent {
   readonly error: ShimmerError | null
 }
 
+/** 关项目、关窗口时没能写进硬盘的内容（外壳的 notSaved）。这时项目还开着，内容还在内存里 */
+export interface Unsaved {
+  readonly projectId: string
+  /** 项目描述没写进去：星级、旗标、修法名称 */
+  readonly marks: boolean
+  /** 修改没写进去的照片 */
+  readonly photoIds: readonly string[]
+  readonly error: ShimmerError
+}
+
 /** 浏览时照片状态变了（被删除、恢复、换了内容） */
 export interface PhotoStatusEvent {
   readonly projectId: string

@@ -304,7 +304,11 @@ impl FsBackend for FaultBackend {
     }
 
     fn try_lock(&self, path: &Path) -> io::Result<TryLock> {
-        self.enter(BackendOp::Lock, path)?;
+        match self.enter(BackendOp::Lock, path) {
+            // 与真实底层一样：文件系统不支持加锁不算错误，由上层改用心跳
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => return Ok(TryLock::Unsupported),
+            r => r?,
+        };
         self.inner.try_lock(path)
     }
 }

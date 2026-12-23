@@ -315,8 +315,13 @@
   border: var(--border-width) solid var(--color-border-subtle);
 }
 
+/* 前面的图标和文字隔开一些，后面几个按钮挨着 */
 .item > .icon {
-  color: var(--color-text-tertiary);
+  margin-right: var(--space-1);
+}
+
+.item.is-off > .icon {
+  opacity: var(--opacity-disabled);
 }
 
 .item-text {

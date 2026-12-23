@@ -2,7 +2,7 @@
   "depth": 16,
   "description": "色卡当 RAW，7500 K、色调 0",
   "id": "white_balance/raw_7500k",
-  "render_version": 2,
+  "render_version": 3,
   "size": [
     256,
     161

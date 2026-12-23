@@ -10,7 +10,8 @@ use crate::{
     sharpen::Kernel,
 };
 use shimmer_core::{
-    output::{OutputSpace, OutputTransform},
+    color::{self, Mat3},
+    output::{NeutralLook, OutputSpace, OutputTransform},
     pipeline::{Prepared, apply_layers, look},
     source::{Pyramid, Region},
 };
@@ -55,10 +56,41 @@ impl RowBuf {
     }
 }
 
+/// RAW 的显示曲线怎么加。曲线的结果是**目标空间**的线性值，而缩放和锐化在工作空间里做。
+enum Look {
+    /// 不是 RAW，没有曲线
+    None,
+    /// 尺寸不变、不锐化：留到编码时由内核一起做，与预览逐位相同
+    AtEncode(NeutralLook),
+    /// 要缩放或锐化：先加曲线，再用同一个矩阵的逆换回工作空间，后面各步与不是 RAW 的图一样
+    Early { look: NeutralLook, to: Mat3, back: Mat3 },
+}
+
+impl Look {
+    fn new(look: Option<NeutralLook>, transform: &OutputTransform, untouched: bool) -> Self {
+        let Some(look) = look else { return Self::None };
+        if untouched {
+            return Self::AtEncode(look);
+        }
+        let to = transform.tables().1.map(|r| [r[0], r[1], r[2]]);
+        let back = color::inverse(&color::to_f64(&to)).expect("内置色彩空间的矩阵都可逆");
+        Self::Early { look, to, back: color::to_f32(&back) }
+    }
+
+    #[inline(always)]
+    fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
+        let Self::Early { look, to, back } = self else { return rgb };
+        // 非数当 0，同内核
+        let rgb = rgb.map(|v| if v.is_nan() { 0.0 } else { v.clamp(-1e30, 1e30) });
+        color::apply(back, look.apply(rgb, color::apply(to, rgb)))
+    }
+}
+
 pub struct Renderer<'a> {
     pyramid: &'a Pyramid,
     prep: &'a Prepared,
     transform: OutputTransform,
+    look: Look,
     width: u32,
     height: u32,
     /// 横向、纵向的权重；尺寸不变时没有
@@ -89,14 +121,17 @@ impl<'a> Renderer<'a> {
         let (width, height) = size;
         let scale =
             (size != (s.width, s.height)).then(|| (Weights::new(s.width, width), Weights::new(s.height, height)));
+        let kernel = Kernel::new(sharpen, width.max(height));
+        let transform = OutputTransform::builtin(space);
         Self {
             pyramid,
             prep,
-            transform: OutputTransform::builtin(space),
+            look: Look::new(look(prep), &transform, scale.is_none() && kernel.is_none()),
+            transform,
             width,
             height,
             scale,
-            kernel: Kernel::new(sharpen, width.max(height)),
+            kernel,
             source: RowBuf::new(),
             sized: RowBuf::new(),
             ready: Vec::new(),
@@ -116,15 +151,15 @@ impl<'a> Renderer<'a> {
         let region = Region { x: 0.0, y: y as f32 / s.height as f32, w: 1.0, h: (y1 - y) as f32 / s.height as f32 };
         apply_layers(self.prep, 0, &mut plane, region);
         let mut rows: Vec<Vec<[f32; 3]>> = vec![Vec::new(); (y1 - y) as usize];
-        let (prep, scale, width) = (self.prep, &self.scale, self.width as usize);
+        let (look, scale, width) = (&self.look, &self.scale, self.width as usize);
         let sw = s.width as usize;
         let fill = |y0: usize, part: &mut [Vec<[f32; 3]>]| {
             for (i, out) in part.iter_mut().enumerate() {
                 let line: Vec<[f32; 3]> = plane.data[(y0 + i) * sw..(y0 + i + 1) * sw]
                     .iter()
                     .map(|p| {
-                        let c = look(prep, [p[0], p[1], p[2]]);
-                        // 导出的文件没有透明度：透明的地方衬白底
+                        let c = look.apply([p[0], p[1], p[2]]);
+                        // 导出的文件没有透明度：透明的地方衬白底（RAW 都不透明，不会碰到还没加的曲线）
                         let a = p[3].clamp(0.0, 1.0);
                         if a >= 1.0 { c } else { c.map(|v| v * a + (1.0 - a)) }
                     })
@@ -235,7 +270,8 @@ impl<'a> Renderer<'a> {
             }
         };
         let transform = &self.transform;
-        parallel_rows(&mut out, width, |_, part| part.iter_mut().for_each(|p| *p = transform.encode(*p)));
+        let late = if let Look::AtEncode(l) = &self.look { Some(l) } else { None };
+        parallel_rows(&mut out, width, |_, part| part.iter_mut().for_each(|p| *p = transform.encode_look(*p, late)));
         self.ready = out;
         self.taken = 0;
         self.next = y1;

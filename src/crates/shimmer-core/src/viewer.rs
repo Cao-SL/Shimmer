@@ -199,7 +199,7 @@ impl PhotoViewer {
                 }
                 Metric::MeanColor => {
                     let s = stats.get_or_insert_with(|| measure::stats(&linear, &encoded, 0, 0, width, height));
-                    let e = self.srgb.encode(look(&prep, s.mean_linear));
+                    let e = self.srgb.encode_look(s.mean_linear, look(&prep).as_ref());
                     let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
                     out.mean_color =
                         Some(MeanColor { linear: s.mean_linear.map(f64::from), srgb8: [q(e[0]), q(e[1]), q(e[2])] });
@@ -225,7 +225,7 @@ fn staged<'a>(document: &'a EditDocument, stage: &'a Stage) -> (Cow<'a, EditDocu
         Stage::Original => {
             let mut original = EditDocument::new();
             original.geometry = document.geometry.clone();
-            original.canvas = document.canvas;
+            original.canvas = document.canvas.clone();
             (Cow::Owned(original), None)
         }
     }

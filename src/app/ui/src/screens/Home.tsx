@@ -130,13 +130,18 @@ function Location({ summary }: { summary: ProjectSummary }) {
     return (
       <>
         <Icon.offline />
-        <span className="ellipsis">{t('home.offline')}</span>
+        <span className="ellipsis" title={t('home.offlineHint')}>
+          {t('home.offline')}
+        </span>
       </>
     )
+  const label = summary.kind === 'loose' ? t('home.looseLocation') : summary.locationLabel
   return (
     <>
-      {summary.storage === 'shared' ? <Icon.folder /> : <Icon.local />}
-      <span className="ellipsis" data-user="">{summary.kind === 'loose' ? t('home.looseLocation') : summary.locationLabel}</span>
+      {summary.storage === 'shared' ? <Icon.shared /> : <Icon.local />}
+      <span className="ellipsis" title={label} data-user="" data-user-attr="">
+        {label}
+      </span>
     </>
   )
 }

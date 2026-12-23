@@ -5,8 +5,8 @@
 //!   原样保留并列进 [`DocumentReport::unknown`]，渲染时跳过并提示用户。
 
 use crate::document::{
-    AssetRef, BASE_LAYER_ID, Crop, DevelopSettings, EditDocument, Layer, LayerContent, Mask, MaskShape, Operation,
-    OutputGeometry, PixelContent, Point, Rect, WhiteBalanceMode,
+    AssetRef, BASE_LAYER_ID, BlendMode, Crop, DevelopSettings, EditDocument, Layer, LayerContent, Mask, MaskShape,
+    Operation, OutputGeometry, PixelContent, Point, Rect, WhiteBalanceMode,
 };
 use crate::error::{CommandError, ErrorCode, Warning};
 use crate::registry::{Registry, TargetRule};
@@ -393,9 +393,21 @@ pub fn check_document(registry: &Registry, doc: &EditDocument) -> DocumentReport
                         .with_field("layers[0]"),
                 );
             }
+            // 契约"编辑文档"第 3 节规则 1。不认识的混合模式也不是 normal，同样违反。
+            for (wrong, what, field) in [
+                (base.opacity != 1.0, "不透明度", "opacity"),
+                (base.blend_mode != BlendMode::Normal, "混合模式", "blendMode"),
+            ] {
+                if wrong {
+                    problem(
+                        CommandError::new(ErrorCode::InvalidDocument, format!("基础调整图层不能改{what}"))
+                            .with_field(format!("layers[0].{field}")),
+                    );
+                }
+            }
         }
     }
-    if let Err(e) = check_rect(&doc.canvas, "canvas") {
+    if let Err(e) = check_rect(&doc.canvas.rect(), "canvas") {
         problem(e);
     }
     if let Err(e) = check_develop(&doc.develop) {
@@ -412,6 +424,8 @@ pub fn check_document(registry: &Registry, doc: &EditDocument) -> DocumentReport
         );
     }
 
+    // 图层和操作共用一个编号空间：操作也不能用任何图层的编号。
+    let all_layer_ids: BTreeSet<&str> = doc.layers.iter().map(|l| l.id.as_str()).collect();
     let mut layer_ids = BTreeSet::new();
     let mut op_ids = BTreeSet::new();
     let mut unknown = Vec::new();
@@ -459,7 +473,7 @@ pub fn check_document(registry: &Registry, doc: &EditDocument) -> DocumentReport
         // 共有属性里不认识的取值不算违规（已列入 unknown），其余照常检查。
         let mut shell = layer.clone();
         if !shell.blend_mode.is_known() {
-            shell.blend_mode = crate::document::BlendMode::Normal;
+            shell.blend_mode = BlendMode::Normal;
         }
         if let Some(mask) = &mut shell.mask {
             mask.parts.retain(|p| p.shape.known().is_some());
@@ -475,6 +489,11 @@ pub fn check_document(registry: &Registry, doc: &EditDocument) -> DocumentReport
             if !op_ids.insert(op.id.as_str()) {
                 problem(
                     CommandError::new(ErrorCode::DuplicateId, format!("操作编号 {} 重复", op.id))
+                        .with_field(field.clone()),
+                );
+            } else if all_layer_ids.contains(op.id.as_str()) {
+                problem(
+                    CommandError::new(ErrorCode::DuplicateId, format!("操作编号 {} 与图层编号相同", op.id))
                         .with_field(field.clone()),
                 );
             }

@@ -9,7 +9,7 @@ import type { FolderItem, PhotoItem, PhotoFlag } from '../contract/project.ts'
 import { filterSort, gridLayout, moveIndex, sortFolders, visibleRows } from '../model/grid.ts'
 import { type FlagFilter, type SortKey, THUMB_SIZES } from '../model/settings.ts'
 import { shortcutById, shortcutText } from '../shortcuts.ts'
-import { Banner, Button, EmptyState, FlagView, IconButton, Select, Spinner, Stars, cx } from '../ui/controls.tsx'
+import { Banner, Button, EmptyState, FlagToggle, FlagView, IconButton, Select, Spinner, Stars, cx } from '../ui/controls.tsx'
 import { useApp, useServices } from '../ui/context.tsx'
 import { tokenPx, useElementSize, useShortcuts } from '../ui/hooks.ts'
 import { Icon } from '../ui/icons.tsx'
@@ -413,7 +413,10 @@ function Cell({
       data-photo={photo.id}
       data-user-attr=""
       onPointerDown={onSelect}
-      onDoubleClick={onOpen}
+      // 连着点星级、旗标不是双击照片
+      onDoubleClick={(e) => {
+        if (!(e.target as Element).closest('button')) onOpen()
+      }}
     >
       <div className="thumb">
         <Thumb projectId={projectId} photo={photo} edge={edge} />
@@ -439,8 +442,17 @@ function Cell({
         </span>
         {isPhoto && (
           <>
-            {readOnly ? <Stars value={photo.rating} compact /> : <Stars value={photo.rating} focusable={false} compact onChange={(n) => void app.setRating(photo.id, n)} />}
-            <FlagView flag={photo.flag} />
+            {readOnly ? (
+              <>
+                <Stars value={photo.rating} compact />
+                <FlagView flag={photo.flag} />
+              </>
+            ) : (
+              <>
+                <Stars value={photo.rating} focusable={false} compact onChange={(n) => void app.setRating(photo.id, n)} />
+                <FlagToggle flag={photo.flag} onChange={(f) => void app.setFlag(photo.id, f)} />
+              </>
+            )}
           </>
         )}
       </div>
