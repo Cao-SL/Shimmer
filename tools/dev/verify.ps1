@@ -157,7 +157,23 @@ function Add-Step {
 }
 
 Add-Step 'ui-deps' @('src/app/ui/package.json', 'src/app/ui/pnpm-lock.yaml') {
-    param($log) Invoke-Logged $log 'pnpm' @('--dir', $ui, 'install', '--frozen-lockfile')
+    param($log)
+    # node_modules 是用别的 pnpm 仓库目录装的时，pnpm 会先问"要不要删掉重装"。标准输入是空的它就以 0 退出，
+    # 什么也没核对，这一步却显示通过（2026-12-23 在几个早建的工作树上发现）。所以不让它问，直接按锁文件重装
+    # （node_modules 是可再生的）；装完再核对它连着的确实是这次用的仓库目录，免得以后换了问法又空过。
+    Invoke-Logged $log 'pnpm' @('--dir', $ui, 'install', '--frozen-lockfile', '--config.confirmModulesPurge=false')
+    $modules = Join-Path (Join-Path $ui 'node_modules') '.modules.yaml'
+    if (-not (Test-Path $modules)) { throw "界面依赖没有装上：找不到 $modules" }
+    if ($env:npm_config_store_dir) {
+        $got = ''
+        foreach ($line in (Get-Content $modules -Encoding utf8)) {
+            if ($line -match '^storeDir:\s*(.+)$') { $got = $Matches[1].Trim().Trim('"', "'"); break }
+        }
+        $want = ($env:npm_config_store_dir -replace '[\\/]+', '/').TrimEnd('/')
+        if (-not ($got -replace '[\\/]+', '/').StartsWith($want, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "界面依赖连着的 pnpm 仓库目录不是这次用的：实际是 '$got'，应当在 '$($env:npm_config_store_dir)' 下面"
+        }
+    }
 } -Ready { Test-Path (Join-Path $ui 'node_modules\.modules.yaml') }
 
 Add-Step 'tokens' @('src/app/ui/tokens', 'src/app/src-tauri/src/tokens.rs') {
@@ -226,7 +242,11 @@ if ($Mode -eq 'quick') {
     }
 } else {
     Add-Step 'rust-test' (@('src', 'tests', 'tools/dev/net-check') + $uiAll) {
-        param($log) Invoke-Logged $log 'cargo' @('test', '--manifest-path', $manifest, '--workspace', '--locked')
+        param($log)
+        $testArgs = @('test', '--manifest-path', $manifest, '--workspace', '--locked')
+        # 自动构建里一个测试程序失败后接着跑完其余的：macOS 只能在 GitHub 上跑，一次要看到全部失败，不然修一个才露出下一个
+        if ($Mode -eq 'ci') { $testArgs += '--no-fail-fast' }
+        Invoke-Logged $log 'cargo' $testArgs
     }
 }
 
@@ -296,6 +316,11 @@ $summary = [ordered]@{ mode = $Mode; branch = $branch; seconds = $total; failed 
 [IO.File]::WriteAllText((Join-Path $logDir 'summary.json'), ($summary | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
 if ($failed) {
     Write-Host "验证失败（$Mode，$total 秒）：$failed。日志：$logDir"
+    exit 1
+}
+# 一个检查都没轮到（-Only 写错了名字，或者把几个名字连成了一个字符串）不能算通过
+if ($results.Count -eq 0) {
+    Write-Host "验证失败（$Mode）：没有任何检查被选中。-Only 是 '$($Only -join "', '")'；可用的名字：$(($steps | ForEach-Object { $_.Name }) -join '、')"
     exit 1
 }
 Write-Host "验证通过（$Mode，$total 秒）。日志：$logDir"
