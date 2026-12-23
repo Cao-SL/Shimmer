@@ -325,15 +325,18 @@
 
 ## 9. 静态检查的例外
 
+检查只跳过 `#[cfg(test)]` 的 `mod … { … }` 块本身，块前后的代码、`#[cfg(test)]` 的单个函数都照查。
+能只豁免几行的就按整行内容豁免，同一个文件里其他代码照查；清单里的文件或行不再用到时检查也会失败，提醒删掉。
+按行匹配，`Path::exists()` 这类挂在路径上的方法、起了别名的写法查不出来。
 `src/crates/shimmer-io/tests/fs_access_static.rs` 里的例外清单：
 
-| 文件 | 理由 |
-|---|---|
-| `crates/shimmer-io/src/backend/std_fs.rs` | 访问层的底层，唯一入口 |
-| `crates/shimmer-platform/src/logging.rs` | N04 的日志，写程序自己的日志目录，早于访问层；待迁移 |
-| `crates/shimmer-platform/src/window.rs` | N04 建 WebView2 数据目录；待迁移 |
-| `app/src-tauri/src/main.rs` | N04 性能测试模式写结果文件；待迁移 |
-| `crates/shimmer-contract/src/generate.rs` | N05 的 contract-gen 开发工具读写仓库里生成的 schema 和 TypeScript 文件，不在产品运行路径上；契约包不依赖 `shimmer-io`。已报给 N05：最好挪出产品库 |
+| 文件 | 范围 | 理由 |
+|---|---|---|
+| `crates/shimmer-io/src/backend/std_fs.rs` | 整个文件 | 访问层的底层，唯一入口 |
+| `crates/shimmer-platform/src/logging.rs` | 整个文件 | N04 的日志，写程序自己的日志目录，早于访问层；待迁移 |
+| `crates/shimmer-platform/src/window.rs` | 一行 | N04 建 WebView2 数据目录；待迁移 |
+| `app/src-tauri/src/main.rs` | 一行 | N04 性能测试模式（发布的安装包不开）写结果文件；待迁移 |
+| `crates/shimmer-contract/src/generate.rs` | 整个文件 | N05 的 contract-gen 开发工具读写仓库里生成的 schema 和 TypeScript 文件，不在产品运行路径上；契约包不依赖 `shimmer-io`。已报给 N05：最好挪出产品库 |
 
 ## 10. 契约里还缺的（已报给 N05）
 
