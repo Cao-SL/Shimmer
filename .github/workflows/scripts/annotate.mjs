@@ -39,12 +39,27 @@ function send(kind, parts) {
 
 if (level === "failure") {
   const bad = /\berror\b|\bfatal\b|FAILED|panicked|错误|失败|不通过/i;
+  // 通过的测试不算报错：名字里带"错误""失败"的测试、"0 failed"的小结都会被上面的规则误中
+  const fine = /^test .* \.\.\. (ok|ignored)\b|^test result: ok\./;
   const picked = [];
   lines.forEach((l, i) => {
-    if (bad.test(l)) picked.push(...lines.slice(i, i + 4));
+    if (bad.test(l) && !fine.test(l)) picked.push(...lines.slice(i, i + 4));
   });
   const first = chunks([...new Set(picked)])[0];
   if (first) emit("error", `${title}：报错行`, first);
+  // 测试程序异常退出（崩溃）时，把它从开始到退出的输出整段发出来：哪些测试已经跑完，剩下的就是嫌疑
+  const crashed = /process didn't exit successfully|test exited abnormally/;
+  const blocks = [];
+  lines.forEach((l, i) => {
+    if (!crashed.test(l)) return;
+    let from = i;
+    while (from > 0 && !/^\s*Running /.test(lines[from])) from--;
+    if (!blocks.some((b) => b[0] === from)) blocks.push([from, Math.min(lines.length, i + 3)]);
+  });
+  blocks.slice(0, 2).forEach(([from, to]) => {
+    const parts = chunks(lines.slice(from, to)).slice(-3);
+    parts.forEach((p, i) => emit("error", `${title}：异常退出的测试程序（${i + 1}/${parts.length}）`, p));
+  });
   send("error", chunks(lines.slice(-90)).slice(-3));
 } else {
   // JSON 去掉空白后按长度切，省注解条数；拼起来就是完整内容
