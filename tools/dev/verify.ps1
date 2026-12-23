@@ -125,6 +125,9 @@ function Save-Cache {
 # ---------- 检查项 ----------
 $rustCommon = @('src/Cargo.toml', 'src/Cargo.lock', 'rustfmt.toml')
 $uiAll = @('src/app/ui')
+# 测试会读、但不在任何包目录里的文件：金样和样张（testdata）、契约的 schema 和示例。不算进输入的话，
+# 只改了参考图或契约示例时 quick 档会当成没变而跳过测试（2026-12-23 合入前审查发现）。目录不存在时不影响。
+$rustTestData = @('testdata', 'docs/03-规范/契约')
 
 # Rust 包和它依赖的本仓库内的包所在目录，用于 quick 档按包判断是否受影响
 function Get-RustPackages {
@@ -143,7 +146,7 @@ function Get-RustPackages {
                 foreach ($d in $q.dependencies) { if ($d.PSObject.Properties['path'] -and $d.path -and $byName.ContainsKey($d.name)) { $queue.Enqueue($byName[$d.name]) } }
             }
         }
-        $inputs = @($dirs) + $rustCommon
+        $inputs = @($dirs) + $rustCommon + $rustTestData
         # 应用外壳把界面构建结果编进可执行文件
         if ($p.name -eq 'shimmer') { $inputs += $uiAll }
         [pscustomobject]@{ Name = $p.name; Inputs = $inputs }
@@ -235,7 +238,7 @@ if ($Mode -eq 'quick') {
         Add-Step "rust-test:$name" $p.Inputs ([scriptblock]::Create("param(`$log) Invoke-Logged `$log 'cargo' @('test', '--manifest-path', `$manifest, '--locked', '-p', '$name')"))
     }
 } else {
-    Add-Step 'rust-test' (@('src', 'tests', 'tools/dev/net-check') + $uiAll) {
+    Add-Step 'rust-test' (@('src', 'tests', 'tools/dev/net-check') + $uiAll + $rustTestData) {
         param($log)
         $testArgs = @('test', '--manifest-path', $manifest, '--workspace', '--locked')
         # 自动构建里一个测试程序失败后接着跑完其余的：macOS 只能在 GitHub 上跑，一次要看到全部失败，不然修一个才露出下一个
