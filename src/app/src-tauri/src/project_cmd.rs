@@ -659,7 +659,16 @@ pub fn projects_dir<R: Runtime>(app: &AppHandle<R>, data: &DataDirs, explicit_da
     }
 }
 
-/// 在应用启动时调用：建立文件访问层（装上平台的错误码表）、项目库和缩略图缓存，
+/// 文件访问层的设置：装上平台的系统错误码表和"隐藏"属性的判断
+fn fs_config() -> FsConfig {
+    FsConfig {
+        os_error_classifier: Some(shimmer_platform::fs_errors::classify_os_error),
+        hidden_attribute: Some(shimmer_platform::fs_attrs::is_hidden),
+        ..FsConfig::default()
+    }
+}
+
+/// 在应用启动时调用：建立文件访问层（见 [`fs_config`]）、项目库和缩略图缓存，
 /// 并把按照片和修法找文档的实现装到 `edit_command` 上。
 pub fn manage<R: Runtime>(
     app: &App<R>,
@@ -667,10 +676,7 @@ pub fn manage<R: Runtime>(
     explicit_data_dir: bool,
     renderer: Option<AdapterChoice>,
 ) -> anyhow::Result<()> {
-    let fs = Fs::new(FsConfig {
-        os_error_classifier: Some(shimmer_platform::fs_errors::classify_os_error),
-        ..FsConfig::default()
-    });
+    let fs = Fs::new(fs_config());
     // 本机的设置和记录用单独的文件访问层，原因见 local.rs
     let local = Arc::new(LocalStore::open(Fs::new(fs.config().clone()), &data.root));
     let projects_dir = local.projects_dir().unwrap_or_else(|| projects_dir(app.handle(), data, explicit_data_dir));
@@ -1152,7 +1158,7 @@ mod tests {
     /// 接了本机记录的一套；同一个目录可以建第二套，相当于关掉重开
     fn hub_with_local(dir: &Path) -> Arc<Hub> {
         std::fs::create_dir_all(dir.join("data")).unwrap();
-        let fs = Fs::new(FsConfig::default());
+        let fs = Fs::new(fs_config());
         let local = Arc::new(LocalStore::open(Fs::new(FsConfig::default()), &dir.join("data")));
         let cache = ThumbCache::new(fs.clone(), WritableRoot::cache(dir.join("cache"))).unwrap();
         let lib = Library::new(fs, LibraryConfig::new(dir.join("projects"), "test"));
@@ -1224,6 +1230,46 @@ mod tests {
         assert_eq!(packages(), 3, "来回走不再多建");
         h.close_all();
         assert_eq!(snapshot(&top), before, "照片文件夹一个字节都没变、一个文件都没多");
+    }
+
+    #[test]
+    fn 隐藏的文件夹和项目包不列成子文件夹_自己直接选仍能打开() {
+        let dir = TempDir::new("cmd-hidden");
+        fake_photos(&dir.0);
+        let top = dir.0.join("photos");
+        let (dot, plain) = (top.join(".隐藏的"), top.join("普通的"));
+        for d in [&dot, &plain, &top.join("空壳.shimmer")] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::copy(top.join("IMG_0001.jpg"), dot.join("A.jpg")).unwrap();
+        let mut direct = vec![dot];
+        if cfg!(windows) {
+            let hidden = top.join("藏起来的");
+            std::fs::create_dir_all(&hidden).unwrap();
+            std::fs::copy(top.join("IMG_0002.jpg"), hidden.join("B.jpg")).unwrap();
+            assert!(std::process::Command::new("attrib").arg("+h").arg(&hidden).status().unwrap().success());
+            direct.push(hidden);
+        }
+        let before = snapshot(&top);
+
+        let h = hub_with_local(&dir.0);
+        let a = h.open_folder(&h.issue_token(top.clone())).unwrap();
+        let (folders, photos) = scan_folders(&h, &a.id);
+        assert_eq!(folders.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["普通的"]);
+        assert_eq!(photos, 2);
+        for d in direct {
+            let p = h.open_folder(&h.issue_token(d)).unwrap();
+            assert_eq!(scan_folders(&h, &p.id).1, 1, "自己选的照常打开、列出里面的照片");
+            assert!(h.parent_folder(&p.id).is_some(), "上一层打开过，照常能回去");
+        }
+        h.close_all();
+        assert_eq!(snapshot(&top), before, "照片文件夹没有变");
+
+        // 直接选一个项目包：打开的就是那个项目
+        let h = hub_with_local(&dir.0);
+        let package = h.local.as_ref().unwrap().known(&a.id).unwrap().package;
+        assert_eq!(h.open_folder(&h.issue_token(package)).unwrap().id, a.id);
+        h.close_all();
     }
 
     #[test]

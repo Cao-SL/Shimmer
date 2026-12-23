@@ -11,7 +11,11 @@ use std::{io, path::Path, time::SystemTime};
 pub mod fault;
 mod std_fs;
 
-pub use std_fs::StdBackend;
+pub use std_fs::{EntryMetadata, StdBackend};
+
+/// 看目录里一项的原始元数据，判断系统有没有把它标成隐藏（Windows 的"隐藏"属性）。只看已经拿到的元数据，不碰磁盘。
+/// 平台各自的实现在 `shimmer-platform` 里，由应用在启动时装上（[`crate::FsConfig::hidden_attribute`]）。
+pub type HiddenAttribute = fn(&EntryMetadata) -> bool;
 
 /// 目录里一项的种类。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,6 +33,8 @@ pub struct RawEntry {
     pub kind: RawKind,
     pub size: Option<u64>,
     pub modified: Option<SystemTime>,
+    /// 系统给的原始元数据，也来自列目录本身。这里不解释，由平台的函数看（例如 [`HiddenAttribute`]）
+    pub os_meta: Option<EntryMetadata>,
 }
 
 /// 文件的元数据。

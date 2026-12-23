@@ -132,6 +132,58 @@ fn 扫描分类_忽略附属文件_不读视频和其他文件的内容() {
     assert!(fb.accesses().iter().all(|a| !(a.op == BackendOp::OpenRead && a.path.ends_with("C0001.MP4"))));
 }
 
+/// 扫描一个文件夹，返回（子文件夹的名字，其他项的名字，被忽略的项数），都按名字排好；顺便核对扫描没有多碰磁盘
+fn listed(dir: &Path, cfg: FsConfig) -> (Vec<String>, Vec<String>, usize) {
+    let fb = Arc::new(FaultBackend::default());
+    let fs = Fs::with_backend(fb.clone(), cfg);
+    let (entries, ignored) = fs.scan_folder(&SourcePath::new(dir), ScanOptions::default()).collect().unwrap();
+    assert!(
+        fb.accesses().iter().all(|a| matches!(a.op, BackendOp::ReadDir | BackendOp::ReadDirNext)),
+        "只列目录，不为每一项另外访问：{:?}",
+        fb.accesses()
+    );
+    let (folders, files): (Vec<_>, Vec<_>) = entries.into_iter().partition(|e| e.kind == EntryKind::Folder);
+    let names = |v: Vec<shimmer_io::ScanEntry>| {
+        let mut n: Vec<_> = v.into_iter().map(|e| e.name).collect();
+        n.sort();
+        n
+    };
+    (names(folders), names(files), ignored)
+}
+
+#[test]
+fn 点开头的文件夹和项目包不列成子文件夹_照片文件照旧() {
+    let dir = TempDir::new("skip-names");
+    for d in [".git", ".隐藏的", "旧项目.shimmer", "OLD.SHIMMER", "a", "b.2026", "shimmer"] {
+        std::fs::create_dir(dir.path().join(d)).unwrap();
+    }
+    // 规则只管文件夹：点开头的照片、名字像项目包的文件照旧列出
+    for f in [".hidden.jpg", "file.shimmer", "x.jpg"] {
+        std::fs::write(dir.path().join(f), b"x").unwrap();
+    }
+    let (folders, files, ignored) = listed(dir.path(), FsConfig::default());
+    assert_eq!(folders, ["a", "b.2026", "shimmer"]);
+    assert_eq!(files, [".hidden.jpg", "file.shimmer", "x.jpg"]);
+    assert_eq!(ignored, 4);
+    // 直接扫描这样的文件夹照常
+    std::fs::write(dir.path().join(".隐藏的").join("y.jpg"), b"y").unwrap();
+    assert_eq!(listed(&dir.path().join(".隐藏的"), FsConfig::default()).1, ["y.jpg"]);
+}
+
+#[test]
+fn 系统标成隐藏的文件夹不列成子文件夹_照片文件照旧() {
+    // 这里用假的判断办法核对规则；真的 Windows"隐藏"属性在 shimmer-platform 的 fs_attrs.rs 里测
+    let dir = TempDir::new("skip-attr");
+    std::fs::create_dir(dir.path().join("a")).unwrap();
+    std::fs::write(dir.path().join("x.jpg"), b"x").unwrap();
+    let with = |f: fn(&shimmer_io::backend::EntryMetadata) -> bool| {
+        listed(dir.path(), FsConfig { hidden_attribute: Some(f), ..FsConfig::default() })
+    };
+    assert_eq!(with(|_| false), (vec!["a".to_owned()], vec!["x.jpg".to_owned()], 0));
+    assert_eq!(with(|_| true), (vec![], vec!["x.jpg".to_owned()], 1), "都标成隐藏时只少文件夹");
+    assert_eq!(with(|m| m.is_file()).0, ["a"], "拿到的是这一项自己的元数据");
+}
+
 #[test]
 fn 一万个文件_一秒内给出第一批_可暂停和取消() {
     let dir = TempDir::new("10k");
@@ -299,7 +351,13 @@ fn 共享目录_只差大小写的两个文件各自列出() {
         }
         fn read_dir(&self, _: &Path) -> io::Result<DirIter> {
             let e = |n: &str| {
-                Ok(RawEntry { name: n.into(), kind: RawKind::File, size: Some(1), modified: Some(SystemTime::now()) })
+                Ok(RawEntry {
+                    name: n.into(),
+                    kind: RawKind::File,
+                    size: Some(1),
+                    modified: Some(SystemTime::now()),
+                    os_meta: None,
+                })
             };
             Ok(Box::new(vec![e("IMG_1.ARW"), e("img_1.arw")].into_iter()))
         }

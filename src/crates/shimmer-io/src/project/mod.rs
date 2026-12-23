@@ -591,7 +591,8 @@ fn loose_source(path: Option<&Path>) -> PhotoSource {
     }
 }
 
-fn is_package(p: &Path) -> bool {
+/// 名字是不是项目包（以 `.shimmer` 结尾，不分大小写）。只看名字，不碰磁盘。
+pub(crate) fn is_package(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case(layout::PACKAGE_EXTENSION))
 }
 

@@ -9,7 +9,7 @@
 //!   遗留的由 [`Fs::cleanup_temp_files`] 清理。
 use crate::{
     CancelToken,
-    backend::{FsBackend, RawEntry, RawKind, RawMeta, ReadHandle, StdBackend},
+    backend::{FsBackend, HiddenAttribute, RawEntry, RawKind, RawMeta, ReadHandle, StdBackend},
     error::{ErrorKind, IoError, Op, OsErrorClassifier},
     ids,
     location::{ExportPath, Readable, SourcePath, WritablePath, WritableRoot, is_within},
@@ -39,11 +39,19 @@ pub struct FsConfig {
     pub max_threads: usize,
     /// 平台的系统错误码表，由应用从 `shimmer-platform` 装上；None 时只按标准库的错误种类分类
     pub os_error_classifier: Option<OsErrorClassifier>,
+    /// 平台判断"隐藏"属性的办法，由应用从 `shimmer-platform` 装上；None 时扫描只看名字，不看属性
+    pub hidden_attribute: Option<HiddenAttribute>,
 }
 
 impl Default for FsConfig {
     fn default() -> Self {
-        Self { default_timeout: Duration::from_secs(15), min_threads: 2, max_threads: 32, os_error_classifier: None }
+        Self {
+            default_timeout: Duration::from_secs(15),
+            min_threads: 2,
+            max_threads: 32,
+            os_error_classifier: None,
+            hidden_attribute: None,
+        }
     }
 }
 

@@ -5,6 +5,8 @@
 //! - [`paths`]：用户数据目录。
 //! - [`logging`]：有大小上限、不记照片内容和密钥的日志。
 //! - [`fs_errors`]：文件访问错误的系统错误码表，应用启动时装进 `shimmer_io::FsConfig`。
+//! - [`fs_attrs`]：文件夹有没有系统的"隐藏"属性，也在启动时装进 `shimmer_io::FsConfig`。
+pub mod fs_attrs;
 pub mod fs_errors;
 pub mod logging;
 pub mod paths;

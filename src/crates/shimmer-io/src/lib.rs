@@ -11,7 +11,8 @@
 //!
 //! 项目包（[project]）：文件夹 → 项目、自动保存、多种修法、版本；文件格式来自契约（shimmer-contract）。
 //!
-//! 平台无关：平台的系统错误码表由 `shimmer-platform` 提供，应用启动时通过 [`FsConfig::os_error_classifier`] 装上。
+//! 平台无关：平台的系统错误码表由 `shimmer-platform` 提供，应用启动时通过 [`FsConfig::os_error_classifier`] 装上；
+//! 判断"隐藏"属性的办法也一样（[`FsConfig::hidden_attribute`]）。
 pub mod backend;
 mod error;
 pub mod fingerprint;

@@ -1,6 +1,7 @@
 //! 文件夹扫描和分类。
 //!
 //! - 只列这一层（计划第 8 节第 1 项）：子文件夹作为一项列出，点进去再扫。
+//! - 隐藏的文件夹和浮光自己的项目包不列（UI-20261216-02 变更单 2，见 [`skip_folder`]）；隐藏的照片文件照旧列出。
 //! - 先列文件名，**不读任何文件的内容**；大小和修改时间来自列目录本身。
 //! - 按扩展名分为照片（RAW 和普通图片）、视频、其他。视频和其他只列名字。
 //! - 忽略 Mac 留下的 `._文件名` 和 `.DS_Store`，以及本程序的临时文件。
@@ -11,6 +12,7 @@ use crate::{
     error::{ErrorKind, IoError, Op},
     fs::{Fs, TEMP_SUFFIX},
     location::SourcePath,
+    project::is_package,
 };
 use serde::Serialize;
 use std::{
@@ -74,6 +76,12 @@ pub fn classify_name(name: &str, is_dir: bool) -> Option<EntryKind> {
     })
 }
 
+/// 这个子文件夹是不是不该列出来：名字以 `.` 开头（所有系统）、带系统的"隐藏"属性（Windows）、是浮光的项目包。
+/// 只管扫描时列不列，用户自己直接选这样的文件夹照常打开。
+fn skip_folder(name: &str, hidden: bool) -> bool {
+    hidden || name.starts_with('.') || is_package(Path::new(name))
+}
+
 /// 扫描到的一项。
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,7 +100,7 @@ pub struct ScanEntry {
 #[derive(Clone, Debug)]
 pub enum ScanEvent {
     Batch(Vec<ScanEntry>),
-    /// 正常结束。`listed` 是列出的项数，`ignored` 是被忽略的项数（`._*`、`.DS_Store` 等）
+    /// 正常结束。`listed` 是列出的项数，`ignored` 是被忽略的项数（`._*`、`.DS_Store`、隐藏的文件夹等）
     Finished {
         listed: usize,
         ignored: usize,
@@ -311,7 +319,11 @@ fn run_scan(fs: &Fs, dir: &Path, opts: &ScanOptions, control: &ScanControl, tx: 
             }
         };
         let name = e.name.to_string_lossy().into_owned();
-        let Some(kind) = classify_name(&name, e.kind == RawKind::Dir) else {
+        let is_dir = e.kind == RawKind::Dir;
+        // 只看列目录时已经拿到的属性，不为每一项再访问一次磁盘
+        let hidden = || fs.config().hidden_attribute.is_some_and(|f| e.os_meta.as_ref().is_some_and(f));
+        let kind = classify_name(&name, is_dir).filter(|_| !(is_dir && skip_folder(&name, hidden())));
+        let Some(kind) = kind else {
             ignored += 1;
             continue;
         };
@@ -355,5 +367,16 @@ mod tests {
         assert_eq!(classify_name("说明.txt", false), Some(EntryKind::Other));
         assert_eq!(classify_name("无扩展名", false), Some(EntryKind::Other));
         assert_eq!(classify_name("子文件夹.jpg", true), Some(EntryKind::Folder));
+    }
+
+    #[test]
+    fn 不列出的子文件夹() {
+        for name in [".git", ".隐藏的", ".shimmer", "旧项目.shimmer", "旧项目.SHIMMER", "a.b.Shimmer"] {
+            assert!(skip_folder(name, false), "{name}");
+        }
+        for name in ["第 2 天", "2026.12.23", "shimmer", "旧项目.shimmer 备份", "旧项目.shimmer.bak"] {
+            assert!(!skip_folder(name, false), "{name}");
+            assert!(skip_folder(name, true), "带隐藏属性：{name}");
+        }
     }
 }

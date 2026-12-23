@@ -36,7 +36,7 @@
 | 接口 | 说明 |
 |---|---|
 | `Fs::new(FsConfig)` | 建访问层。可以克隆，克隆的是同一个（共用线程池）。应用里只建一个 |
-| `FsConfig { default_timeout, min_threads, max_threads, os_error_classifier }` | 默认 15 秒、2～32 个线程；`os_error_classifier` 由应用装上平台的系统错误码表（第 3 节） |
+| `FsConfig { default_timeout, min_threads, max_threads, os_error_classifier, hidden_attribute }` | 默认 15 秒、2～32 个线程；`os_error_classifier` 由应用装上平台的系统错误码表（第 3 节），`hidden_attribute` 由应用装上平台判断"隐藏"属性的函数（2.4 节） |
 | `Opts::default().timeout(d).cancel(&token)` | 单次操作的期限和取消令牌 |
 | `IoTask<T>` | `.wait()` 阻塞等待；也实现了 `Future`，可以在任何异步运行时（Tauri 的命令）里 `.await`。最晚在期限到时有结果 |
 | `CancelToken` | `cancel()` 后所有登记了它的操作立即以"已取消"结束，后台在下一块数据之前停下 |
@@ -74,10 +74,15 @@
 
 `Fs::scan_folder(&SourcePath, ScanOptions) -> Scan`，在单独的线程里扫：
 
-- 只扫这一层，子文件夹作为 `EntryKind::Folder` 列出。
+- 只扫这一层，子文件夹作为 `EntryKind::Folder` 列出。下面三种文件夹不列（`UI-20261216-02` 变更单 2，`scan.rs` 的 `skip_folder`），计入 `ignored`：
+  - 名字以 `.` 开头的（所有系统）；
+  - 带 Windows"隐藏"属性的：由 `FsConfig::hidden_attribute` 判断，应用装上平台的 `shimmer_platform::fs_attrs::is_hidden`，没装时只看名字；
+  - 名字以 `.shimmer` 结尾的（浮光的项目包，不分大小写）。
+
+  只影响列不列：直接打开、直接扫描这样的文件夹照常。只管文件夹，隐藏的照片文件照旧列出；`classify_name` 对名字的判断没有变。
 - 分类按扩展名：`Photo { raw }`、`Video`、`Other`、`Folder`；扩展名表在 `scan.rs` 的常量里。是否真能解码由内核报告。
 - 忽略 `._*`、`.DS_Store` 和本程序的临时文件（计数在 `Finished { ignored }` 里）。
-- **不读任何文件的内容**：大小和修改时间来自列目录本身（测试用访问记录证明扫描期间没有打开过任何文件）。
+- **不读任何文件的内容**：大小、修改时间和"隐藏"属性来自列目录本身，不为每一项另外访问磁盘（测试用访问记录证明扫描期间没有打开过任何文件）。
 - 事件：`Batch(Vec<ScanEntry>)`、`Finished { listed, ignored }`、`Failed(IoError)`、`Cancelled`。第一批最多 64 项就送出，之后每批最多 512 项或每 100 毫秒。
 - `ScanControl`：`pause`、`resume`、`cancel`。没暂停却超过 `stall_timeout`（默认 15 秒）没有进展时，`next_event` 返回一次"超时"失败。
 - `ScanEntry` 可序列化给界面（`name`、`kind`、`size`、`modified_ms`；`path` 不序列化，界面要用时由命令层另给）。
@@ -172,7 +177,7 @@
 | `flush()`、`has_unsaved()`、`close()` | `close` 写完并释放锁；`Project` 最后一个克隆被丢掉时也会做 |
 | `on_event(f)` | `photoStatus`、`saveFailed`（带 `IoErrorView`）、`saveRecovered` |
 
-**扫描**：每次一个线程。先列文件夹（只一层；子文件夹作为 `folders` 列出，打开它是另一个项目），新照片立即加入（指纹只有大小和修改时间），
+**扫描**：每次一个线程。先列文件夹（只一层；子文件夹作为 `folders` 列出，隐藏的和项目包除外，见 2.4；打开它是另一个项目），新照片立即加入（指纹只有大小和修改时间），
 大小和修改时间没变的直接算 `ok`，不在了的算 `offline`；然后逐张核对（读头尾算快速指纹，`check_photo`）。事件（以 `type` 区分）：
 `batch { photos, folders, others }`、`done { listed, ignored, photos, added, offline }`、`failed { error }`、
 `checked { checked, ok, replaced, offline, unreadable }`、`cancelled`。可以暂停、继续、取消。
@@ -286,6 +291,7 @@
 - Unicode 写法：macOS 上同一个名字有 NFC、NFD 两种写法。第二段做"项目里记的路径"和扫描结果的配对时统一成 NFC 再比较。
   测试 `macos_同一文件名的两种unicode写法` 在 macOS 的自动构建上验证查找不区分两种写法。**macOS 未验证**。
 - 系统错误码表：见第 3 节，放在 `shimmer-platform`；macOS 的部分 **macOS 未验证**。
+- "隐藏"属性：只有 Windows 有，判断放在 `shimmer-platform` 的 `fs_attrs.rs`；macOS 访达的隐藏标记没有处理。命令行检查工具没有装这个判断（`shimmer-io` 不依赖平台包），所以它在 Windows 上仍会列出带"隐藏"属性、名字又普通的文件夹。
 - `shimmer-io` 本身与平台无关（`tools/dev/check-platform-independence.ps1` 检查）。
 
 ## 7. 隐私

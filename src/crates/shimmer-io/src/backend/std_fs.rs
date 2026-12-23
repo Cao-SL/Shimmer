@@ -30,6 +30,9 @@ fn kind_of(t: fs::FileType) -> RawKind {
     }
 }
 
+/// 列目录时拿到的原始元数据（[`RawEntry::os_meta`]）。
+pub type EntryMetadata = fs::Metadata;
+
 struct StdRead {
     file: File,
     pos: Option<u64>,
@@ -81,7 +84,8 @@ impl FsBackend for StdBackend {
                 name: e.file_name(),
                 kind,
                 size: meta.as_ref().filter(|m| m.is_file()).map(|m| m.len()),
-                modified: meta.and_then(|m| m.modified().ok()),
+                modified: meta.as_ref().and_then(|m| m.modified().ok()),
+                os_meta: meta,
             })
         })))
     }
