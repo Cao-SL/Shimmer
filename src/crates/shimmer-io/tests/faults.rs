@@ -316,3 +316,52 @@ fn 一万个文件_扫描卡住时消费方按期限收到超时() {
     drop(scan);
     wait_until("临时目录能删掉", || std::fs::remove_dir_all(dir.path()).is_ok() || !dir.path().exists());
 }
+
+/// 同一个目标上，卡住的旧操作完成之前，后来的不会先做：旧的晚到也盖不掉、删不掉新的。
+#[test]
+fn 卡住的旧操作晚到_不影响同一个目标上后来写成的内容() {
+    let (dir, fb, fs) = setup();
+    let root = WritableRoot::project_package(dir.path().join("p.shimmer"));
+    fs.create_dir_all(&root.as_writable(), Opts::default()).wait().unwrap();
+    let [f, other, moved] = ["project.json", "b.json", "c.json"].map(|n| root.join(n).unwrap());
+    let long = || Opts::default().timeout(Duration::from_secs(20));
+    let read = |p: &shimmer_io::WritablePath| std::fs::read(p.as_path()).unwrap();
+    let settle = |t0: Instant| {
+        std::thread::sleep((STUCK + Duration::from_millis(500)).saturating_sub(t0.elapsed()));
+    };
+    fs.write_atomic(&f, b"old".to_vec(), Opts::default()).wait().unwrap();
+
+    // 旧的改名卡住 → 后来的排在它后面，最后留下的是新的
+    let t0 = Instant::now();
+    fb.add_rule(stuck(BackendOp::Rename));
+    timed_out("卡住的写入", fs.write_atomic(&f, b"stale".to_vec(), Opts::default()));
+    fs.write_atomic(&f, b"new".to_vec(), long()).wait().unwrap();
+    assert_eq!(read(&f), b"new");
+    settle(t0);
+    assert_eq!(read(&f), b"new", "旧的改名晚到，盖掉了新的");
+
+    // 期限短、等不到前一次的那个按时返回，不再写，不留临时文件；别的目标不用等
+    fb.add_rule(stuck(BackendOp::Rename));
+    timed_out("卡住的写入", fs.write_atomic(&f, b"slow".to_vec(), Opts::default()));
+    timed_out("等不到前一次", fs.write_atomic(&f, b"gave up".to_vec(), Opts::default()));
+    within(LIMIT, || fs.write_atomic(&other, b"b".to_vec(), Opts::default()).wait()).unwrap();
+    wait_until("卡住的那次落地", || read(&f) == b"slow");
+    wait_until("临时文件清掉", || count(root.path()) == 2);
+    assert_eq!(read(&f), b"slow");
+
+    // 旧的删除卡住 → 后来写的不会被删掉
+    let t0 = Instant::now();
+    fb.add_rule(stuck(BackendOp::Remove).path("project.json"));
+    timed_out("卡住的删除", fs.remove_file(&f, Opts::default()));
+    fs.write_atomic(&f, b"new 2".to_vec(), long()).wait().unwrap();
+    settle(t0);
+    assert_eq!(read(&f), b"new 2", "旧的删除晚到，删掉了新的");
+
+    // 旧的移动卡住（占着两头）→ 后来写到它目标上的不会被盖掉
+    let t0 = Instant::now();
+    fb.add_rule(stuck(BackendOp::Rename));
+    timed_out("卡住的移动", fs.rename(&other, &moved, Opts::default()));
+    fs.write_atomic(&moved, b"new c".to_vec(), long()).wait().unwrap();
+    settle(t0);
+    assert_eq!(read(&moved), b"new c", "旧的移动晚到，盖掉了新的");
+}

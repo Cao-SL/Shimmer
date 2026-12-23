@@ -164,7 +164,7 @@ fn v1_打开文件夹建立项目_再次打开得到同一个() {
         v
     };
     // 核对后指纹有了快速哈希，写进项目描述
-    p.close();
+    p.close().unwrap();
     let pf = load_project(&std::fs::read_to_string(p.package().join(layout::PROJECT_FILE)).unwrap()).unwrap().value;
     assert!(pf.photos.iter().all(|x| x.fingerprint.quick_hash.len() == 32 && x.fingerprint.modified_at.ends_with('Z')));
     assert!(p.package().join(layout::EXPORTS_FILE).is_file());
@@ -188,7 +188,7 @@ fn v1_打开文件夹建立项目_再次打开得到同一个() {
         let upper = PathBuf::from(format!("{}{}", photos.to_string_lossy().to_uppercase(), std::path::MAIN_SEPARATOR));
         assert_eq!(lib2.package_for_folder(&SourcePath::new(&upper), 0), p2.package());
     }
-    p2.close();
+    p2.close().unwrap();
     drop(p2);
     assert_eq!(packages(&projects).len(), 1);
     // 照片文件夹一个字节都没变、一个文件都没多（V4）
@@ -213,7 +213,7 @@ fn v1_单张照片进散图项目() {
     assert_eq!(s.name, "散图");
     assert_eq!(s.added.len(), 1, "文本文件不加入");
     let id_a = s.added[0].clone();
-    p.close();
+    p.close().unwrap();
     drop(p);
 
     // 再开：a 沿用原来的编号，b（同名、不同文件夹）是另一张
@@ -228,7 +228,7 @@ fn v1_单张照片进散图项目() {
     // 散图项目的扫描：逐张核对
     let events = scan_all(&p);
     assert!(events.iter().any(|e| matches!(e, ProjectScanEvent::Checked { checked: 2, ok: 2, .. })));
-    p.close();
+    p.close().unwrap();
     drop(p);
     assert_eq!(packages(&projects), vec![projects.join("散图.shimmer")]);
 }
@@ -323,7 +323,7 @@ fn v6_多种修法_互不影响() {
     assert_eq!(p.delete_variant(&id, "v2").unwrap_err().code, ProjectErrorCode::LastVariant);
     // 别的照片没有被写
     let other = id_of(&p, "DSC_0002.NEF");
-    p.close();
+    p.close().unwrap();
     assert!(!edit_file(&p, &other).exists(), "没改过的照片不写编辑文件");
     drop(p);
 
@@ -391,7 +391,7 @@ fn v8_更新版本的项目描述只读_照片编辑照常() {
     let id = id_of(&p, "IMG_0001.JPG");
     let pkg = p.package().to_path_buf();
     // 先 close 再动磁盘上的文件：只 drop 不保证是最后一份（见 `Project` 的说明）
-    p.close();
+    p.close().unwrap();
     drop(p);
     let pj = pkg.join(layout::PROJECT_FILE);
     bump_version(&pj, "1.9");
@@ -405,7 +405,7 @@ fn v8_更新版本的项目描述只读_照片编辑照常() {
     // 照片的编辑文件是当前版本：照常改、照常保存
     assert!(reply_ok(&p.edit(&id, None, &tone(0.5)).unwrap()));
     scan_all(&p);
-    p.close();
+    p.close().unwrap();
     assert_eq!(std::fs::read(&pj).unwrap(), before, "更新版本的项目描述不能写回");
     assert!(edit_file(&p, &id).is_file());
     drop(p);
@@ -416,7 +416,7 @@ fn v8_更新版本的项目描述只读_照片编辑照常() {
     let p = library(&projects).open_project(&pkg).unwrap();
     assert_eq!(p.read_only().map(|r| r.reason), Some(ReadOnlyKind::NewerVersion));
     assert_eq!(p.set_rating(&id, 3).unwrap_err().code, ProjectErrorCode::ReadOnly);
-    p.close();
+    p.close().unwrap();
     assert_eq!(std::fs::read(&pj).unwrap(), before);
 
     // 读不懂的更新版本（主版本号更大且结构不对）：打不开，说明是版本不支持，不改文件
@@ -446,7 +446,7 @@ fn v8_更新版本的项目只读时_其他项目照常使用() {
     for (f, version) in [(&folders[0], "1.9"), (&folders[1], "9.0")] {
         let p = library(&projects).open_folder(&SourcePath::new(f)).unwrap();
         scan_all(&p);
-        p.close();
+        p.close().unwrap();
         let pj = p.package().join(layout::PROJECT_FILE);
         if version == "9.0" {
             std::fs::write(&pj, r#"{"format":"shimmer.project","formatVersion":"9.0","whatever":true}"#).unwrap();
@@ -476,7 +476,7 @@ fn v8_更新版本的项目只读时_其他项目照常使用() {
     assert!(pf.photos.iter().any(|x| x.id == id && x.rating == 4));
     assert!(edit_file(&ok, &id).is_file());
     // 关掉再开也照常
-    ok.close();
+    ok.close().unwrap();
     let ok = lib.open_folder(&SourcePath::new(&folders[2])).unwrap();
     assert!(ok.read_only().is_none());
     assert_eq!(exposure(&ok, &id, None), Some(0.6));
@@ -498,7 +498,7 @@ fn v8_更新版本的编辑文件只读_其他照片照常_不认识的文件保
         assert!(reply_ok(&p.edit(id, None, &tone(0.1)).unwrap()));
     }
     let pkg = p.package().to_path_buf();
-    p.close();
+    p.close().unwrap();
     drop(p);
 
     // a：更新版本；c：损坏；包里放一些不认识的文件
@@ -553,7 +553,7 @@ fn v8_更新版本的编辑文件只读_其他照片照常_不认识的文件保
     // b 和星级照常
     assert!(reply_ok(&p.edit(&b, None, &tone(0.7)).unwrap()));
     p.set_rating(&b, 5).unwrap();
-    p.close();
+    p.close().unwrap();
     drop(p);
 
     assert_eq!(keep(&snapshot(&pkg)), before, "只读的文件和不认识的文件都不能被改动或删除");
@@ -589,12 +589,12 @@ fn 另一个实例打开时只读_什么都不写() {
     assert_eq!(p2.create_variant(&id, None, None).unwrap_err().code, ProjectErrorCode::ReadOnly);
     assert!(p2.describe(std::slice::from_ref(&id))[0].edits_read_only.is_some());
     scan_all(&p2);
-    p2.close();
+    p2.close().unwrap();
     drop(p2);
     assert_eq!(package_snapshot(p1.package()), pkg_before, "只读实例不写任何文件");
     // 第一个实例照常
     assert!(reply_ok(&p1.edit(&id, None, &tone(1.0)).unwrap()));
-    p1.close();
+    p1.close().unwrap();
     assert!(edit_file(&p1, &id).is_file());
 }
 
@@ -612,7 +612,7 @@ fn 扫描核对_离线_被替换_修改时间变了内容没变() {
     let replaced = id_of(&p, "DSC_0002.NEF");
     let touched = id_of(&p, "IMG_0004.dng");
     assert!(reply_ok(&p.edit(&gone, None, &tone(0.3)).unwrap()));
-    p.close();
+    p.close().unwrap();
     drop(p);
 
     let moved_to = dir.path().join("别处");
@@ -718,14 +718,14 @@ fn 项目包被删掉一部分() {
     let id = id_of(&p, "IMG_0001.JPG");
     assert!(reply_ok(&p.edit(&id, None, &tone(0.4)).unwrap()));
     let pkg = p.package().to_path_buf();
-    p.close();
+    p.close().unwrap();
     drop(p);
     // 照片的目录被删：这张照片回到没编辑过，其他照常
     std::fs::remove_dir_all(pkg.join(layout::photo_dir(&id))).unwrap();
     let p = library(&projects).open_project(&pkg).unwrap();
     assert_eq!(exposure(&p, &id, None), None);
     assert!(!p.describe(std::slice::from_ref(&id))[0].edited);
-    p.close();
+    p.close().unwrap();
     drop(p);
     // 项目描述被删：按项目打开时报错、不改动；按文件夹打开时重新建立
     std::fs::remove_file(pkg.join(layout::PROJECT_FILE)).unwrap();
@@ -835,9 +835,9 @@ fn 打开包含项目目录的文件夹_照片受保护_所有项目照常保存
     loose.flush().unwrap();
     assert_eq!(std::fs::read(&inner_photo).unwrap(), bytes(77, 5000));
 
-    a.close();
-    h.close();
-    loose.close();
+    a.close().unwrap();
+    h.close().unwrap();
+    loose.close().unwrap();
     // 照片文件夹里项目目录以外：一个字节都没变、一个文件都没多
     assert_eq!(snapshot(&home.join("子文件夹")), home_photos_before);
     let home_top_after: Vec<_> = std::fs::read_dir(&home)
@@ -932,11 +932,11 @@ fn 共用的引擎_标记后后台保存_只读实例只能看() {
     assert_eq!(*view.lock().unwrap().document(), saved.variants[0].document, "看到的是磁盘上的编辑");
     p2.mark_edited(&id);
     assert!(!p2.has_unsaved(), "只读实例不记改动");
-    p2.close();
+    p2.close().unwrap();
     drop(p2);
     assert_eq!(package_snapshot(p1.package()), pkg_before, "只读实例不写任何文件");
 
-    p1.close();
+    p1.close().unwrap();
     for for_edit in [true, false] {
         assert_eq!(p1.engine(&id, "v1", for_edit).unwrap_err().code, ProjectErrorCode::ReadOnly, "关闭后不再给引擎");
     }

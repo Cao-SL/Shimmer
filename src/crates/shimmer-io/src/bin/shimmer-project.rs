@@ -175,7 +175,7 @@ fn report(p: &Project, scan: bool) -> Result<bool, String> {
             v.edits_read_only.as_ref().map(|m| format!("  [只读：{m}]")).unwrap_or_default()
         );
     }
-    p.close();
+    p.close().map_err(|e| e.to_string())?;
     Ok(true)
 }
 
@@ -210,7 +210,7 @@ fn edit(pkg: &Path, photo: &str, request: &str, variant: Option<&str>) -> Result
     if let Err(e) = &written {
         println!("没有写成：{e}");
     }
-    p.close();
+    p.close_anyway().map_err(|e| e.to_string())?;
     Ok(accepted && auto && written.is_ok())
 }
 

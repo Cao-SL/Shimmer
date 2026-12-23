@@ -191,7 +191,7 @@ fn parse(sh: &Shared, photo: &str, bytes: Vec<u8>) -> EditsSlot {
 
 /// 拿到可改的编辑；只读、已经关闭时返回原因。
 fn writable<'a>(sh: &Shared, st: &'a mut State, photo: &str) -> Result<&'a mut PhotoEdits, ProjectError> {
-    if st.closing {
+    if sh.closing() {
         return Err(ProjectError::new(ProjectErrorCode::ReadOnly, CLOSED_MESSAGE));
     }
     if let Some(m) = locked_message(sh) {
@@ -327,7 +327,7 @@ fn read_only_reply(message: String) -> String {
 pub(crate) fn handle(sh: &Shared, photo: &str, variant: Option<&str>, request: &str) -> Result<String, ProjectError> {
     ensure_loaded(sh, photo)?;
     let mut st = lock(&sh.state);
-    let locked = if st.closing { Some(CLOSED_MESSAGE.to_owned()) } else { locked_message(sh) };
+    let locked = if sh.closing() { Some(CLOSED_MESSAGE.to_owned()) } else { locked_message(sh) };
     let changed;
     let reply = {
         let pe = match st.edits.get_mut(photo) {
@@ -370,7 +370,7 @@ pub(crate) fn shared_engine(
 ) -> Result<SharedEngine, ProjectError> {
     ensure_loaded(sh, photo)?;
     let mut st = lock(&sh.state);
-    if st.closing {
+    if sh.closing() {
         return Err(ProjectError::new(ProjectErrorCode::ReadOnly, CLOSED_MESSAGE));
     }
     if for_edit {

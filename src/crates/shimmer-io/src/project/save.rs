@@ -34,8 +34,8 @@ pub(super) fn saver_loop(sh: Arc<Shared>) {
     loop {
         {
             let st = lock(&sh.state);
-            let (st, _) = sh.wake.wait_timeout(st, tick).unwrap_or_else(|e| e.into_inner());
-            if st.closing {
+            let (_st, _) = sh.wake.wait_timeout(st, tick).unwrap_or_else(|e| e.into_inner());
+            if sh.closing() {
                 return;
             }
         }
@@ -55,8 +55,11 @@ pub(super) fn save_due(sh: &Shared, force: bool) -> Result<usize, IoError> {
         // 项目锁已经放掉，别的实例可能正在写，这里不能再写
         let mut st = lock(&sh.state);
         sh.take_external_marks(&mut st);
-        let left = st.dirty_project.is_some() || !st.dirty_photos.is_empty() || !st.rejected.is_empty();
-        return if left { Err(IoError::new(ErrorKind::Other, Op::Write, None, super::CLOSED_MESSAGE)) } else { Ok(0) };
+        return if st.unsaved() != (false, Vec::new()) {
+            Err(IoError::new(ErrorKind::Other, Op::Write, None, super::CLOSED_MESSAGE))
+        } else {
+            Ok(0)
+        };
     }
     let now = Instant::now();
     let delay = sh.lib.cfg.autosave_delay;

@@ -73,7 +73,7 @@ impl Made {
         scan_all(&p);
         let id = p.summary().photo_ids[0].clone();
         assert!(p.edit(&id, None, &tone(0.4)).unwrap().contains(r#""ok":true"#));
-        p.close();
+        p.close().unwrap();
         let edit = p.package().join(layout::photo_dir(&id)).join(layout::EDIT_FILE);
         let before = std::fs::read(&edit).expect("改过的照片应当有编辑文件");
         Self { dir, folder, id, edit, before }
@@ -155,7 +155,7 @@ fn 列不了照片编辑目录时打不开_原来的编辑不变() {
             // 修正前走到这里：打开成功，照片看上去没编辑过，一改就盖掉
             fb.clear_rules();
             let _ = p.edit(&m.id, None, &tone(0.9));
-            p.close();
+            p.close().unwrap();
         }
         m.unchanged(what);
         let e = r.expect_err("列不了照片编辑目录时应当打不开");
@@ -167,7 +167,7 @@ fn 列不了照片编辑目录时打不开_原来的编辑不变() {
         let p = lib.open_folder(&SourcePath::new(&m.folder)).unwrap();
         assert!(p.read_only().is_none(), "{what}：打不开时没有放掉项目锁");
         assert_eq!(exposure(&p, &m.id), Some(0.4), "{what}");
-        p.close();
+        p.close().unwrap();
         m.unchanged(what);
     }
 }
@@ -196,7 +196,7 @@ fn 读不了编辑文件时这张照片报错_不覆盖_恢复后照常() {
     p.flush().unwrap();
     m.unchanged("读不了编辑文件");
     assert_eq!(exposure(&p, &m.id), Some(0.4), "恢复后读到原来的编辑");
-    p.close();
+    p.close().unwrap();
 }
 
 /// 项目包所在的盘被拔掉时，系统对里面的每个文件都报"不存在"。这不等于"没编辑过"：
@@ -211,7 +211,7 @@ fn 整个项目包暂时不见时不当成没编辑过() {
     let r = p.edit(&m.id, None, &tone(0.9));
     // 盘回来了
     fb.clear_rules();
-    p.close();
+    p.close().unwrap();
     m.unchanged("项目包暂时不见");
     let e = r.expect_err("项目包不见时不能改");
     assert_eq!((e.code, e.io.map(|x| x.kind)), (ProjectErrorCode::Io, Some(ErrorKind::Offline)));
@@ -225,7 +225,7 @@ fn 整个项目包暂时不见时不当成没编辑过() {
         fb.clear_rules();
         if let Ok(p) = &r {
             let _ = p.edit(&m.id, None, &tone(0.9));
-            p.close();
+            p.close().unwrap();
         }
         assert_eq!(std::fs::read(&project_json).unwrap(), project_before, "{path}：项目描述被盖掉了");
         m.unchanged(path);
@@ -242,14 +242,14 @@ fn 同时关闭时后来的等先来的写完_关闭中的修改被拒绝() {
     assert!(p.edit(&m.id, None, &tone(0.7)).unwrap().contains(r#""ok":true"#));
     let first = {
         let p = p.clone();
-        std::thread::spawn(move || p.close())
+        std::thread::spawn(move || p.close().unwrap())
     };
     wait_writing(&fb);
     m.unchanged("还没写完");
     assert!(!p.is_closed());
     assert!(is_read_only(&p.edit(&m.id, None, &tone(0.9)).unwrap()), "正在关闭时不能再改");
     assert_eq!(p.set_rating(&m.id, 3).unwrap_err().code, ProjectErrorCode::ReadOnly);
-    p.close();
+    p.close().unwrap();
     // 修正前第二次关闭马上返回，这时还没写上
     assert_eq!(saved_exposure(&m.edit), Some(0.7), "close 返回时改动应当已经写完");
     assert!(p.is_closed());
@@ -267,7 +267,7 @@ fn 正在关闭时重新打开_等写完_能改() {
     let (fb, lib) = slow_library(&m);
     let p = lib.open_folder(&SourcePath::new(&m.folder)).unwrap();
     assert!(p.edit(&m.id, None, &tone(0.7)).unwrap().contains(r#""ok":true"#));
-    let first = std::thread::spawn(move || p.close());
+    let first = std::thread::spawn(move || p.close().unwrap());
     wait_writing(&fb);
     let again = lib.open_folder(&SourcePath::new(&m.folder)).unwrap();
     assert!(again.read_only().is_none(), "{:?}", again.read_only());
@@ -283,7 +283,7 @@ fn 关闭之后的修改都返回只读错误_磁盘不变() {
     // 先用过一次，文档已经在内存里
     assert_eq!(exposure(&p, &m.id), Some(0.4));
     let v2 = p.create_variant(&m.id, None, None).unwrap().id;
-    p.close();
+    p.close().unwrap();
     let edit = std::fs::read(&m.edit).unwrap();
     let project = std::fs::read(p.package().join(layout::PROJECT_FILE)).unwrap();
 
@@ -310,7 +310,7 @@ fn 关闭之后的修改都返回只读错误_磁盘不变() {
         Some(0.4)
     );
     p.flush().unwrap();
-    p.close();
+    p.close().unwrap();
     assert_eq!(std::fs::read(&m.edit).unwrap(), edit);
     assert_eq!(std::fs::read(p.package().join(layout::PROJECT_FILE)).unwrap(), project);
 }
@@ -342,7 +342,7 @@ fn 边改边关闭_返回成功的都已写盘() {
         for _ in 0..=round * 3 {
             rx.recv().unwrap();
         }
-        p.close();
+        p.close().unwrap();
         let last = editor.join().unwrap();
         let saved = (saved_exposure(&m.edit).unwrap() * 100_000.0).round() as u32;
         assert_eq!(saved, last, "第 {round} 轮");
@@ -439,4 +439,149 @@ fn 加入时没拿到大小和时间的照片_核对后补上_不算被替换() 
     assert_eq!(p.describe(&ids).iter().map(|v| v.status).collect::<Vec<_>>(), [PhotoStatus::Ok; 2]);
     let fp = &p.project_file().photos[0].fingerprint;
     assert_eq!((fp.size, fp.quick_hash.len()), (20_000, 32));
+}
+
+/// 关闭时写不进去：调用方拿到哪些内容没写成、为什么；项目还开着、内容还在、还能改；盘好了之后再关就写成。
+#[test]
+fn 关闭时写不进去_返回没写成的内容_项目还开着_能再关() {
+    let m = Made::new("close-fails");
+    let fb = Arc::new(FaultBackend::default());
+    let lib = library_with(m.dir.path(), Fs::with_backend(fb.clone(), FsConfig::default()), Duration::from_millis(50));
+    let p = lib.open_folder(&SourcePath::new(&m.folder)).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    p.on_event(move |e| _ = tx.lock().unwrap().send(e));
+    fb.add_rule(Rule::new(Fault::Fail(io::ErrorKind::StorageFull)).ops(&[BackendOp::WriteNew]));
+    assert!(p.edit(&m.id, None, &tone(0.7)).unwrap().contains(r#""ok":true"#));
+    p.set_rating(&m.id, 4).unwrap();
+
+    for _ in 0..2 {
+        let e = p.close().expect_err("磁盘满时关闭应当报错");
+        assert_eq!((e.project_id.as_str(), e.unsaved_project), (p.id(), true));
+        assert_eq!(e.unsaved_photos, std::slice::from_ref(&m.id));
+        assert_eq!(e.error.kind, ErrorKind::DiskFull);
+        let text = e.to_string();
+        assert!(text.contains("磁盘满") && !text.contains("shimmer"), "可以写日志，不带路径：{text}");
+        assert_eq!((p.is_closing(), p.is_closed()), (false, false));
+        m.unchanged("没写成");
+    }
+    assert!(rx.try_iter().any(|e| matches!(e, ProjectEvent::SaveFailed { .. })), "界面应当收到保存失败");
+    // 还能改；项目锁还拿着；再打开是同一个
+    assert!(p.edit(&m.id, None, &tone(0.8)).unwrap().contains(r#""ok":true"#));
+    let other = library(m.dir.path(), Fs::new(FsConfig::default())).open_folder(&SourcePath::new(&m.folder)).unwrap();
+    assert!(other.read_only().is_some(), "项目还开着，别的实例只能看");
+    other.close().unwrap();
+    assert_eq!(exposure(&lib.open_folder(&SourcePath::new(&m.folder)).unwrap(), &m.id), Some(0.8));
+
+    // 盘好了：自动保存接着重试（关闭失败后它还在跑），不用用户再改
+    fb.clear_rules();
+    let t0 = Instant::now();
+    while !rx.try_iter().any(|e| matches!(e, ProjectEvent::SaveRecovered { .. })) {
+        assert!(t0.elapsed() < Duration::from_secs(20), "关闭失败后自动保存没有接着重试");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(saved_exposure(&m.edit), Some(0.8));
+    assert!(p.edit(&m.id, None, &tone(0.9)).unwrap().contains(r#""ok":true"#));
+    p.close().unwrap();
+    assert!(p.is_closed());
+    assert_eq!(saved_exposure(&m.edit), Some(0.9));
+    let again = library(m.dir.path(), Fs::new(FsConfig::default())).open_folder(&SourcePath::new(&m.folder)).unwrap();
+    assert!(again.read_only().is_none());
+    assert_eq!(again.describe(std::slice::from_ref(&m.id))[0].rating, 4);
+}
+
+/// 用户决定放弃：不管写没写成都关掉，返回丢了什么；磁盘上还是原来的，项目锁放掉。
+#[test]
+fn 放弃没写成的改动也能关掉_返回丢了什么() {
+    let m = Made::new("close-anyway");
+    let fb = Arc::new(FaultBackend::default());
+    let lib = library_with(m.dir.path(), Fs::with_backend(fb.clone(), FsConfig::default()), Duration::from_secs(600));
+    let p = lib.open_folder(&SourcePath::new(&m.folder)).unwrap();
+    fb.add_rule(Rule::new(Fault::Fail(io::ErrorKind::StorageFull)).ops(&[BackendOp::WriteNew]).path(layout::EDIT_FILE));
+    assert!(p.edit(&m.id, None, &tone(0.7)).unwrap().contains(r#""ok":true"#));
+    let e = p.close_anyway().expect_err("应当说明丢了什么");
+    assert_eq!((e.unsaved_project, e.unsaved_photos), (false, vec![m.id.clone()]));
+    assert_eq!((p.is_closing(), p.is_closed()), (false, true));
+    assert!(is_read_only(&p.edit(&m.id, None, &tone(0.9)).unwrap()));
+    m.unchanged("放弃");
+    fb.clear_rules();
+    let again = lib.open_folder(&SourcePath::new(&m.folder)).unwrap();
+    assert!(again.read_only().is_none());
+    assert_eq!(exposure(&again, &m.id), Some(0.4));
+}
+
+/// `is_closing` 只在关闭进行中为真；关闭失败的那段时间里来打开的，拿到还开着的那一个。
+#[test]
+fn 正在关闭看得出来_关不成时打开的一方拿到还开着的项目() {
+    let m = Made::new("is-closing");
+    let (fb, lib) = slow_library(&m);
+    let p = lib.open_folder(&SourcePath::new(&m.folder)).unwrap();
+    assert_eq!((p.is_closing(), p.is_closed()), (false, false));
+    assert!(p.edit(&m.id, None, &tone(0.7)).unwrap().contains(r#""ok":true"#));
+    // 慢 1.5 秒之后报磁盘满：延迟和报错是先后两步
+    fb.add_rule(Rule::new(Fault::Fail(io::ErrorKind::StorageFull)).ops(&[BackendOp::Rename]).path(layout::EDIT_FILE));
+    let failing = {
+        let p = p.clone();
+        std::thread::spawn(move || p.close())
+    };
+    wait_writing(&fb);
+    assert_eq!((p.is_closing(), p.is_closed()), (true, false));
+    let same = lib.open_folder(&SourcePath::new(&m.folder)).unwrap();
+    assert!(failing.join().unwrap().is_err());
+    assert_eq!((same.is_closing(), same.is_closed(), same.read_only().is_none()), (false, false, true));
+    assert_eq!(exposure(&same, &m.id), Some(0.7), "没写成的内容还在");
+    m.unchanged("没写成");
+
+    fb.clear_rules();
+    let (fb, closing) = (fb, p.clone());
+    fb.clear_accesses();
+    fb.add_rule(Rule::new(Fault::Delay(Duration::from_millis(500))).ops(&[BackendOp::WriteNew]));
+    let t = std::thread::spawn(move || closing.close());
+    wait_writing(&fb);
+    assert!(p.is_closing() && same.is_closing(), "克隆看到的一样");
+    t.join().unwrap().unwrap();
+    assert_eq!((p.is_closing(), p.is_closed()), (false, true));
+    assert_eq!(saved_exposure(&m.edit), Some(0.7));
+}
+
+/// 改名卡在系统里时放弃关闭：那次改名以后还会落地，所以项目锁等它结束才放，下一个持有者写的不会被它盖掉。
+/// （下一个持有者打开时会清掉遗留的临时文件，多半能让旧的改名落空；这里让它清不掉，只靠项目锁。）
+#[test]
+fn 改名卡住时放弃关闭_等它落地才放项目锁() {
+    let m = Made::new("late-after-close");
+    let fb = Arc::new(FaultBackend::default());
+    let cfg = FsConfig { default_timeout: Duration::from_secs(1), ..FsConfig::default() };
+    let lib = library_with(m.dir.path(), Fs::with_backend(fb.clone(), cfg), Duration::from_secs(600));
+    let p = lib.open_folder(&SourcePath::new(&m.folder)).unwrap();
+    assert!(p.edit(&m.id, None, &tone(0.7)).unwrap().contains(r#""ok":true"#));
+    fb.add_rule(
+        Rule::new(Fault::Delay(Duration::from_secs(6))).ops(&[BackendOp::Rename]).path(layout::EDIT_FILE).times(1),
+    );
+    assert_eq!(p.close_anyway().unwrap_err().error.kind, ErrorKind::Timeout);
+    m.unchanged("还没落地");
+    let elsewhere = || {
+        let fb = Arc::new(FaultBackend::default());
+        let denied = Rule::new(Fault::Fail(io::ErrorKind::PermissionDenied));
+        fb.add_rule(denied.ops(&[BackendOp::Remove]).path(shimmer_io::TEMP_SUFFIX));
+        library(m.dir.path(), Fs::with_backend(fb, FsConfig::default())).open_folder(&SourcePath::new(&m.folder))
+    };
+    let other = elsewhere().unwrap();
+    assert!(other.read_only().is_some(), "旧的改名还没落地，别的实例还不能写");
+    other.close().unwrap();
+    let e = lib.open_folder(&SourcePath::new(&m.folder)).expect_err("同一个进程里也先不给打开");
+    assert_eq!((e.code, e.io.map(|x| x.kind)), (OpenErrorCode::Io, Some(ErrorKind::Timeout)));
+
+    let t0 = Instant::now();
+    let next = loop {
+        let q = elsewhere().unwrap();
+        if q.read_only().is_none() {
+            break q;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(30), "一直没有放掉项目锁");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(saved_exposure(&m.edit), Some(0.7), "放锁时那次改名已经落地");
+    assert!(next.edit(&m.id, None, &tone(0.9)).unwrap().contains(r#""ok":true"#));
+    next.close().unwrap();
+    assert_eq!(saved_exposure(&m.edit), Some(0.9));
 }

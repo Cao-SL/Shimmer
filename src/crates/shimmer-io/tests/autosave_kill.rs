@@ -130,7 +130,7 @@ fn one_round(work: &Path, ids: &[String], pkg: &Path) -> Round {
         p.rename_variant(&ids[1], "v1", "seq-0").unwrap();
         p.set_rating(&ids[2], 0).unwrap();
         assert!(p.edit(&ids[3], None, &tone(0.0)).unwrap().contains(r#""ok":true"#));
-        p.close();
+        p.close().unwrap();
     }
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "autosave_child", "--ignored", "--nocapture", "--test-threads=1"])
@@ -207,7 +207,7 @@ fn one_round(work: &Path, ids: &[String], pkg: &Path) -> Round {
     let p = library(work).open_folder(&SourcePath::new(work.join("photos"))).unwrap();
     assert!(p.read_only().is_none(), "上一个实例被强制结束后应当接管锁");
     assert_eq!(count_temp(pkg), 0, "重开时应清掉遗留的临时文件");
-    p.close();
+    p.close().unwrap();
     Round { received, bound, saved, temp_left }
 }
 
@@ -224,7 +224,7 @@ fn run(rounds: usize) {
     scan_all(&p);
     let ids = photo_ids(&p);
     let pkg = p.package().to_path_buf();
-    p.close();
+    p.close().unwrap();
     drop(p);
 
     let t0 = Instant::now();

@@ -13,8 +13,8 @@ use serde::Serialize;
 use serde_json::Value;
 use shimmer_contract::{CommandError, Engine, ErrorCode};
 use shimmer_io::{
-    Fs, FsConfig, Library, LibraryConfig, PhotoView, Project, ProjectEvent, ProjectSummary, ScanControl, ScanOptions,
-    SourcePath, ThumbCache, WritableRoot,
+    CloseError, Fs, FsConfig, Library, LibraryConfig, PhotoView, Project, ProjectEvent, ProjectSummary, ScanControl,
+    ScanOptions, SourcePath, ThumbCache, WritableRoot,
     project::{OpenError, PhotoVariants, ProjectError, ProjectErrorCode, VariantView},
     scan::{RASTER_EXTENSIONS, RAW_EXTENSIONS},
 };
@@ -23,7 +23,10 @@ use std::{
     collections::HashMap,
     ops::Deref,
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tauri::{
     App, AppHandle, Manager, Runtime, State, Window, WindowEvent,
@@ -63,6 +66,15 @@ impl From<ProjectError> for CmdError {
 impl From<OpenError> for CmdError {
     fn from(e: OpenError) -> Self {
         Self(serde_json::to_value(e).unwrap_or_default())
+    }
+}
+
+/// 关闭时有内容没写进磁盘：`code` 是 `notSaved`，`unsaved` 说明是哪些、为什么（`CloseError`）。
+impl From<CloseError> for CmdError {
+    fn from(e: CloseError) -> Self {
+        let mut out = Self::new("notSaved", format!("{e}。项目还开着，改动还在，可以再试"));
+        out.0["unsaved"] = serde_json::to_value(e).unwrap_or_default();
+        out
     }
 }
 
@@ -126,6 +138,8 @@ pub struct Hub {
     /// `DocumentStore::changed` 调用时还拿着引擎锁，不能再去问项目（会拿项目状态的锁，与自动保存的锁顺序相反），
     /// 所以在 `engine` 里记下来。这把锁里面只做查表，不再拿别的锁。
     doc_owner: Mutex<HashMap<String, Project>>,
+    /// 上一次关窗口因为有内容写不进去被拦下了，之后还没有写成过
+    exit_refused: Arc<AtomicBool>,
 }
 
 impl Hub {
@@ -141,6 +155,7 @@ impl Hub {
             scans: Mutex::default(),
             events: Arc::default(),
             doc_owner: Mutex::default(),
+            exit_refused: Arc::default(),
         }
     }
 
@@ -157,8 +172,11 @@ impl Hub {
     }
 
     fn opened(&self, p: Project) -> ProjectSummary {
-        let events = self.events.clone();
+        let (events, refused) = (self.events.clone(), self.exit_refused.clone());
         p.on_event(move |e| {
+            if matches!(e, ProjectEvent::SaveRecovered { .. }) {
+                refused.store(false, Ordering::Release);
+            }
             let sink = lock(&events).clone();
             if let Some(sink) = sink {
                 sink(e);
@@ -192,11 +210,19 @@ impl Hub {
 
     /// 关闭项目：写完改动、释放项目锁。先写完再从表里移除：写的这段时间里来的修改得到 `readOnly`
     /// （项目正在关闭），同一个项目的另一次关闭等它写完再返回。
-    fn close(&self, project_id: &str) {
-        let p = lock(&self.open).get(project_id).cloned();
-        if let Some(p) = p {
-            p.close();
-            self.forget_closed();
+    ///
+    /// 有内容写不进去时返回错误，项目留在表里、还能改，可以再关一次。`discard` 为真（用户决定放弃）时
+    /// 再写一次，写不成也关掉。没有打开的项目算已经关好。
+    fn close(&self, project_id: &str, discard: bool) -> Result<(), CloseError> {
+        let Some(p) = lock(&self.open).get(project_id).cloned() else { return Ok(()) };
+        let r = if discard { p.close_anyway() } else { p.close() };
+        self.forget_closed();
+        match r {
+            Err(e) if discard => {
+                log::warn!("按用户的要求放弃没写成的改动：{e}");
+                Ok(())
+            }
+            r => r,
         }
     }
 
@@ -206,16 +232,37 @@ impl Hub {
         lock(&self.doc_owner).retain(|_, p| !p.is_closed());
     }
 
-    /// 写完所有项目未保存的改动（窗口关闭时）。
+    /// 窗口要关了：能不能让它关。先把所有项目写一遍，都写成了就全部关闭，返回真。
+    ///
+    /// 有项目写不进去时返回假，一个项目都不关：内容只在内存里，窗口一关就没了。界面已经收到 `saveFailed`。
+    /// 用户再关一次时不再拦（盘可能一直回不来，不能让窗口关不掉），再写一次就关；中间写成过则重新算。
+    fn close_window(&self) -> bool {
+        if !self.exit_refused.load(Ordering::Acquire) {
+            let all: Vec<Project> = lock(&self.open).values().cloned().collect();
+            let failed = all.iter().filter(|p| p.flush().is_err()).count();
+            if failed > 0 {
+                self.exit_refused.store(true, Ordering::Release);
+                log::error!("有 {failed} 个项目的改动没能写进磁盘，这次先不关窗口");
+                return false;
+            }
+        }
+        self.close_all();
+        true
+    }
+
+    /// 写完所有项目未保存的改动，全部关闭。写不进去的只能记日志（窗口已经没了，或用户第二次要求关）。
     fn close_all(&self) {
         for (_, c) in lock(&self.scans).drain() {
             c.cancel();
         }
         let all: Vec<Project> = lock(&self.open).values().cloned().collect();
         for p in &all {
-            p.close();
+            if let Err(e) = p.close_anyway() {
+                log::error!("关闭窗口时{e}，这些改动丢了");
+            }
         }
         self.forget_closed();
+        self.exit_refused.store(false, Ordering::Release);
     }
 
     fn subscribe(&self, sink: EventSink) {
@@ -368,12 +415,13 @@ pub fn manage<R: Runtime>(app: &App<R>, data: &DataDirs, explicit_data_dir: bool
     Ok(())
 }
 
-/// 窗口关闭时写完所有项目的改动、释放项目锁。
+/// 窗口关闭时写完所有项目的改动、释放项目锁。写不进去时第一次先不关窗口，见 [`Hub::close_window`]。
 pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
-    if matches!(event, WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed)
-        && let Some(p) = window.try_state::<Projects>()
-    {
-        p.close_all();
+    let Some(p) = window.try_state::<Projects>() else { return };
+    match event {
+        WindowEvent::CloseRequested { api, .. } if !p.close_window() => api.prevent_close(),
+        WindowEvent::Destroyed => p.close_all(),
+        _ => {}
     }
 }
 
@@ -413,10 +461,11 @@ pub fn project_open_project(projects: State<'_, Projects>, token: String) -> R<P
     projects.open_project(&token)
 }
 
-/// 关闭项目：写完改动、释放项目锁。
+/// 关闭项目：写完改动、释放项目锁。有内容写不进去时返回 `notSaved`（带 `unsaved`），项目还开着，可以再试；
+/// 用户决定放弃这些改动时带上 `discard: true` 再调一次。
 #[tauri::command(async)]
-pub fn project_close(projects: State<'_, Projects>, project_id: String) {
-    projects.close(&project_id);
+pub fn project_close(projects: State<'_, Projects>, project_id: String, discard: Option<bool>) -> R<()> {
+    Ok(projects.close(&project_id, discard.unwrap_or(false))?)
 }
 
 /// 订阅所有打开的项目的事件（照片状态、保存失败）。后订阅的替换先订阅的。
@@ -715,7 +764,7 @@ mod tests {
 
         // 关闭项目之后同一份文档也找不到
         assert_eq!(call(&s, &doc(&photo, "v1"), &tone(1.0))["ok"], true);
-        h.close(&sum.id);
+        h.close(&sum.id, false).unwrap();
         let r = call(&s, &doc(&photo, "v1"), &tone(2.0));
         assert_eq!(r["error"]["code"], "unknownDocument");
         assert!(lock(&h.doc_owner).is_empty(), "关闭项目时清掉文档的归属");
@@ -744,7 +793,7 @@ mod tests {
 
             let first = {
                 let (h, id) = (h.clone(), sum.id.clone());
-                std::thread::spawn(move || h.close(&id))
+                std::thread::spawn(move || h.close(&id, false).unwrap())
             };
             let t0 = Instant::now();
             while !fb
@@ -761,7 +810,7 @@ mod tests {
             if all {
                 h.close_all()
             } else {
-                h.close(&sum.id)
+                h.close(&sum.id, false).unwrap()
             }
             assert!(edit_file.is_file(), "返回时改动应当已经写完");
             assert!(lock(&h.open).is_empty() && lock(&h.doc_owner).is_empty());
@@ -774,6 +823,91 @@ mod tests {
             assert_eq!(exposure(&session(&h2), &doc(&a, "v1")), Some(1.0));
             h2.close_all();
         }
+    }
+
+    /// 打开两张散图、改了第一张，写编辑文件一直报磁盘满。
+    fn unsavable(dir: &Path) -> (Arc<FaultBackend>, Arc<Hub>, EditSession, String, String) {
+        let files = fake_photos(dir);
+        let fb = Arc::new(FaultBackend::default());
+        let mut cfg = LibraryConfig::new(dir.join("projects"), "test");
+        cfg.autosave_delay = Duration::from_secs(600);
+        let h = Arc::new(Hub::new(Library::new(Fs::with_backend(fb.clone(), FsConfig::default()), cfg)));
+        let s = session(&h);
+        let tokens: Vec<String> = files.iter().map(|p| h.issue_token(p.clone())).collect();
+        let sum = h.open_photos(&tokens).unwrap();
+        let a = sum.photo_ids[0].clone();
+        fb.add_rule(Rule::new(Fault::Fail(std::io::ErrorKind::StorageFull)).path("edit.json"));
+        assert_eq!(call(&s, &doc(&a, "v1"), &tone(1.0))["ok"], true);
+        (fb, h, s, sum.id, a)
+    }
+
+    /// 重新打开，看磁盘上存的是多少。
+    fn stored(dir: &Path, photo: &str) -> Option<f64> {
+        let h = hub(&dir.join("projects"));
+        let token = h.issue_token(dir.join("photos").join("IMG_0001.jpg"));
+        assert!(h.open_photos(&[token]).unwrap().read_only.is_none());
+        let v = exposure(&session(&h), &doc(photo, "v1"));
+        h.close_all();
+        v
+    }
+
+    #[test]
+    fn 关闭项目写不进去_返回没写成的内容_项目还开着() {
+        let dir = TempDir::new("cmd-close-fail");
+        let (fb, h, s, id, a) = unsavable(&dir.0);
+        let e = CmdError::from(h.close(&id, false).unwrap_err());
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(e.code(), "notSaved");
+        assert_eq!((&v["unsaved"]["projectId"], &v["unsaved"]["unsavedPhotos"]), (&json!(id), &json!([a])));
+        assert_eq!(
+            (&v["unsaved"]["unsavedProject"], &v["unsaved"]["error"]["kind"]),
+            (&json!(false), &json!("diskFull"))
+        );
+        // 还在表里、还能改
+        assert_eq!(call(&s, &doc(&a, "v1"), &tone(1.5))["ok"], true);
+        assert_eq!(exposure(&s, &doc(&a, "v1")), Some(1.5));
+        // 盘好了再关一次就写成
+        fb.clear_rules();
+        h.close(&id, false).unwrap();
+        assert_eq!(h.project(&id).unwrap_err().code(), "unknownProject");
+        h.close(&id, false).unwrap();
+        assert_eq!(stored(&dir.0, &a), Some(1.5));
+
+        // 用户决定放弃：关掉，磁盘上没有这次的改动
+        let dir = TempDir::new("cmd-discard");
+        let (_fb, h, _s, id, a) = unsavable(&dir.0);
+        h.close(&id, true).unwrap();
+        assert!(lock(&h.open).is_empty() && lock(&h.doc_owner).is_empty());
+        assert_eq!(stored(&dir.0, &a), None);
+    }
+
+    #[test]
+    fn 关窗口时写不进去_第一次拦下_写成过重新算_第二次放行() {
+        let dir = TempDir::new("cmd-window");
+        let (fb, h, s, id, a) = unsavable(&dir.0);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        h.subscribe(Arc::new(move |e| lock(&sink).push(e)));
+        assert!(!h.close_window(), "内容只在内存里，先不能关");
+        assert!(lock(&events).iter().any(|e| matches!(e, ProjectEvent::SaveFailed { .. })), "界面收到保存失败");
+        assert_eq!(call(&s, &doc(&a, "v1"), &tone(2.0))["ok"], true, "窗口还在，照常能改");
+
+        // 写成过一次，之后又写不进去：重新拦一次
+        fb.clear_rules();
+        h.project(&id).unwrap().flush().unwrap();
+        fb.add_rule(Rule::new(Fault::Fail(std::io::ErrorKind::StorageFull)).path("edit.json"));
+        assert_eq!(call(&s, &doc(&a, "v1"), &tone(3.0))["ok"], true);
+        assert!(!h.close_window());
+        assert!(h.close_window(), "第二次不再拦，免得窗口关不掉");
+        assert!(lock(&h.open).is_empty());
+        assert_eq!(stored(&dir.0, &a), Some(2.0));
+
+        // 写得进去时一次就关，内容都在
+        let dir = TempDir::new("cmd-window-ok");
+        let (fb, h, _s, _id, a) = unsavable(&dir.0);
+        fb.clear_rules();
+        assert!(h.close_window());
+        assert_eq!(stored(&dir.0, &a), Some(1.0));
     }
 
     #[test]

@@ -6,15 +6,18 @@
 //!   另外，登记过的照片文件夹（[`Fs::protect_source`]）里一律拒绝写入，即使有人把可写根目录建在了里面。
 //! - 不做内存映射：读进内存或分段读。
 //! - 原子写：先写同目录下的临时文件并落盘，再改名换上；临时文件名以 `.` 开头、以 [`TEMP_SUFFIX`] 结尾，
-//!   遗留的由 [`Fs::cleanup_temp_files`] 清理。
+//!   遗留的由 [`Fs::cleanup_temp_files`] 清理。同一个目标上的改名、删除按先后排队（`commit.rs`）：
+//!   卡住、调用方已经拿到"超时"的那次可能以后才完成，但不会盖掉后来写成的内容。
 use crate::{
     CancelToken,
     backend::{FsBackend, RawEntry, RawKind, RawMeta, ReadHandle, StdBackend},
+    commit::{Commit, Commits},
     error::{ErrorKind, IoError, Op, OsErrorClassifier},
     ids,
     location::{ExportPath, Readable, SourcePath, WritablePath, WritableRoot, is_within},
     pathtag::PathTag,
     pool::Pool,
+    project::OpenTable,
     task::{Ctx, Expire, IoTask, Slot, arm_deadline},
 };
 use std::{
@@ -78,9 +81,21 @@ pub(crate) struct Inner {
     protected: RwLock<Vec<PathBuf>>,
     /// 程序自己的目录（项目目录、缓存目录），见 [`Fs::own_dir`]
     owned: RwLock<Vec<PathBuf>>,
+    /// 正在进行的改名、删除：同一个目标上先发出的做完，后来的才发出
+    pub(crate) commits: Commits,
+    /// 本进程里打开的项目，由 [`crate::Library`] 用。放在这里而不是 `Library` 里：改了项目存放位置要换一个
+    /// `Library`，已经打开的项目还得认得出来，否则会被自己的项目锁挡成只读
+    pub(crate) opened: OpenTable,
 }
 
 impl Inner {
+    /// 占住要改名、删除的路径（见 [`Commits`]）；调用方已经放弃时返回"已取消"。
+    fn commit(&self, op: Op, ctx: &Ctx, paths: &[&Path]) -> Result<Commit<'_>, IoError> {
+        self.commits.begin(ctx, paths).ok_or_else(|| {
+            IoError::new(ErrorKind::Cancelled, op, paths.last().map(|p| p.to_path_buf()), "调用方已放弃")
+        })
+    }
+
     pub(crate) fn err(&self, op: Op, path: &Path, e: &io::Error) -> IoError {
         IoError::from_io(op, Some(path.to_path_buf()), e, self.cfg.os_error_classifier)
     }
@@ -135,6 +150,8 @@ impl Fs {
                 cfg,
                 protected: RwLock::new(Vec::new()),
                 owned: RwLock::new(Vec::new()),
+                commits: Commits::default(),
+                opened: OpenTable::default(),
             }),
         }
     }
@@ -309,17 +326,19 @@ impl Fs {
                 "只能在同一个可写根目录之内改名",
             )));
         }
-        self.run(Op::Rename, Some(dst.clone()), o, move |i, _| {
+        self.run(Op::Rename, Some(dst.clone()), o, move |i, ctx| {
             i.check_not_protected(Op::Rename, &src)?;
             i.check_not_protected(Op::Rename, &dst)?;
+            let _commit = i.commit(Op::Rename, ctx, &[&src, &dst])?;
             i.backend.rename_replace(&src, &dst).map_err(|e| i.err(Op::Rename, &dst, &e))
         })
     }
 
     pub fn remove_file(&self, p: &WritablePath, o: Opts) -> IoTask<()> {
         let path = p.as_path().to_path_buf();
-        self.run(Op::Remove, Some(path.clone()), o, move |i, _| {
+        self.run(Op::Remove, Some(path.clone()), o, move |i, ctx| {
             i.check_not_protected(Op::Remove, &path)?;
+            let _commit = i.commit(Op::Remove, ctx, &[&path])?;
             i.backend.remove_file(&path).map_err(|e| i.err(Op::Remove, &path, &e))
         })
     }
@@ -337,6 +356,7 @@ impl Fs {
         }
         self.run(Op::Remove, Some(path.clone()), o, move |i, ctx| {
             i.check_not_protected(Op::Remove, &path)?;
+            let _commit = i.commit(Op::Remove, ctx, &[&path])?;
             remove_tree(i, ctx, &path)
         })
     }
@@ -410,10 +430,9 @@ fn atomic_write(i: &Inner, ctx: &Ctx, target: &Path, data: &[u8], replace: bool)
         e
     };
     b.write_new(&tmp, data, &|| ctx.should_stop()).map_err(|e| cleanup(i.err(Op::Write, target, &e)))?;
-    // 最后一个可以放弃的时刻：调用方已经拿到超时或取消，就不要再换上去了
-    if ctx.should_stop() {
-        return Err(cleanup(IoError::new(ErrorKind::Cancelled, Op::Write, Some(target.to_path_buf()), "调用方已放弃")));
-    }
+    // 最后一个可以放弃的时刻：调用方已经拿到超时或取消，就不要再换上去了。
+    // 同一个目标上一次的改名还卡着时在这里等它，免得它晚到、把这次的内容盖掉
+    let commit = i.commit(Op::Write, ctx, &[target]).map_err(cleanup)?;
     if replace {
         // Windows 上目标刚被别的程序（杀毒、索引）短暂打开时改名会失败，稍等重试几次
         let mut attempt = 0;
@@ -455,6 +474,7 @@ fn atomic_write(i: &Inner, ctx: &Ctx, target: &Path, data: &[u8], replace: bool)
             }
         }
     }
+    drop(commit);
     if let Some(dir) = target.parent() {
         let _ = b.sync_dir(dir);
     }
