@@ -7,6 +7,13 @@
   height: 100%;
 }
 
+/* 出错页（ui/ErrorPage.tsx）：代替整个界面 */
+.error-page {
+  display: grid;
+  place-items: center;
+  height: 100%;
+}
+
 .main {
   display: flex;
   flex-direction: column;
