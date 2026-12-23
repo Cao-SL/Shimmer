@@ -3,7 +3,8 @@
 //   shots     各页面 × 浅色/深色 × 1280/1600 × 中文/英文 的截图（UI-20261216-02 V3）
 //   text      英文界面不残留中文、文字不溢出不截断（V4；中文界面也查溢出）
 //   keyboard  只用键盘：打开文件夹 → 选照片 → 打星、标旗 → 进编辑 → 拖滑块 → 撤销 → 返回（V5），每一步焦点都可见；
-//             再用键盘在子文件夹里进两层、逐层回来，焦点一直留在网格上（V13 的浏览器部分）
+//             再用键盘在子文件夹里进两层、逐层回来，焦点一直留在网格上（V13 的浏览器部分）；
+//             首页从最近项目里移除：鼠标点移除不打开项目、双击只移除一张，键盘移除后焦点不丢（V15 的浏览器部分）
 //   perf      一万张照片的网格滚动：单元格数量、帧时间、内存（V8）
 //   mock      样稿 prototypes/ui-mock/index.html 的同尺寸截图，和正式界面并排的对照页 compare.html
 // 不下载浏览器，也不访问网络：页面由本脚本在 127.0.0.1 上提供，找不到浏览器就报错退出。
@@ -501,6 +502,71 @@ async function taskFolders(page, report) {
   report.folders = { steps, pass: steps.length === 10 && steps.every((s) => s.pass) }
 }
 
+/** 首页：从最近项目里移除（变更单 3）。鼠标点移除不打开项目，双击只移除一张；键盘移除后焦点不丢；按住回车不会一路删下去 */
+async function taskHome(page, report) {
+  const steps = []
+  const read = () =>
+    page.eval(`(() => {
+      const cards = [...document.querySelectorAll('.cards > li')]
+      const a = document.activeElement
+      return {
+        route: window.__shimmer.app.state.route.name,
+        cards: cards.map((e) => e.querySelector('b').textContent.trim()),
+        saved: window.__shimmer.app.state.settings.recent.length,
+        side: document.querySelectorAll('.sidebar .side-title ~ .nav-item [data-user]').length,
+        focus: cards.findIndex((e) => e.contains(a)),
+        onRemove: !!a?.matches('.card-remove'),
+        label: a?.getAttribute('aria-label') ?? a?.textContent.trim().slice(0, 30) ?? null,
+        // 移除按钮本来就有阴影，只认焦点框
+        visible: !!a?.matches(':focus-visible') && getComputedStyle(a).outlineStyle !== 'none' && parseFloat(getComputedStyle(a).outlineWidth) > 0,
+        describes: document.getElementById(a?.getAttribute('aria-describedby') ?? '')?.textContent.trim() ?? null,
+      }
+    })()`)
+  const step = async (name, act, ok) => {
+    const was = await read()
+    await act()
+    await page.settle()
+    const got = await read()
+    steps.push({ name, pass: ok(got, was), got })
+  }
+  const click = async (sel, times = 1) => {
+    const p = await page.eval(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 } })()`)
+    await page.cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...p, button: 'none' })
+    for (let clickCount = 1; clickCount <= times; clickCount++)
+      for (const type of ['mousePressed', 'mouseReleased']) await page.cdp.send('Input.dispatchMouseEvent', { type, ...p, button: 'left', clickCount })
+  }
+  const gone = (g, w, i) => g.route === 'home' && JSON.stringify(g.cards) === JSON.stringify(w.cards.filter((_, k) => k !== i)) && g.saved === g.cards.length
+  await page.viewport(1280, 800)
+  await page.fresh('#/', { lang: 'zh-CN', theme: 'light' })
+  try {
+    await step('每张卡片都有移除按钮', async () => {}, (g) => g.cards.length >= 4)
+    await step('鼠标点第二张的移除：只少这一张，不打开项目', () => click('.cards > li:nth-child(2) .card-remove'), (g, w) => gone(g, w, 1))
+    await step('双击移除：也只少一张', () => click('.cards > li:nth-child(2) .card-remove', 2), (g, w) => gone(g, w, 1))
+    await page.fresh('#/', { lang: 'zh-CN', theme: 'light' })
+    await step('Tab：先到卡片，再到它的移除按钮，说明是哪个项目', async () => {
+      for (let i = 0; i < 40 && !(await read()).onRemove; i++) await page.key('Tab')
+    }, (g) => g.focus === 0 && g.visible && g.label === '从最近项目里去掉' && g.describes === g.cards[0])
+    await page.shot(path.join(OUT, 'home-remove-focus.png'))
+    await step('回车移除：焦点到下一张的移除按钮', () => page.key('Enter'), (g, w) => gone(g, w, 0) && g.focus === 0 && g.onRemove && g.visible)
+    await step('按住回车：不再往下删', async () => {
+      const base = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r', unmodifiedText: '\r' }
+      for (let i = 0; i < 5; i++) await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', autoRepeat: true, ...base })
+      await page.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
+    }, (g, w) => g.cards.length === w.cards.length && g.route === 'home')
+    await step('一张张移除到空：显示空状态，焦点到"打开文件夹"', async () => {
+      for (let i = 0; i < 20 && (await read()).cards.length; i++) await page.key('Enter')
+    }, (g) => g.cards.length === 0 && g.saved === 0 && g.side === 0 && g.visible && g.label === '打开文件夹')
+    await page.fresh('#/', { lang: 'zh-CN', theme: 'light' })
+    await page.eval(`(() => { const app = window.__shimmer.app; app.updateSettings({ recent: [{ id: 'gone', openedAt: '' }, ...app.state.settings.recent] }); return app.refreshRecent() })()`)
+    await page.settle()
+    await page.shot(path.join(OUT, 'home-missing.png'))
+    await step('找不到的项目也能移除', () => click('.cards > li:nth-child(1) .card-remove'), (g, w) => w.cards[0] === '找不到这个项目' && gone(g, w, 0))
+  } catch (e) {
+    steps.push({ name: '中断', pass: false, detail: String(e.message ?? e) })
+  }
+  report.home = { steps, pass: steps.length === 8 && steps.every((s) => s.pass) }
+}
+
 async function taskPerf(page, report) {
   await page.viewport(1600, 1000)
   await page.fresh('#/grid/p-family', { lang: 'zh-CN', theme: 'dark' })
@@ -649,6 +715,7 @@ try {
   if (tasks.includes('shots') || tasks.includes('text')) await taskShots(page, report, tasks.includes('text'))
   if (tasks.includes('keyboard')) await taskKeyboard(page, report)
   if (tasks.includes('keyboard')) await taskFolders(page, report)
+  if (tasks.includes('keyboard')) await taskHome(page, report)
   if (tasks.includes('perf')) await taskPerf(page, report)
   if (tasks.includes('mock')) await taskMock(page, report)
 } finally {
@@ -661,6 +728,6 @@ try {
   await sleep(500)
   await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }).catch(() => {})
 }
-const failed = [report.text && !report.text.pass && 'text', report.keyboard && !report.keyboard.pass && 'keyboard', report.folders && !report.folders.pass && 'folders', errors.length && 'page-errors'].filter(Boolean)
-console.log(JSON.stringify({ out: OUT, text: report.text?.pass, cjk: report.text?.cjkResidue.length, overflow: report.text?.overflow.length, keyboard: report.keyboard?.pass, folders: report.folders?.pass, idle: report.perf?.idle, perf: report.perf?.passes?.map((p) => ({ p95: p.p95, cells: p.maxCells, heap: p.after.heapMB })), uiOnly: report.perf?.uiOnly?.map((p) => ({ p50: p.p50, p95: p.p95, worst: p.worst })), pageErrors: errors.length }, null, 1))
+const failed = [report.text && !report.text.pass && 'text', report.keyboard && !report.keyboard.pass && 'keyboard', report.folders && !report.folders.pass && 'folders', report.home && !report.home.pass && 'home', errors.length && 'page-errors'].filter(Boolean)
+console.log(JSON.stringify({ out: OUT, text: report.text?.pass, cjk: report.text?.cjkResidue.length, overflow: report.text?.overflow.length, keyboard: report.keyboard?.pass, folders: report.folders?.pass, home: report.home?.pass, idle: report.perf?.idle, perf: report.perf?.passes?.map((p) => ({ p95: p.p95, cells: p.maxCells, heap: p.after.heapMB })), uiOnly: report.perf?.uiOnly?.map((p) => ({ p50: p.p50, p95: p.p95, worst: p.worst })), pageErrors: errors.length }, null, 1))
 process.exit(failed.length ? 1 : 0)

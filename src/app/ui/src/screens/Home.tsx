@@ -1,4 +1,5 @@
 // 首页：打开文件夹、打开照片、最近项目（UI-02 2.1）。
+import { useRef } from 'react'
 import type { ProjectSummary } from '../contract/project.ts'
 import type { RecentItem } from '../model/app.ts'
 import { Button, EmptyState, IconButton } from '../ui/controls.tsx'
@@ -12,13 +13,21 @@ export function HomeScreen() {
   const { app, t } = useServices()
   const opening = useApp((s) => s.opening)
   const recent = useApp((s) => s.recent)
+  const home = useRef<HTMLDivElement>(null)
+  /** 移除后按钮就没了：先把焦点交给下一个（没有就上一个）卡片的移除按钮，都没有就交给"打开文件夹" */
+  const forget = (id: string, i: number) => {
+    const rest = home.current?.querySelectorAll<HTMLButtonElement>('.card-remove')
+    const next = rest?.[i + 1] ?? rest?.[i - 1] ?? home.current?.querySelector<HTMLButtonElement>('.home-actions button')
+    next?.focus()
+    app.forgetRecent(id)
+  }
   return (
     <section className="view" aria-labelledby="home-title">
       <header className="toolbar">
         <h1 id="home-title">{t('nav.home')}</h1>
       </header>
       <div className="content">
-        <div className="home">
+        <div className="home" ref={home}>
           <div>
             <h2 className="home-title">{t('home.title')}</h2>
             <p className="home-lead">{t('home.lead')}</p>
@@ -51,9 +60,24 @@ export function HomeScreen() {
               <EmptyState icon={<Icon.recent />} title={t('home.noRecent')} body={t('home.noRecentBody')} />
             ) : (
               <ul className="cards" role="list">
-                {recent.items.map((r) => (
+                {recent.items.map((r, i) => (
                   <li key={r.id}>
                     <RecentCard item={r} />
+                    {/* 和卡片并排，不放在卡片按钮里面：点它不会打开项目 */}
+                    <IconButton
+                      label={t('home.forget')}
+                      className="card-remove"
+                      aria-describedby={`recent-name-${r.id}`}
+                      // 移除后下一张正好移到鼠标底下、焦点也移过去：双击只算一次，按住回车不放不会一路删下去
+                      onClick={(e) => {
+                        if (e.detail < 2) forget(r.id, i)
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.repeat && e.key === 'Enter') e.preventDefault()
+                      }}
+                    >
+                      <Icon.close />
+                    </IconButton>
                   </li>
                 ))}
               </ul>
@@ -75,12 +99,9 @@ function RecentCard({ item }: { item: RecentItem }) {
           <Icon.unsupported />
         </span>
         <span className="card-meta">
-          <b className="ellipsis">{t('home.missingProject')}</b>
+          <b className="ellipsis" id={`recent-name-${item.id}`}>{t('home.missingProject')}</b>
           <span className="card-line">{t('home.missingProjectBody')}</span>
         </span>
-        <IconButton label={t('home.forget')} className="card-remove" onClick={() => app.forgetRecent(item.id)}>
-          <Icon.close />
-        </IconButton>
       </div>
     )
   }
@@ -91,7 +112,7 @@ function RecentCard({ item }: { item: RecentItem }) {
         {s.coverPhotoId ? <Thumb projectId={s.id} photo={{ id: s.coverPhotoId, kind: 'photo', status: 'ok' }} edge={COVER_EDGE} /> : <Icon.folder />}
       </span>
       <span className="card-meta">
-        <b className="ellipsis" data-user="">{s.kind === 'loose' ? t('project.loose') : s.name}</b>
+        <b className="ellipsis" id={`recent-name-${s.id}`} data-user="">{s.kind === 'loose' ? t('project.loose') : s.name}</b>
         <span className="card-line" id={`recent-${s.id}`}>
           <Location summary={s} />
         </span>

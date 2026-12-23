@@ -217,6 +217,11 @@
   list-style: none;
 }
 
+/* 移除按钮（.card-remove）和卡片并排，按这一格定位 */
+.cards > li {
+  position: relative;
+}
+
 .card {
   position: relative;
   width: 100%;
@@ -280,10 +285,16 @@ button.card:hover {
   border-bottom: var(--border-width) dashed var(--color-border-strong);
 }
 
+/* 压在封面上，要有不透明的底；悬停色是半透明的，叠在底色上 */
 .card-remove {
   position: absolute;
   top: var(--space-1);
   right: var(--space-1);
+  background: var(--color-surface-raised);
+  box-shadow: var(--shadow-1);
+}
+.card-remove:hover:not(:disabled) {
+  background: linear-gradient(var(--color-surface-hover), var(--color-surface-hover)) var(--color-surface-raised);
 }
 
 .card.is-skeleton .card-cover,

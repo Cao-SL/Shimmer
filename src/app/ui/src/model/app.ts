@@ -239,13 +239,17 @@ export class AppModel {
     this.store.set((s) => ({ recent: { ...s.recent, status: 'loading' } }))
     try {
       const list = ids.length ? await this.backend.project.describe(ids) : []
-      this.store.set({ recent: { status: 'ready', items: ids.map((id, i) => ({ id, summary: list[i] ?? null })) } })
+      // 等结果的时候可能刚移除了几个，不能让它们又冒出来
+      const kept = new Set(this.state.settings.recent.map((r) => r.id))
+      const items = ids.map((id, i) => ({ id, summary: list[i] ?? null })).filter((r) => kept.has(r.id))
+      this.store.set({ recent: { status: 'ready', items } })
     } catch (e) {
       this.store.set((s) => ({ recent: { status: 'failed', items: s.recent.items } }))
       this.notify('error', 'notice.recentFailed', { error: toShimmerError(e), action: { key: 'action.retry', run: () => void this.refreshRecent() } })
     }
   }
 
+  /** 从最近项目里移除：只改设置里的列表，不删项目、不动本机记录、不碰照片。以后自己再打开它就回来（变更单 3） */
   forgetRecent(id: string) {
     this.updateSettings({ recent: this.state.settings.recent.filter((r) => r.id !== id) })
     this.store.set((s) => ({ recent: { ...s.recent, items: s.recent.items.filter((r) => r.id !== id) } }))

@@ -587,6 +587,56 @@ test('最近项目：打不开时的"重试"照原来的来路算', async () => 
   app.dispose()
 })
 
+// ---------- 从最近项目里移除（变更单 3） ----------
+
+test('移除正常的项目：列表和存下来的设置里都没有它，别的先后不变；再打开同一个文件夹就回来，修改还在', async () => {
+  const { app, backend } = await setup()
+  await openWeekend(app)
+  const doc = { photoId: 'w1', variantId: app.state.project.photos.find((p) => p.id === 'w1').activeVariant }
+  const exposure = async () => (await backend.core.execute({ cmd: 'getDocument' }, doc)).result.document
+  await app.setRating('w1', 5)
+  const edited = await backend.core.execute({ cmd: 'setOperation', layerId: 'base', type: 'adjust.tone', params: { exposure: 1.25 } }, doc)
+  assert.equal(edited.ok, true)
+  const document = await exposure()
+  app.navigate({ name: 'home' })
+  await waitFor(() => app.state.recent.status === 'ready' && app.state.recent.items[0]?.id === 'p-weekend', '首页的最近项目')
+  assert.ok(app.state.recent.items[0].summary, '是正常的项目，不是找不到的')
+  const others = app.state.settings.recent.slice(1)
+  assert.ok(others.length > 1)
+
+  app.forgetRecent('p-weekend')
+  assert.deepEqual(app.state.settings.recent, others)
+  assert.deepEqual(app.state.recent.items.map((r) => r.id), others.map((r) => r.id))
+  assert.equal(app.state.project.summary.id, 'p-weekend', '正开着的照常开着')
+  assert.equal(app.state.notices.length, 0)
+  await app.saveNow()
+  app.dispose()
+
+  // 关掉重开：仍然没有；自己再选同一个文件夹：回到最前，星级和修改都在
+  const again = new AppModel(backend)
+  await again.init()
+  assert.deepEqual(again.state.settings.recent, others)
+  assert.deepEqual(again.state.recent.items.map((r) => r.id), others.map((r) => r.id))
+  await again.openFolder()
+  await waitFor(() => again.state.project?.scan === 'done', '扫描完成')
+  assert.equal(again.state.project.summary.id, 'p-weekend')
+  assert.deepEqual(again.state.settings.recent.map((r) => r.id), ['p-weekend', ...others.map((r) => r.id)])
+  assert.equal(again.state.project.photos.find((p) => p.id === 'w1').rating, 5)
+  assert.deepEqual(await exposure(), document)
+  again.dispose()
+})
+
+test('移除时最近项目正在刷新：刷新的结果不会让它又冒出来', async () => {
+  const { app } = await setup()
+  const ids = app.state.settings.recent.map((r) => r.id)
+  const refreshing = app.refreshRecent()
+  app.forgetRecent(ids[1])
+  await refreshing
+  assert.equal(app.state.recent.status, 'ready')
+  assert.deepEqual(app.state.recent.items.map((r) => r.id), ids.filter((_, i) => i !== 1))
+  app.dispose()
+})
+
 test('自动保存失败一直提醒，恢复后收起', async () => {
   const { app, backend } = await setup()
   backend.setSaveState({ projectId: 'p-weekend', error: { code: 'disk-full' } })

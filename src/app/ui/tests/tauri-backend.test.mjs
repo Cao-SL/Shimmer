@@ -183,6 +183,34 @@ test('真实外壳的数据层：进出子文件夹不进最近项目，打开�
   app.dispose()
 })
 
+test('真实外壳的数据层：从最近项目里移除只存设置，不调用别的命令；再打开就回来', async () => {
+  let saved = { version: 1, recent: ['p', 'q', 'r'].map((id) => ({ id, openedAt: '2026-12-20T00:00:00.000Z' })) }
+  const s = shell({
+    settings_load: () => saved,
+    settings_save: ({ value }) => void (saved = value),
+    project_cards: ({ ids }) => ids.map((id) => ({ ...card, id })),
+    project_pick_folder: () => 't-q',
+    project_open_folder: () => summary({ id: 'q' }),
+    project_photo_ids: () => ['a'],
+    project_parent: () => null,
+    project_scan: () => 'scan1',
+  })
+  const app = new AppModel(new TauriBackend(texts))
+  await app.init()
+  assert.ok(app.state.recent.items.every((r) => r.summary))
+  const before = s.calls.length
+  app.forgetRecent('q')
+  await app.saveNow()
+  assert.deepEqual(s.calls.slice(before).map(([c]) => c), ['settings_save'])
+  assert.deepEqual(saved.recent.map((r) => r.id), ['p', 'r'])
+  assert.deepEqual(app.state.recent.items.map((r) => r.id), ['p', 'r'])
+  await app.openFolder()
+  assert.deepEqual(app.state.settings.recent.map((r) => r.id), ['q', 'p', 'r'])
+  await app.saveNow()
+  assert.deepEqual(saved.recent.map((r) => r.id), ['q', 'p', 'r'])
+  app.dispose()
+})
+
 test('扫描：全在线时直接结束；取消后不再送事件', async () => {
   const s = shell({ project_scan: () => 'scan1' })
   const b = new TauriBackend(texts)
