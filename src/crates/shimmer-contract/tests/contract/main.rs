@@ -5,6 +5,7 @@ mod common;
 
 mod boundaries;
 mod command_objects;
+mod export_records;
 mod samples;
 mod v10_dependencies;
 mod v2_roundtrip;
