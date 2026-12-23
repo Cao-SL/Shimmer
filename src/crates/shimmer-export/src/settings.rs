@@ -234,13 +234,25 @@ impl ExportSettings {
         Ok((w, h))
     }
 
-    /// 估算文件大小（字节）。不压缩的 TIFF 是准数；其余是偏大的经验值，只用来提前提醒。
+    /// 估算文件大小（字节）。不压缩的 TIFF 是准数；其余是经验值，只用来提前提醒。
+    ///
+    /// 有损格式按每像素字节数算：体积随量化步长的 0.585 次方下降（步长减半，体积约 1.5 倍），质量 90 起
+    /// JPEG 存完整色差，再乘 1.3。对 7 张样张、质量 60～95，估算是实际的 0.68～2.2 倍，多数略偏大
+    /// （设计文档 5.3）；画面里细节越多，实际越大。
     pub fn estimate_bytes(&self, width: u32, height: u32) -> SizeEstimate {
         let raw = u64::from(width) * u64::from(height) * 3 * u64::from(self.depth() / 8);
         let exact = self.format == Format::Tiff && !self.tiff_compress;
         let bytes = match self.lossy_quality() {
-            // 质量 100 约每像素 1.5 字节，90 约 0.6，往下更小
-            Some(q) => (raw as f64 / 3.0 * (0.15 + 1.35 * (f64::from(q) / 100.0).powi(10))) as u64,
+            Some(q) => {
+                let step = f64::from(crate::encode::quant_percent(q)).max(2.0) / 100.0;
+                let kind = match self.format {
+                    // WebP 同一质量数字下比 JPEG 小；只有一张样张的数据
+                    Format::Webp => 0.75,
+                    _ if crate::encode::full_chroma(q) => 1.3,
+                    _ => 1.0,
+                };
+                (raw as f64 / 3.0 * 0.1 * step.powf(-0.585) * kind) as u64
+            }
             None => raw,
         };
         SizeEstimate { bytes: bytes + 64 * 1024, exact }
@@ -307,6 +319,22 @@ mod tests {
         assert_eq!(back["futureOption"]["a"], 1);
         assert_eq!(back["metadata"], "shooting");
         assert_eq!(serde_json::from_value::<ExportSettings>(back).unwrap(), s);
+    }
+
+    #[test]
+    fn jpeg_的体积估算与样张差不太多() {
+        // (质量, 样张里每像素最少、最多多少字节)，来自设计文档 5.3 的 7 张
+        for (quality, least, most) in [(60, 0.052, 0.160), (80, 0.083, 0.243), (90, 0.179, 0.488), (95, 0.290, 0.715)] {
+            let s = ExportSettings { quality, ..Default::default() };
+            let per_pixel = s.estimate_bytes(7028, 4688).bytes as f64 / (7028.0 * 4688.0);
+            assert!((least..=2.3 * least).contains(&per_pixel), "质量 {quality}：{per_pixel}");
+            assert!(per_pixel >= 0.65 * most, "质量 {quality}：{per_pixel}");
+        }
+        // 质量越高越大，极端的质量也给得出数
+        let all: Vec<u64> = (1..=100)
+            .map(|quality| ExportSettings { quality, ..Default::default() }.estimate_bytes(6000, 4000).bytes)
+            .collect();
+        assert!(all.is_sorted() && all[0] > 0 && all[99] < 6000 * 4000 * 3);
     }
 
     #[test]

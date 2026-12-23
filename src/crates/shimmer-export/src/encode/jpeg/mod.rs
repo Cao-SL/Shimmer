@@ -49,10 +49,20 @@ const CHROMA: [u8; 64] = [
     99, 99, 99, 99, 99, 99, 99, 99,
 ];
 
-/// 按质量缩放例表。这是各家通行的换算，质量数字因此和别的软件大致可比
-fn scaled(table: &[u8; 64], quality: u8) -> [u8; 64] {
+/// 量化步长是例表的百分之几。这是各家通行的换算，质量数字因此和别的软件大致可比
+pub fn quant_percent(quality: u8) -> u32 {
     let q = u32::from(quality.clamp(1, 100));
-    let percent = if q < 50 { 5000 / q } else { 200 - 2 * q };
+    if q < 50 { 5000 / q } else { 200 - 2 * q }
+}
+
+/// 这个质量存不存完整的色差
+pub fn full_chroma(quality: u8) -> bool {
+    quality >= FULL_CHROMA_FROM
+}
+
+/// 按质量缩放例表
+fn scaled(table: &[u8; 64], quality: u8) -> [u8; 64] {
+    let percent = quant_percent(quality);
     table.map(|v| ((u32::from(v) * percent + 50) / 100).clamp(1, 255) as u8)
 }
 
@@ -265,7 +275,7 @@ fn header(head: &Head<'_>, half: bool, quant: [&[u8; 64]; 2], tables: &[Table; 4
 }
 
 pub fn encode(quality: u8, head: &Head<'_>, rows: &mut dyn Rows, out: &mut dyn Output, tick: &Tick<'_>) -> Result<()> {
-    encode_with(quality, quality < FULL_CHROMA_FROM, HELD_LIMIT, head, rows, out, tick)
+    encode_with(quality, !full_chroma(quality), HELD_LIMIT, head, rows, out, tick)
 }
 
 fn encode_with(

@@ -2,7 +2,7 @@
 
 > 对应需求：`IO-20261216-03`（N09）<br>
 > 代码：`src/crates/shimmer-export/`；写文件的入口在 `src/crates/shimmer-io/src/export.rs`；平台函数在 `src/crates/shimmer-platform/src/fs_export.rs`、`reveal.rs`；外壳命令在 `src/app/src-tauri/src/export_cmd.rs`；界面在 `src/app/ui/src/screens/Export.tsx`、`model/export.ts`<br>
-> 状态：JPEG、PNG、TIFF、WebP 从界面到文件都已实现；导出记录缺字段等契约变更（第 9 节）
+> 状态：JPEG、PNG、TIFF、WebP 从界面到文件都已实现，导出记录四种格式都写
 
 ## 1. 边界
 
@@ -176,6 +176,8 @@ libwebp 只在导出时编码我们自己算出来的像素，不解码外来的
 
 **速度和内存**（同一张，本机 6 线程）：编码本身 0.2～0.5 秒；整个导出从打开 RAW 到写完，质量 90 是 5.0～5.8 秒，质量 100 是 4.9 秒；主进程内存峰值 475 MB 和 531 MB，解码子进程另有 439 MB。大头是解 RAW 和出图。
 
+**导出窗口里的估算**（`settings.rs` 的 `estimate_bytes`）：每像素字节数 = 0.1 × 步长^(−0.585)，步长是量化表的缩放比例（质量 90 是 0.2，80 是 0.4）；4:4:4 再乘 1.3。拿上面 7 张样张核对，质量 60～95 时估算是实际的 **0.68～2.2 倍**：细节最多的那张会低估约三成，干净的大图会高估约一倍，多数略偏大。同样质量下体积相差三倍多，取决于画面，不看内容估不了更准。质量 60 以下和 95 以上没有逐档核对。有损 WebP 用同一公式乘 0.75，只有一张样张的数据。PNG、压缩的 TIFF、无损 WebP 仍按不压缩算，会偏大。
+
 ## 6. 拍摄信息
 
 自己读、自己写，不依赖 LibRaw（它的接口层没有带出这些字段）。
@@ -228,24 +230,28 @@ libwebp 只在导出时编码我们自己算出来的像素，不解码外来的
 
 见 `UI-主界面.md` 2.6。
 
-## 9. 导出记录还缺的字段（给契约变更单用）
+## 9. 导出记录
 
-`ExportRecord` 现有的字段记不全这次导出的设置。下面这些补上之前：JPEG、PNG、TIFF 按现有字段记；**WebP 的导出不写记录**（`fileFormat` 没有这个值）。没有把缺的东西塞进 `extra`。"设置 → 记录"只有一个转换函数（`record.rs`），契约补好后只改那里。
+每导出成功一张，往项目的 `exports.json` 追加一条 `ExportRecord`（字段的含义见 `契约\工程文件.md`）。原来缺的字段和 WebP 已由契约变更单 2（`CORE-20261216-01`）补上，四种格式都记。"设置 → 记录"只有一个转换函数（`record.rs`）。
 
-| 字段 | 类型和取值 | 可省略 | 省略时的含义 |
-|---|---|---|---|
-| `fileFormat` 增加取值 | `"webp"` | — | — |
-| `width`、`height` | 整数，≥1 | 是 | 旧记录，不知道成片尺寸 |
-| `sizeMode` | `"original"`、`"longEdge"`、`"shortEdge"`、`"percent"` | 是 | 有 `longEdge` 时按长边，否则原尺寸 |
-| `sizeValue` | 整数：像素数或百分比，看 `sizeMode` | 是 | 原尺寸时没有 |
-| `enlarge` | 布尔 | 是 | `false` |
-| `sharpenLevel` | `"off"`、`"low"`、`"medium"`、`"high"` | 是 | 旧记录，不知道 |
-| `sharpenMedium` | `"screen"`、`"print"` | 是 | 锐化关闭，或旧记录 |
-| `metadata` | `"all"`、`"shooting"`、`"none"` | 是 | 旧记录，不知道 |
-| `lossless` | 布尔，只对 WebP 有意义 | 是 | 有 `quality` 时有损，否则无损 |
-| `compression` | `"none"`、`"deflate"`，只对 TIFF 有意义 | 是 | 旧记录，不知道 |
+| 字段 | 怎么填 |
+|---|---|
+| `fileFormat` | `jpeg`、`png`、`tiff`、`webp` |
+| `width`、`height` | 成片的实际宽高 |
+| `sizeMode` | 设置里的缩放方式，原尺寸也写 `original` |
+| `sizeValue` | 设置里填的像素数或百分比；原尺寸时不写 |
+| `longEdge` | 原尺寸时不写；其余写成片的**实际**长边，不管按哪种方式缩放。只认这个字段的读取方仍看得懂，有 `sizeMode` 时以 `sizeMode` 为准 |
+| `enlarge` | 设置里的"允许放大" |
+| `quality` | JPEG 和有损 WebP 写，其余不写 |
+| `lossless` | 只在 WebP 写 |
+| `compression` | 只在 TIFF 写：`deflate` 或 `none` |
+| `sharpenLevel` | 输出锐化的强度，关闭也写 `off` |
+| `sharpenMedium` | 屏幕还是打印；锐化关闭时不写 |
+| `metadata` | 拍摄信息保留哪一档 |
+| `bitDepth` | 实际写进文件的位深：选了 16 位但格式是 JPEG、WebP 时写 8 |
+| `renderVersion`、`documentHash` | 内核的渲染版本；点导出那一刻编辑文档的哈希，用来看之后有没有再改过 |
 
-另外 `quality` 的说明要从"JPEG 质量"改成"有损格式的质量"。以上都是新增可省略字段，旧文件不用升级。
+记录写不进去时成片不受影响，结果里说明有几张"没有记进项目的导出记录"：项目只读、被别的窗口占用、`exports.json` 来自新版本或损坏、盘写不进去。
 
 ## 10. 已知限制
 

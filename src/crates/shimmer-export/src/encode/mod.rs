@@ -5,6 +5,8 @@ mod png;
 mod tiff;
 mod webp;
 
+pub(crate) use jpeg::{full_chroma, quant_percent};
+
 use crate::{
     error::{ExportError, Reason, Result},
     exif::Exif,

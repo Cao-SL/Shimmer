@@ -360,7 +360,7 @@ export class FakeBackend implements Backend {
         const k = s.size.enlarge ? per : Math.min(1, per)
         size = [Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k))]
         const lossy = s.format === 'jpeg' || (s.format === 'webp' && !s.webpLossless)
-        bytes += size[0] * size[1] * (lossy ? 0.5 : s.bitDepth === 16 ? 6 : 3)
+        bytes += size[0] * size[1] * (lossy ? 0.33 : s.bitDepth === 16 ? 6 : 3)
       }
       return { bytes: Math.round(bytes), exact: s.format === 'tiff' && !s.tiffCompress, freeBytes: this.exportFreeBytes, size: ids.length === 1 ? size : null, tooLarge: 0 }
     },
