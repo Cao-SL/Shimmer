@@ -2,7 +2,8 @@
 //!
 //! 工作空间：线性 Rec.2020，白点 D65，32 位浮点，高光不截断（`CORE-20261216-02` 3.1）。
 //! 解码子进程输出的也是这个空间（见 `shimmer-decode` 的协议），两边的常量由测试核对。
-//! 矩阵在 f64 里算好再转成 f32；色度适应一律用 Bradford，与 Little CMS 2 生成配置文件时一致。
+//! 矩阵在 f64 里算好再转成 f32；色度适应用 Bradford，与 Little CMS 2 生成配置文件时一致。
+//! 唯一的例外是 RAW 的白平衡：从拍摄光源适应到 D65 用 [`sharp`]（理由见 `adjust::raw_neutral_matrix`）。
 
 /// 3×3 矩阵，按行存放：`out[i] = Σ m[i][j] · in[j]`。
 pub type Mat3 = [[f32; 3]; 3];
@@ -100,6 +101,20 @@ pub fn bradford(src: [f64; 3], dst: [f64; 3]) -> Mat3d {
     let (s, d) = (mulv(&BRADFORD, src), mulv(&BRADFORD, dst));
     let scale = [[d[0] / s[0], 0.0, 0.0], [0.0, d[1] / s[1], 0.0], [0.0, 0.0, d[2] / s[2]]];
     mul(&inverse(&BRADFORD).expect("Bradford 可逆"), &mul(&scale, &BRADFORD))
+}
+
+/// "Sharp" 适应空间（Finlayson、Süsstrunk 2000 年由谱锐化得到的 XYZ → RGB 矩阵，公开发表的常数）。
+pub const SHARP: Mat3d = [[1.2694, -0.0988, -0.1706], [-0.8364, 1.8006, 0.0357], [0.0297, -0.0315, 1.0018]];
+
+/// 在 Sharp 空间里按通道缩放（von Kries 型，完全适应）：把白点为 `src` 的 XYZ 换成白点为 `dst` 的 XYZ。
+/// 白点在这个空间里有不是正数（或不是有限数）的分量时返回 `None`：这时的"白"不是一个合理的光源。
+pub fn sharp(src: [f64; 3], dst: [f64; 3]) -> Option<Mat3d> {
+    let (s, d) = (mulv(&SHARP, src), mulv(&SHARP, dst));
+    if s.iter().chain(d.iter()).any(|v| !v.is_finite() || *v <= 1e-6) {
+        return None;
+    }
+    let scale = [[d[0] / s[0], 0.0, 0.0], [0.0, d[1] / s[1], 0.0], [0.0, 0.0, d[2] / s[2]]];
+    Some(mul(&inverse(&SHARP).expect("Sharp 矩阵可逆"), &mul(&scale, &SHARP)))
 }
 
 /// 线性 RGB（`src` 空间）→ 线性 RGB（`dst` 空间），白点不同时做 Bradford 适应（相对色度）。
@@ -229,5 +244,23 @@ mod tests {
         let d = -2.0 * x + 12.0 * y + 3.0;
         let (u, v) = (4.0 * x / d, 6.0 * y / d);
         assert!(v > v0, "{u0} {v0} -> {u} {v}");
+    }
+
+    #[test]
+    fn sharp_适应把源白点换成目标白点() {
+        let d65 = xy_to_xyz(D65);
+        // 轨迹两端、加色调的光源都能适应过去，白进白出
+        for (k, tint) in [(2000.0, 0.0), (2856.0, 0.0), (5000.0, 150.0), (50000.0, -150.0), (6504.0, 0.0)] {
+            let src = xy_to_xyz(illuminant_xy(k, tint));
+            let m = sharp(src, d65).unwrap_or_else(|| panic!("{k} K、色调 {tint}"));
+            let w = mulv(&m, src);
+            assert!(w.iter().zip(d65).all(|(a, b)| (a - b).abs() < 1e-9), "{k} {tint}：{w:?}");
+        }
+        assert!(close(&sharp(d65, d65).unwrap(), &IDENTITY, 1e-12));
+        // 不合理的"白"：负值、零、非数
+        assert!(sharp([-1.0, 1.0, 1.0], d65).is_none());
+        assert!(sharp([0.0, 0.0, 0.0], d65).is_none());
+        assert!(sharp([f64::NAN, 1.0, 1.0], d65).is_none());
+        assert!(sharp(d65, [1.0, f64::INFINITY, 1.0]).is_none());
     }
 }

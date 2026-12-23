@@ -1,0 +1,15 @@
+{
+  "depth": 8,
+  "description": "Canon EOS R6 Mark III，默认观感（无调整，拍摄白平衡），长边 1024",
+  "id": "samples/canon-r6m3-raw",
+  "render_version": 3,
+  "size": [
+    1024,
+    684
+  ],
+  "tolerance": {
+    "max_abs_8bit": 4.0,
+    "mean_de": 0.3,
+    "min_ssim": 0.99
+  }
+}

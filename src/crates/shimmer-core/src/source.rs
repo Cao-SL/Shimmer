@@ -51,16 +51,17 @@ pub struct RawColor {
     pub as_shot_mul: [f32; 3],
     /// 白平衡后的相机 RGB → 工作空间
     pub cam_to_working: Mat3,
-    /// XYZ（D65）→ 相机 RGB。没有时白平衡退回 Bradford 适应（见 `adjust::white_balance_matrix`）
+    /// XYZ（D65）→ 相机 RGB。RAW 白平衡（含按拍摄设置）据此回到 XYZ 做色度适应（见 `adjust::raw_neutral_matrix`）；
+    /// 没有或不可用时拍摄白平衡就是解码结果，自定义色温退回 Bradford 适应（见 `adjust::white_balance_matrix`）
     pub xyz_to_cam: Option<Mat3>,
     pub monochrome: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SourceColor {
-    /// RAW：白平衡是绝对色温，输出时加基础观感曲线
+    /// RAW：白平衡是绝对色温，输出时加中性显示曲线
     Raw(RawColor),
-    /// 已经成像的图（JPEG、PNG、TIFF、程序生成的图）：白平衡是相对值，不加观感曲线
+    /// 已经成像的图（JPEG、PNG、TIFF、程序生成的图）：白平衡是相对值，不加显示曲线
     Rendered,
 }
 
@@ -283,8 +284,12 @@ impl Region {
     }
 }
 
+/// 取样完一行后的处理（行号、这一行）
+pub type Then<'a> = dyn Fn(usize, &mut [[f32; 4]]) + Sync + 'a;
+
 /// 从一个按行读取的源，取出 `region`（归一化）并按面积平均缩放成 out_w×out_h。
 /// `read(y, row)` 把源的第 y 行整行读进 row。
+/// 每行取样完后交给 `then`。
 fn resample(
     src_w: u32,
     src_h: u32,
@@ -292,6 +297,7 @@ fn resample(
     out_w: u32,
     out_h: u32,
     read: &(dyn Fn(u32, &mut [[f32; 4]]) + Sync),
+    then: &Then<'_>,
 ) -> Result<Plane> {
     let wx = Weights::new(region.x as f64 * src_w as f64, region.w as f64 * src_w as f64, src_w, out_w);
     let wy = Weights::new(region.y as f64 * src_h as f64, region.h as f64 * src_h as f64, src_h, out_h);
@@ -320,6 +326,7 @@ fn resample(
                 }
             }
             out_row.copy_from_slice(&acc);
+            then(row0 + i, out_row);
         }
     });
     Ok(out)
@@ -347,11 +354,25 @@ impl Pyramid {
             let plane = match levels.last() {
                 None => {
                     let s = &*source;
-                    resample(s.width, s.height, Region::FULL, w, h, &|y, row| s.read_row(y, 0, s.width, row))?
+                    resample(
+                        s.width,
+                        s.height,
+                        Region::FULL,
+                        w,
+                        h,
+                        &|y, row| s.read_row(y, 0, s.width, row),
+                        &|_, _| {},
+                    )?
                 }
-                Some(prev) => {
-                    resample(prev.width, prev.height, Region::FULL, w, h, &|y, row| row.copy_from_slice(prev.row(y)))?
-                }
+                Some(prev) => resample(
+                    prev.width,
+                    prev.height,
+                    Region::FULL,
+                    w,
+                    h,
+                    &|y, row| row.copy_from_slice(prev.row(y)),
+                    &|_, _| {},
+                )?,
             };
             levels.push(plane);
         }
@@ -361,15 +382,26 @@ impl Pyramid {
     /// 取出 `region` 并缩放到 out_w×out_h：用像素数不少于所需的最小一级；都不够就读原图。
     /// 返回结果和所用的级（None 表示原图）。
     pub fn view(&self, region: Region, out_w: u32, out_h: u32) -> Result<(Plane, Option<usize>)> {
+        self.view_then(region, out_w, out_h, &|_, _| {})
+    }
+
+    /// 同 [`Self::view`]，每取样完一行就交给 `then`（行号、这一行）：后面的逐像素步骤在同一遍里做，少走一遍整图。
+    pub fn view_then(&self, region: Region, out_w: u32, out_h: u32, then: &Then<'_>) -> Result<(Plane, Option<usize>)> {
         ensure!(region.is_valid(), "区域不合法：{region:?}");
         ensure!(out_w > 0 && out_h > 0, "输出尺寸为 0");
         let need =
             |w: u32, h: u32| region.w * w as f32 >= out_w as f32 - 0.5 && region.h * h as f32 >= out_h as f32 - 0.5;
         for (i, level) in self.levels.iter().enumerate().rev() {
             if need(level.width, level.height) {
-                let plane = resample(level.width, level.height, region, out_w, out_h, &|y, row| {
-                    row.copy_from_slice(level.row(y))
-                })?;
+                let plane = resample(
+                    level.width,
+                    level.height,
+                    region,
+                    out_w,
+                    out_h,
+                    &|y, row| row.copy_from_slice(level.row(y)),
+                    then,
+                )?;
                 return Ok((plane, Some(i)));
             }
         }
@@ -381,7 +413,8 @@ impl Pyramid {
             Region { x: region.x * s.width as f32 - x0 as f32, y: region.y, w: region.w * s.width as f32, h: region.h };
         let cols = x1 - x0;
         let local = Region { x: local.x / cols as f32, y: local.y, w: local.w / cols as f32, h: local.h };
-        let plane = resample(cols, s.height, clamp_region(local), out_w, out_h, &|y, row| s.read_row(y, x0, x1, row))?;
+        let plane =
+            resample(cols, s.height, clamp_region(local), out_w, out_h, &|y, row| s.read_row(y, x0, x1, row), then)?;
         Ok((plane, None))
     }
 

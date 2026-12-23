@@ -2,7 +2,7 @@
   "depth": 16,
   "description": "色卡当 RAW，0 K、色调 40",
   "id": "white_balance/raw_temperature_zero",
-  "render_version": 2,
+  "render_version": 3,
   "size": [
     256,
     161

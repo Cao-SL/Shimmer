@@ -17,7 +17,12 @@ struct View {
     out_m0: vec4<f32>,
     out_m1: vec4<f32>,
     out_m2: vec4<f32>,
-    shoulder_start: f32,
+    // 中性显示曲线（output.rs 的 NeutralLook）
+    look_a: f32,
+    look_ad: f32,
+    look_k: f32,
+    look_neg_inv_d: f32,
+    look_knee: f32,
     pad0: f32,
     pad1: f32,
     pad2: f32,
@@ -291,12 +296,40 @@ fn sample_pixels(i: u32, u: f32, v: f32) -> vec4<f32> {
 
 // ---------- 输出（output.rs） ----------
 
-fn shoulder(x: f32) -> f32 {
-    let t = view.shoulder_start;
-    if (x <= t) {
-        return x;
+// x^y（x > 0），与 output.rs 的 pow_ 相同
+fn pow_pos(x: f32, y: f32) -> f32 {
+    return exp2(y * log2(x));
+}
+
+// 中性显示曲线的亮度曲线 f（NeutralLook::tone）
+fn tone(x: f32) -> f32 {
+    if (!(x > 0.0)) {
+        return 0.0;
     }
-    return 1.0 - (1.0 - t) * exp(-(x - t) / (1.0 - t));
+    if (x <= 1.0) {
+        return pow_pos(x, view.look_a) * pow_pos(pow_pos(x, view.look_ad) + view.look_k, view.look_neg_inv_d);
+    }
+    return pow_pos(1.0 + view.look_k * pow_pos(x, -view.look_ad), view.look_neg_inv_d);
+}
+
+// NeutralLook::apply：rgb 是工作空间的线性值，out_lin 是它在输出空间的线性 RGB
+fn neutral_look(rgb: vec3<f32>, out_lin: vec3<f32>) -> vec3<f32> {
+    let y = lum(rgb);
+    if (!(y > 0.0)) {
+        return vec3<f32>(0.0);
+    }
+    let f = tone(y * view.look_gain);
+    var t = out_lin * (f / y);
+    let m = max(t.x, max(t.y, t.z));
+    let room = max(1.0 - f, 1e-6);
+    if (m - f > view.look_knee * room) {
+        // 与 NeutralLook::apply 同一个合并式：r = soften(e) / e，只做一次除法
+        let d = m - f;
+        let kk = view.look_knee;
+        let r = room * (d - kk * kk * room) / (d * ((1.0 - 2.0 * kk) * room + d));
+        t = vec3<f32>(f) + (t - vec3<f32>(f)) * r;
+    }
+    return t;
 }
 
 fn lookup(c: u32, x: f32) -> f32 {
@@ -315,8 +348,16 @@ fn cube_at(r: u32, g: u32, b: u32) -> vec3<f32> {
     return vec3<f32>(table[k], table[k + 1u], table[k + 2u]);
 }
 
-fn encode(rgb: vec3<f32>) -> vec3<f32> {
-    let l = vec3<f32>(dot(view.out_m0.xyz, rgb), dot(view.out_m1.xyz, rgb), dot(view.out_m2.xyz, rgb));
+// OutputTransform::encode_look：raw_look 时先截断再加中性显示曲线
+fn encode(rgb_in: vec3<f32>, raw_look: bool) -> vec3<f32> {
+    var rgb = rgb_in;
+    if (raw_look) {
+        rgb = clamp(rgb, vec3<f32>(-1e30), vec3<f32>(1e30));
+    }
+    var l = vec3<f32>(dot(view.out_m0.xyz, rgb), dot(view.out_m1.xyz, rgb), dot(view.out_m2.xyz, rgb));
+    if (raw_look) {
+        l = neutral_look(rgb, l);
+    }
     if (view.out_kind == 0u) {
         return vec3<f32>(lookup(0u, l.x), lookup(1u, l.y), lookup(2u, l.z));
     }
@@ -374,8 +415,5 @@ fn render(@builtin(global_invocation_id) id: vec3<u32>) {
     for (var k = 0u; k < view.layer_count; k = k + 1u) {
         c = layer_pixel(layers[k], c, u, v);
     }
-    if (view.raw_look != 0u) {
-        c = vec3<f32>(shoulder(max(c.x, 0.0) * view.look_gain), shoulder(max(c.y, 0.0) * view.look_gain), shoulder(max(c.z, 0.0) * view.look_gain));
-    }
-    dst[i] = vec4<f32>(encode(c), clamp(p.w, 0.0, 1.0));
+    dst[i] = vec4<f32>(encode(c, view.raw_look != 0u), clamp(p.w, 0.0, 1.0));
 }
