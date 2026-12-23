@@ -3,7 +3,7 @@
 use crate::common::{Rng, engine, example, fails};
 use serde_json::{Value, json};
 use shimmer_contract::project::{load_export_log, load_photo_edits, load_project};
-use shimmer_contract::{Command, ErrorCode, load_edit_document};
+use shimmer_contract::{Command, CommandError, ErrorCode, load_edit_document};
 use std::collections::BTreeMap;
 
 /// 四种读入函数都试一遍：只要不崩溃就行，结果是什么不重要。
@@ -17,10 +17,21 @@ fn load_all(text: &str) {
     let _ = shimmer_contract::Engine::open_json(std::sync::Arc::new(shimmer_contract::Registry::builtin()), text);
 }
 
+/// 用一种读取函数读，只看成败。
+type Load = fn(&str) -> Result<(), CommandError>;
+
 #[test]
 fn 截断在任何位置都返回错误() {
-    for rel in ["edit-document/portrait.json", "project/trip.shimmer/photos/p1/edit.json"] {
+    // 每种文件用它自己的读取函数：完整的读得进来，截断的读不进来，才说明失败是截断造成的。
+    let files: [(&str, Load, usize); 4] = [
+        ("edit-document/portrait.json", |t| load_edit_document(t).map(drop), 1000),
+        ("project/trip.shimmer/photos/p1/edit.json", |t| load_photo_edits(t).map(drop), 1000),
+        ("project/trip.shimmer/project.json", |t| load_project(t).map(drop), 800),
+        ("project/trip.shimmer/exports.json", |t| load_export_log(t).map(drop), 400),
+    ];
+    for (rel, load, at_least) in files {
         let text = example(rel);
+        load(&text).unwrap_or_else(|e| panic!("{rel} 完整时应能读入：{e}"));
         let mut checked = 0;
         // 只截掉末尾换行的不算截断（内容完整），所以截到最后一个非空白字符之前为止。
         for cut in 0..text.trim_end().len() {
@@ -29,14 +40,11 @@ fn 截断在任何位置都返回错误() {
                 continue;
             }
             load_all(part);
-            let err = load_edit_document(part).expect_err("截断的文件不应读入成功");
-            assert!(
-                matches!(err.code, ErrorCode::TruncatedJson | ErrorCode::InvalidJson | ErrorCode::WrongFormat),
-                "{rel} 截在 {cut}：{err}"
-            );
+            let err = load(part).expect_err("截断的文件不应读入成功");
+            assert!(matches!(err.code, ErrorCode::TruncatedJson | ErrorCode::InvalidJson), "{rel} 截在 {cut}：{err}");
             checked += 1;
         }
-        assert!(checked > 1000, "{rel} 只检查了 {checked} 处");
+        assert!(checked > at_least, "{rel} 只检查了 {checked} 处");
     }
 }
 
