@@ -195,7 +195,6 @@
   "export.titleMany": "导出 {n} 张照片",
   "export.start": "开始导出",
   "export.format": "格式",
-  "export.formatMissing": "这个版本还不能导出 {formats}",
   "export.quality": "质量",
   "export.lossless": "无损",
   "export.losslessHint": "画质不损失，文件大很多",
@@ -273,7 +272,6 @@
   "export.reason.folderMissing": "导出文件夹不在，也建不出来",
   "export.reason.badPath": "路径太长或文件名不能用",
   "export.reason.tooLarge": "超过了这种格式的尺寸上限",
-  "export.reason.formatUnavailable": "这种格式还不能导出",
   "export.reason.outOfMemory": "内存不够",
   "export.reason.other": "出了点意外",
 

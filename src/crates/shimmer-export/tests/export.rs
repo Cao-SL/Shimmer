@@ -127,6 +127,19 @@ fn riff(data: &[u8], id: &[u8; 4]) -> Option<Vec<u8>> {
     None
 }
 
+/// JPEG 里某种标记、以 `tag` 开头的段，去掉 `tag`
+fn jpeg_segment(data: &[u8], marker: u8, tag: &[u8]) -> Option<Vec<u8>> {
+    let mut at = 2;
+    while data[at + 1] != 0xDA {
+        let n = usize::from(u16::from_be_bytes([data[at + 2], data[at + 3]]));
+        if data[at + 1] == marker && data[at + 4..].starts_with(tag) {
+            return Some(data[at + 4 + tag.len()..at + 2 + n].to_vec());
+        }
+        at += 2 + n;
+    }
+    None
+}
+
 fn read_back(path: &Path) -> Back {
     let data = std::fs::read(path).unwrap();
     let wide = |v: &[u8]| v.iter().map(|&b| u16::from(b) * 257).collect::<Vec<_>>();
@@ -164,6 +177,20 @@ fn read_back(path: &Path) -> Back {
             };
             // TIFF 本身就是那套目录结构，整个文件直接交给读取器
             Back { width, height, depth, px, icc, exif: data }
+        }
+        "jpg" => {
+            use zune_jpeg::{JpegDecoder, zune_core::bytestream::ZCursor};
+            let mut d = JpegDecoder::new(ZCursor::new(&data));
+            let px = wide(&d.decode().unwrap());
+            let (w, h) = d.dimensions().unwrap();
+            Back {
+                width: w as u32,
+                height: h as u32,
+                depth: 8,
+                px,
+                icc: d.icc_profile().unwrap(),
+                exif: jpeg_segment(&data, 0xE1, b"Exif\0\0").unwrap(),
+            }
         }
         "webp" => {
             let (mut w, mut h) = (0, 0);
@@ -259,7 +286,8 @@ fn 隔几秒再导出一次_文件完全相同() {
     let dir = TempDir::new("same");
     let p = pyramid(synth::checker());
     let (_, prep) = edited(&p);
-    let all = [settings(Format::Png, 8), settings(Format::Tiff, 16), settings(Format::Webp, 8)];
+    let all =
+        [settings(Format::Jpeg, 8), settings(Format::Png, 8), settings(Format::Tiff, 16), settings(Format::Webp, 8)];
     let once = || all.each_ref().map(|s| std::fs::read(run(&p, &prep, s, &dir, "same").path.as_path()).unwrap());
     let first = once();
     // 色彩配置的生成时间精确到秒
@@ -285,26 +313,29 @@ fn texture() -> SourceImage {
 }
 
 #[test]
-fn v1_有损webp的误差在容差内() {
+fn v1_有损格式的误差在容差内() {
     let dir = TempDir::new("lossy");
     let mut bad = Vec::new();
     for (name, src) in [("ramps", synth::ramps()), ("checker", synth::checker()), ("texture", texture())] {
         let p = pyramid(src);
         let (_, prep) = edited(&p);
         let want = rgba(&kernel(&p, &prep, OutputSpace::Srgb, 8));
-        let mut last = u64::MAX;
-        for (quality, max_de, min_ssim) in WEBP_TOLERANCE {
-            let s = ExportSettings { quality, ..settings(Format::Webp, 8) };
-            let done = run(&p, &prep, &s, &dir, name);
-            let back = read_back(done.path.as_path());
-            let d = compare::diff(back.width, back.height, &want, &rgba(&back.px));
-            eprintln!("{name} 质量 {quality}：{} 字节，平均 ΔE {:.3}，SSIM {:.5}", done.bytes, d.mean_de, d.ssim);
-            if d.mean_de > max_de || d.ssim < min_ssim {
-                bad.push(format!("{name} 质量 {quality}：{d:?}"));
+        for (format, tolerance) in [(Format::Webp, WEBP_TOLERANCE), (Format::Jpeg, JPEG_TOLERANCE)] {
+            let mut last = u64::MAX;
+            for (quality, max_de, min_ssim) in tolerance {
+                let s = ExportSettings { quality, ..settings(format, 8) };
+                let done = run(&p, &prep, &s, &dir, name);
+                let back = read_back(done.path.as_path());
+                let d = compare::diff(back.width, back.height, &want, &rgba(&back.px));
+                let what = format!("{format:?} {name} 质量 {quality}");
+                eprintln!("{what}：{} 字节，平均 ΔE {:.3}，SSIM {:.5}", done.bytes, d.mean_de, d.ssim);
+                if d.mean_de > max_de || d.ssim < min_ssim {
+                    bad.push(format!("{what}：{d:?}"));
+                }
+                // 大片纯色的色卡例外：最高质量下平坦的块几乎不占字节，WebP 反而更小
+                assert!(name == "checker" || done.bytes < last, "{what}：质量降低，文件应当变小");
+                last = done.bytes;
             }
-            // 大片纯色的色卡例外：最高质量下平坦的块几乎不占字节，反而更小
-            assert!(name == "checker" || done.bytes < last, "{name}：质量降低，文件应当变小");
-            last = done.bytes;
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
@@ -314,6 +345,8 @@ fn v1_有损webp的误差在容差内() {
 /// ΔE 0.972 / 1.246 / 1.957（都在 texture），SSIM 0.9785 / 0.9752 / 0.9485（都在 checker）。
 /// WebP 有损的颜色只存一半分辨率，色卡上不同颜色紧挨着的边会串色，SSIM 因此在最高质量下也到不了 0.99
 const WEBP_TOLERANCE: [(u8, f64, f64); 3] = [(100, 1.25, 0.972), (90, 1.6, 0.968), (60, 2.5, 0.934)];
+/// JPEG 同样取三张图里最差的（都在 texture），ΔE 0.618 / 1.162 / 2.345，SSIM 0.9987（ramps）/ 0.9896 / 0.9169，约留一成余地
+const JPEG_TOLERANCE: [(u8, f64, f64); 3] = [(100, 0.7, 0.997), (90, 1.3, 0.987), (60, 2.6, 0.907)];
 
 /// 按文件里内嵌的配置，用 Little CMS 把像素转成 Lab，四种色彩空间应当得到同样的颜色。
 #[test]
@@ -413,7 +446,8 @@ fn v3_同时导出同名文件_全都在_谁也没盖掉谁() {
 fn v4_任何一步出错或取消都不留文件() {
     let p = pyramid(synth::ramps());
     let prep = plain(&p);
-    let all = [settings(Format::Png, 16), settings(Format::Tiff, 16), settings(Format::Webp, 8)];
+    let all =
+        [settings(Format::Jpeg, 8), settings(Format::Png, 16), settings(Format::Tiff, 16), settings(Format::Webp, 8)];
     use std::io::ErrorKind as K;
     let faults: [(&str, BackendOp, u32, K, Reason); 7] = [
         ("建临时文件被拒绝", BackendOp::CreateWrite, 0, K::PermissionDenied, Reason::PermissionDenied),
@@ -495,16 +529,14 @@ fn v4_空间不够时提前说() {
 }
 
 #[test]
-fn 目标文件夹不存在时建出来_jpeg现在给出明确的原因() {
+fn 目标文件夹不存在时建出来() {
     let p = pyramid(synth::ramps());
     let prep = plain(&p);
     let dir = TempDir::new("mkdir");
     let sub = ExportDir::new(dir.0.join("甲/乙"));
     let photo = Photo { pyramid: &p, prep: &prep, exif: &Exif::default() };
-    let go = |s: &ExportSettings| export(&env(), &photo, s, &sub, "照片", &CancelToken::new(), &|_| {});
-    assert_eq!(go(&ExportSettings::default()).unwrap_err().reason, Reason::FormatUnavailable);
-    assert!(dir.names().is_empty(), "不能导出的格式不该先建文件夹");
-    assert!(go(&settings(Format::Png, 8)).unwrap().path.as_path().ends_with("甲/乙/照片.png"));
+    let done = export(&env(), &photo, &settings(Format::Jpeg, 8), &sub, "照片", &CancelToken::new(), &|_| {});
+    assert!(done.unwrap().path.as_path().ends_with("甲/乙/照片.jpg"));
 }
 
 // ---------------------------------------------------------------- V5
@@ -574,7 +606,7 @@ fn v5_拍摄信息三档() {
         "GPSDATE",
         "HIDDEN",
     ];
-    for format in [Format::Png, Format::Tiff, Format::Webp] {
+    for format in Format::ALL {
         for mode in [MetadataMode::All, MetadataMode::Shooting, MetadataMode::None] {
             let s = ExportSettings { metadata: mode, ..settings(format, 8) };
             let photo = Photo { pyramid: &p, prep: &prep, exif: &src };
@@ -676,7 +708,7 @@ fn v6_极端尺寸都能导出_结果是有限的数() {
         let p = pyramid(SourceImage::from_rgba_f32(w, h, data).unwrap());
         let prep = plain(&p);
         for (mode, value) in [(SizeMode::Original, 0), (SizeMode::Percent, 33), (SizeMode::Percent, 300)] {
-            for format in [Format::Png, Format::Tiff, Format::Webp] {
+            for format in Format::ALL {
                 let s = ExportSettings {
                     size: Size { mode, value, enlarge: true },
                     sharpen: Sharpen { level: SharpenLevel::High, medium: Medium::Print },

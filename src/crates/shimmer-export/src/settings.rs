@@ -32,11 +32,6 @@ impl Format {
         }
     }
 
-    /// 现在能不能导出。JPEG 的编码器在等许可证的决定（见设计文档第 5 节）
-    pub fn available(self) -> bool {
-        self != Format::Jpeg
-    }
-
     /// 单边最多多少像素
     pub fn max_edge(self) -> u32 {
         match self {
@@ -298,6 +293,9 @@ mod tests {
         let s = ExportSettings { format: Format::Webp, ..Default::default() };
         assert_eq!(s.target_size(16_383, 100).unwrap(), (16_383, 100));
         assert_eq!(s.target_size(16_384, 100).unwrap_err().reason, Reason::TooLarge);
+        let s = ExportSettings { format: Format::Jpeg, ..s };
+        assert_eq!(s.target_size(65_535, 100).unwrap(), (65_535, 100));
+        assert_eq!(s.target_size(65_536, 100).unwrap_err().reason, Reason::TooLarge);
     }
 
     #[test]

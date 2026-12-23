@@ -154,12 +154,8 @@ export class ExportModel {
     const opened = ++this.opened
     try {
       const info = await this.api.info()
-      const now = this.state.dialog as ExportDialogState | null
-      if (opened !== this.opened || !now) return
-      // 记着的格式现在不能用：换成第一个能用的，窗口里会说明
-      const s = now.settings
-      const usable = info.formats.includes(s.format) || !info.formats.length ? s : { ...s, format: info.formats[0]! }
-      this.patch({ info, settings: usable })
+      if (opened !== this.opened) return
+      this.patch({ info })
       this.estimateSoon(0)
     } catch (e) {
       if (opened === this.opened) this.patch({ error: toShimmerError(e) })

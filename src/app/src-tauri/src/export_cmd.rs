@@ -21,7 +21,7 @@ use shimmer_export::{
     job::{Env, Exported, free_space, read_exif},
     queue::{Batch, Phase, Queue, Ready, Source, Status},
     record::{Done, document_hash, to_record},
-    settings::{Format, SETTINGS_VERSION},
+    settings::SETTINGS_VERSION,
 };
 use shimmer_io::{CancelToken, ErrorKind, ExportDir, Opts, Project, SourcePath, project::ProjectErrorCode};
 use shimmer_platform::paths::DataDirs;
@@ -117,11 +117,8 @@ pub struct Target {
 }
 
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct Info {
     target: Target,
-    /// 现在能导出的格式
-    formats: Vec<Format>,
 }
 
 /// 开始之前的估算
@@ -319,7 +316,7 @@ impl Exports {
 
     fn info(&self, hub: &Hub) -> Info {
         let dir = self.local.export_dir().unwrap_or_else(|| self.default_dir.clone());
-        Info { target: self.target(hub, dir), formats: Format::ALL.into_iter().filter(|f| f.available()).collect() }
+        Info { target: self.target(hub, dir) }
     }
 
     fn estimate(&self, hub: &Hub, project_id: &str, ids: &[String], settings: Value, token: &str) -> R<Estimate> {
@@ -355,9 +352,6 @@ impl Exports {
         today: &str,
     ) -> R<StatusView> {
         let settings = parse_settings(settings)?;
-        if !settings.format.available() {
-            return Err(bad_settings("这种格式现在还不能导出"));
-        }
         if today.len() != 8 || !today.bytes().all(|b| b.is_ascii_digit()) {
             return Err(CmdError::new("invalidValue", "日期应为 YYYYMMDD"));
         }
@@ -650,7 +644,6 @@ mod tests {
 
         assert_eq!(est(json!({"version": 2, "format": "png"}), &b.photos).unwrap_err().code(), "unsupportedVersion");
         assert_eq!(b.start(json!({"version": 1, "format": "gif"}), "out").unwrap_err().code(), "invalidValue");
-        assert_eq!(b.start(json!({"version": 1, "format": "jpeg"}), "out").unwrap_err().code(), "invalidValue");
         let bad_day = b.exports.start(&b.w.hub, &b.project, &b.picks(), png_settings(), &token, "../../x");
         assert_eq!(bad_day.unwrap_err().code(), "invalidValue");
         assert!(!b.w.dir.0.join("out").exists(), "没有开始就不建文件夹");
@@ -669,6 +662,9 @@ mod tests {
             "tiff16-deflate" => json!({"version": 1, "format": "tiff", "bitDepth": 16, "tiffCompress": true}),
             "png16" => json!({"version": 1, "format": "png", "bitDepth": 16}),
             "png8" => json!({"version": 1, "format": "png", "bitDepth": 8}),
+            // 默认设置：JPEG，质量 90
+            "jpeg" => json!({"version": 1}),
+            "jpeg100" => json!({"version": 1, "format": "jpeg", "quality": 100}),
             "webp" => json!({"version": 1, "format": "webp", "quality": 90}),
             "webp-lossless" => json!({"version": 1, "format": "webp", "webpLossless": true}),
             other => panic!("不认识的格式 {other}"),

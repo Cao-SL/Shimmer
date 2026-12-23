@@ -39,8 +39,6 @@ export interface ExportTarget {
 
 export interface ExportInfo {
   readonly target: ExportTarget
-  /** 现在能导出的格式 */
-  readonly formats: readonly ExportFormat[]
 }
 
 export interface ExportEstimate {
@@ -79,7 +77,6 @@ export const EXPORT_REASONS = [
   'folderMissing',
   'badPath',
   'tooLarge',
-  'formatUnavailable',
   'outOfMemory',
   'other',
 ] as const

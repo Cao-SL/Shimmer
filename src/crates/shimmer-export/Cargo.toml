@@ -28,6 +28,8 @@ tiff.workspace = true
 lcms2.workspace = true
 # 断线、磁盘满、权限拒绝等用故障注入的底层来造
 shimmer-io = { path = "../shimmer-io", features = ["fault-injection"] }
+# 读回自己写的 JPEG；产品里本来就用它解码，这里只在测试用
+zune-jpeg.workspace = true
 
 [lints]
 workspace = true

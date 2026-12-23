@@ -51,7 +51,7 @@
 | `windows-version` | 平台层（Windows） | 读系统版本写进日志 | 不联网 |
 | `windows-sys` | 联网检查程序（Windows，只在开发和自动构建里用）；解码（Windows） | 读系统的连接表；解码子进程的 Job Object、共享内存、进程内存统计 | 不联网（只读本机连接表） |
 | `lcms2` | 内核、解码子进程 | Little CMS 2 的 Rust 接口：输入和输出的色彩空间转换 | 不联网 |
-| `zune-jpeg`、`zune-core` | 解码子进程 | 解 JPEG | 不联网 |
+| `zune-jpeg`、`zune-core` | 解码子进程；导出模块的测试 | 解 JPEG；读回导出的 JPEG 核对 | 不联网 |
 | `png` | 解码子进程；内核；导出；应用外壳；内核、解码和应用外壳的测试 | 解 PNG；内核里解像素图层和位图蒙版的 PNG 资产；外壳的缩略图缓存存成 PNG；测试里读写金样参考图、生成打开照片用的测试图 | 不联网 |
 | `tiff` | 解码子进程；导出；解码的测试 | 解 TIFF；测试里生成 TIFF；导出 TIFF | 不联网 |
 | `libwebp-sys` | 导出（`IO-20261216-03` 引入） | libwebp 1.6.0 的 Rust 绑定（MIT）：导出 WebP。只开 `std`、`parallel`；libwebp 本身见总表 | 不联网 |

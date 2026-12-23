@@ -852,7 +852,7 @@ async function taskExport(page, report) {
         await page.waitFor('!window.__shimmer.exports.state.dialog')
         const item = { projectId: 'p-weekend', photoId: 'w1', fileName: 'DSC_0001_很长的文件名_a_very_long_file_name_for_checking.NEF' }
         const job = { total: 24, succeeded: 7, failures: [], current: item, progress: 0.31, unrecorded: 0 }
-        const reasons = ['cancelled', 'originalMissing', 'cannotOpen', 'editsUnreadable', 'noSpace', 'permissionDenied', 'offline', 'timeout', 'folderMissing', 'badPath', 'tooLarge', 'formatUnavailable', 'outOfMemory', 'other', 'someFutureReason']
+        const reasons = ['cancelled', 'originalMissing', 'cannotOpen', 'editsUnreadable', 'noSpace', 'permissionDenied', 'offline', 'timeout', 'folderMissing', 'badPath', 'tooLarge', 'outOfMemory', 'other', 'someFutureReason']
         const send = (s) => page.eval(`window.__shimmer.backend.setExportStatus(${JSON.stringify(s)}), true`)
         await send({ ...job, id: 101, phase: 'running' })
         await send({ ...job, id: 102, phase: 'waiting', succeeded: 0, progress: 0, current: null })
@@ -885,7 +885,7 @@ async function taskExport(page, report) {
         const inside = await page.eval(`!!document.activeElement.closest('dialog')`)
         if (f.tag !== 'body' && !inside) throw new Error(`焦点跑到窗口外：${f.label}`)
         seen.add(f.label)
-        if (f.label === 'PNG') await page.key('ArrowRight')
+        if (f.label === 'JPEG') for (let k = 0; k < 2; k++) await page.key('ArrowRight')
         if (f.label === '开始导出') break
         await page.key('Tab')
       }

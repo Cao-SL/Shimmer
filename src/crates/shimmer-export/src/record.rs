@@ -90,6 +90,9 @@ mod tests {
         assert_eq!((original.long_edge, original.quality, original.bit_depth), (None, None, 16));
         s.size.mode = SizeMode::ShortEdge;
         assert_eq!(make(&s).unwrap().long_edge, Some(2048));
+        s.format = Format::Jpeg;
+        let jpeg = make(&s).unwrap();
+        assert_eq!((jpeg.file_format, jpeg.quality, jpeg.bit_depth), (ExportFileFormat::Jpeg, Some(90), 8));
         s.format = Format::Webp;
         assert!(make(&s).is_none());
 

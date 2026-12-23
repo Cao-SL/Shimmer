@@ -35,14 +35,12 @@ export function ExportDialog() {
   const form = useId()
   const [sizeOk, setSizeOk] = useState(true)
   const n = dialog?.photos.length ?? 0
-  // 打开时焦点放在格式上，不停在滚动区域上。可用的格式问回来以后，原来选中的可能变成不可用，焦点跟着丢，再放一次
+  // 打开时焦点放在格式上，不停在滚动区域上
   const open = !!dialog
-  const known = !!dialog?.info
   useEffect(() => {
-    const el = document.getElementById(form)
-    if (open && !el?.querySelector(':focus:enabled')) el?.querySelector<HTMLElement>('[tabindex="0"]:enabled')?.focus()
-  }, [open, known, form])
-  const canStart = !!dialog?.info && dialog.info.formats.includes(dialog.settings.format) && !dialog.starting && sizeOk
+    if (open) document.getElementById(form)?.querySelector<HTMLElement>('[tabindex="0"]')?.focus()
+  }, [open, form])
+  const canStart = !!dialog?.info && !dialog.starting && sizeOk
   return (
     <Dialog
       open={open}
@@ -97,16 +95,15 @@ function ExportFields({ dialog, onSizeOk }: { dialog: ExportDialogState; onSizeO
   const { settings: s, info } = dialog
   const photo = useApp((a) => a.project?.photos.find((p) => p.id === dialog.photos[0]?.photoId))
   const lossy = s.format === 'jpeg' || (s.format === 'webp' && !s.webpLossless)
-  const missing = info ? EXPORT_FORMATS.filter((f) => !info.formats.includes(f)) : []
   return (
     <>
       {dialog.settingsNewer && <Banner tone="info">{t('export.settingsNewer')}</Banner>}
-      <Row label={t('export.format')} hint={missing.length > 0 && t('export.formatMissing', { formats: missing.map((f) => FORMAT_NAMES[f]).join(', ') })}>
+      <Row label={t('export.format')}>
         <Segmented
           label={t('export.format')}
           value={s.format}
           onChange={(format) => exports.update({ format })}
-          options={EXPORT_FORMATS.map((f) => ({ value: f, label: FORMAT_NAMES[f], disabled: missing.includes(f) }))}
+          options={EXPORT_FORMATS.map((f) => ({ value: f, label: FORMAT_NAMES[f] }))}
         />
       </Row>
       {s.format === 'webp' && (

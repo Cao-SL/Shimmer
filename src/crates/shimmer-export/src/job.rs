@@ -75,9 +75,6 @@ pub fn export(
     cancel: &CancelToken,
     progress: &(dyn Fn(f32) + '_),
 ) -> Result<Exported> {
-    if !settings.format.available() {
-        return Err(ExportError::new(Reason::FormatUnavailable, format!("{:?}", settings.format)));
-    }
     let source = &photo.pyramid.source;
     let (width, height) = settings.target_size(source.width, source.height)?;
     let opts = || Opts::default().cancel(cancel);
@@ -96,14 +93,18 @@ pub fn export(
         Exif::build(photo.exif, settings.metadata, NewFile { width, height, color_space: settings.color_space, ppi });
     let head = Head { width, height, depth: settings.depth(), icc: &icc, exif: &exif, ppi };
 
-    // WebP 要等整张图出完才开始压缩，两段各算一半进度
-    let two_steps = settings.format == Format::Webp;
+    // 出图占进度的多少：WebP 要等整张图出完才开始压缩，两段各算一半；JPEG 出完图还要写一遍，很快
+    let rendering = match settings.format {
+        Format::Webp => 0.5,
+        Format::Jpeg => 0.9,
+        Format::Png | Format::Tiff => 0.98,
+    };
     let render_tick = |p: f32| {
-        progress(if two_steps { p * 0.5 } else { p * 0.98 });
+        progress(p * rendering);
         !cancel.is_cancelled()
     };
     let encode_tick = |p: f32| {
-        progress(0.5 + p * 0.48);
+        progress(rendering + p * (0.98 - rendering));
         !cancel.is_cancelled()
     };
     let mut rows = Renderer::new(photo.pyramid, photo.prep, space, (width, height), settings.sharpen, &render_tick);

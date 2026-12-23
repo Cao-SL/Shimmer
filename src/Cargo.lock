@@ -2931,6 +2931,7 @@ dependencies = [
  "shimmer-core",
  "shimmer-io",
  "tiff",
+ "zune-jpeg",
 ]
 
 [[package]]

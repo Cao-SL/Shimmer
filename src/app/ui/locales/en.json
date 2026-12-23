@@ -195,7 +195,6 @@
   "export.titleMany": "Export {n} photos",
   "export.start": "Export",
   "export.format": "Format",
-  "export.formatMissing": "This version cannot export {formats} yet",
   "export.quality": "Quality",
   "export.lossless": "Lossless",
   "export.losslessHint": "No quality loss, much larger files",
@@ -273,7 +272,6 @@
   "export.reason.folderMissing": "The export folder is missing and could not be created",
   "export.reason.badPath": "The path is too long or the file name is not allowed",
   "export.reason.tooLarge": "Larger than this format allows",
-  "export.reason.formatUnavailable": "This format cannot be exported yet",
   "export.reason.outOfMemory": "Not enough memory",
   "export.reason.other": "Something went wrong",
 

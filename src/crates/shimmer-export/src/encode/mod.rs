@@ -1,5 +1,6 @@
 //! 四种格式的编码器，放在同一个小接口后面：给它像素的来源（按行取）、文件头要写的东西、写到哪里。
 //! 换掉某一种格式用的库，只动这里对应的一个文件。
+mod jpeg;
 mod png;
 mod tiff;
 mod webp;
@@ -37,10 +38,10 @@ pub fn encode(
     tick: &Tick<'_>,
 ) -> Result<()> {
     match settings.format {
+        Format::Jpeg => jpeg::encode(settings.quality, head, rows, out, tick),
         Format::Png => png::encode(head, rows, out),
         Format::Tiff => tiff::encode(settings.tiff_compress, head, rows, out),
         Format::Webp => webp::encode(settings.lossy_quality(), head, rows, out, tick),
-        Format::Jpeg => Err(ExportError::new(Reason::FormatUnavailable, "JPEG 编码器还没有接上")),
     }
 }
 

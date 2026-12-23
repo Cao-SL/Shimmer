@@ -113,11 +113,10 @@ test('文件名的例子：三种记号都换掉，不允许的字符换成下�
 
 // ---------- 导出窗口 ----------
 
-test('打开窗口：记着的格式不能用时换成能用的；改设置后估算跟着变，过期的估算不采用', async () => {
+test('打开窗口：默认是 JPEG 质量 90；改设置后估算跟着变，过期的估算不采用', async () => {
   const { app, ex, picks } = await setup()
   await ex.open('p-weekend', picks(1))
-  assert.equal(app.state.settings.export.format, 'jpeg')
-  assert.equal(ex.state.dialog.settings.format, 'png')
+  assert.deepEqual([ex.state.dialog.settings.format, ex.state.dialog.settings.quality], ['jpeg', 90])
   await waitFor(() => ex.state.dialog.estimate, '估算')
   const before = ex.state.dialog.estimate
   ex.update({ size: { mode: 'percent', value: 50, enlarge: false } })

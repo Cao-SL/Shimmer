@@ -29,8 +29,6 @@ pub enum Reason {
     BadPath,
     /// 这个尺寸超过了格式的上限
     TooLarge,
-    /// 这种格式现在还不能导出
-    FormatUnavailable,
     /// 内存不够
     OutOfMemory,
     /// 其他

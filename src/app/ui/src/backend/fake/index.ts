@@ -15,7 +15,7 @@ import type {
   SaveStateEvent,
   ScanEvent,
 } from '../../contract/project.ts'
-import type { ExportEstimate, ExportFormat, ExportInfo, ExportItem, ExportPick, ExportReason, ExportSettings, ExportStatus, ExportTarget } from '../../contract/export.ts'
+import type { ExportEstimate, ExportInfo, ExportItem, ExportPick, ExportReason, ExportSettings, ExportStatus, ExportTarget } from '../../contract/export.ts'
 import { folderItem } from '../../contract/project.ts'
 import type { RawWhiteBalance } from '../../edit.ts'
 import type { CommandError, EditDocument, Rect, Reply, Stage } from '../../contract/shimmer-contract.ts'
@@ -135,7 +135,6 @@ export class FakeBackend implements Backend {
   private exportId = 0
   private exportTarget: ExportTarget = fakeFolder(1, '图片 › 浮光导出')
   /** 测试和状态展示用：现在能导出的格式（真程序里由外壳给），磁盘剩多少 */
-  exportFormats: readonly ExportFormat[] = ['png', 'tiff', 'webp']
   exportFreeBytes: number | null = 220 * 1024 ** 3
   private readonly baseCache = new Map<string, Float32Array>()
   private engineState: EngineInfo = { renderer: 'gpu', reason: null }
@@ -334,7 +333,7 @@ export class FakeBackend implements Backend {
   readonly export = {
     info: async (): Promise<ExportInfo> => {
       await this.gate('export.info', 20)
-      return { target: this.exportTarget, formats: this.exportFormats }
+      return { target: this.exportTarget }
     },
     pickFolder: async (_from: string): Promise<ExportTarget | null> => {
       await this.gate('export.pick', 80)
