@@ -1,0 +1,158 @@
+//! 项目里的导出记录 `exports.json`（N09，`IO-20261216-03`）：追加一条、读出全部。
+//!
+//! 每次追加都重新读一遍再原子地写回：导出不频繁，这样不用在内存里另存一份，也不会盖掉文件里
+//! 不认识的字段。文件来自更新版本或读不懂时**不写**，把原因告诉调用方；成片已经导出成功，不受影响。
+use super::{MAX_JSON_BYTES, Project, ProjectError, ProjectErrorCode, Shared, lock};
+use crate::{ErrorKind, Opts};
+use shimmer_contract::{
+    Access,
+    error::ErrorCode,
+    project::{self as pf, ExportLogFile, ExportRecord, layout},
+};
+
+fn load(sh: &Shared) -> Result<(ExportLogFile, Access), ProjectError> {
+    let p = sh.root.join(layout::EXPORTS_FILE).map_err(|e| ProjectError::io(&e))?;
+    let bytes = match sh.lib.fs.read_all(&p, MAX_JSON_BYTES, Opts::default()).wait() {
+        Ok(b) => b,
+        // 早先建的项目可能没有这个文件
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok((ExportLogFile::new(), Access::Editable)),
+        Err(e) => return Err(ProjectError::io(&e)),
+    };
+    let unreadable = |m: String| ProjectError::new(ProjectErrorCode::InvalidValue, m);
+    let text = String::from_utf8(bytes).map_err(|_| unreadable("导出记录不是 UTF-8 文本，没有改动它".into()))?;
+    match pf::load_export_log(&text) {
+        Ok(l) => Ok((l.value, l.access)),
+        Err(e) if e.code == ErrorCode::UnsupportedVersion => Err(ProjectError::new(
+            ProjectErrorCode::ReadOnly,
+            format!("导出记录来自更新版本的浮光，本程序读不懂，没有改动它（{}）", e.message),
+        )),
+        Err(e) => Err(unreadable(format!("导出记录损坏或不符合格式，没有改动它（{}）", e.message))),
+    }
+}
+
+impl Project {
+    /// 全部导出记录，按导出的先后。
+    pub fn export_log(&self) -> Result<ExportLogFile, ProjectError> {
+        load(&self.shared).map(|(f, _)| f)
+    }
+
+    /// 追加一条导出记录，写到磁盘才返回。会读写磁盘，不要在界面线程上调用。
+    pub fn add_export_record(&self, record: ExportRecord) -> Result<(), ProjectError> {
+        let sh = &self.shared;
+        if let Some(r) = sh.read_only.as_ref().filter(|_| sh.locked_out()) {
+            return Err(ProjectError::new(ProjectErrorCode::ReadOnly, r.message.clone()));
+        }
+        // 与自动保存共用一把锁：一次只写一份，两次追加也不会互相丢
+        let _order = lock(&sh.save_lock);
+        let (mut file, access) = load(sh)?;
+        if let Access::ReadOnly { message, .. } = access {
+            return Err(ProjectError::new(ProjectErrorCode::ReadOnly, message));
+        }
+        file.records.push(record);
+        let text = pf::save_export_log(&file).map_err(|e| {
+            ProjectError::new(ProjectErrorCode::InvalidValue, format!("导出记录不合格式：{}", e.message))
+        })?;
+        let p = sh.root.join(layout::EXPORTS_FILE).map_err(|e| ProjectError::io(&e))?;
+        sh.lib.fs.write_atomic(&p, text.into_bytes(), Opts::default()).wait().map_err(|e| ProjectError::io(&e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Fs, FsConfig, Library, LibraryConfig, SourcePath};
+    use shimmer_contract::project::ExportFileFormat;
+    use std::path::PathBuf;
+
+    struct Dir(PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn setup() -> (Dir, Library, SourcePath) {
+        let base = std::env::var_os("SHIMMER_TEST_TMP").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let d = Dir(base.join(format!("shimmer-exportlog-{}", crate::random_id())));
+        std::fs::create_dir_all(d.0.join("photos")).unwrap();
+        let lib = Library::new(Fs::new(FsConfig::default()), LibraryConfig::new(d.0.join("projects"), "test"));
+        let photos = SourcePath::new(d.0.join("photos"));
+        (d, lib, photos)
+    }
+
+    fn record(n: u32) -> ExportRecord {
+        ExportRecord {
+            id: format!("r{n}"),
+            photo_id: "p".into(),
+            variant_id: "v".into(),
+            exported_at: "2026-12-16T00:00:00Z".into(),
+            path: format!("X:/out/{n}.png"),
+            file_format: ExportFileFormat::Png,
+            long_edge: Some(2048),
+            quality: None,
+            color_space: "sRGB".into(),
+            bit_depth: 8,
+            render_version: "2".into(),
+            document_hash: Some(format!("sha256:{}", "0".repeat(64))),
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn 追加后重开还在_同时追加不丢_不认识的字段留着() {
+        let (_d, lib, photos) = setup();
+        let p = lib.open_folder(&photos).unwrap();
+        assert!(p.export_log().unwrap().records.is_empty());
+        let file = p.package().join(layout::EXPORTS_FILE);
+        // 同版本里多出来的字段（以后的小改动写的）
+        let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        v["futureField"] = serde_json::json!({"a": 1});
+        std::fs::write(&file, v.to_string()).unwrap();
+        std::thread::scope(|s| {
+            for n in 0..8 {
+                let p = p.clone();
+                s.spawn(move || p.add_export_record(record(n)).unwrap());
+            }
+        });
+        p.close();
+        drop(p);
+        let p = lib.open_folder(&photos).unwrap();
+        let mut ids: Vec<_> = p.export_log().unwrap().records.into_iter().map(|r| r.id).collect();
+        ids.sort();
+        assert_eq!(ids, (0..8).map(|n| format!("r{n}")).collect::<Vec<_>>());
+        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(v["futureField"]["a"], 1);
+        // 没有这个文件的旧项目
+        std::fs::remove_file(&file).unwrap();
+        p.add_export_record(record(9)).unwrap();
+        assert_eq!(p.export_log().unwrap().records.len(), 1);
+    }
+
+    #[test]
+    fn 更新版本或坏了的记录不改动_给出原因() {
+        let (_d, lib, photos) = setup();
+        let p = lib.open_folder(&photos).unwrap();
+        let file = p.package().join(layout::EXPORTS_FILE);
+        let mut newer: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        newer["formatVersion"] = "99.0".into();
+        for (text, code) in
+            [(newer.to_string(), ProjectErrorCode::ReadOnly), ("{坏了".to_owned(), ProjectErrorCode::InvalidValue)]
+        {
+            std::fs::write(&file, &text).unwrap();
+            let e = p.add_export_record(record(1)).unwrap_err();
+            assert_eq!(e.code, code, "{e}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text, "不能改动");
+        }
+    }
+
+    #[test]
+    fn 被别的窗口占用时不写() {
+        let (_d, lib, photos) = setup();
+        let first = lib.open_folder(&photos).unwrap();
+        // 另一个项目库等于另一个窗口
+        let other = Library::new(lib.fs().clone(), lib.config().clone()).open_folder(&photos).unwrap();
+        assert!(other.read_only().is_some());
+        assert_eq!(other.add_export_record(record(1)).unwrap_err().code, ProjectErrorCode::ReadOnly);
+        assert!(first.export_log().unwrap().records.is_empty());
+    }
+}

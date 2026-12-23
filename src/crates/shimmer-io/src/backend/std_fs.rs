@@ -1,10 +1,10 @@
 //! 标准库实现的底层。整个仓库的产品代码里，只有这个文件直接调用标准库的文件系统接口。
 //!
 //! - 读：`open_read` 只用只读方式打开（`OpenOptions::new().read(true)`），不做内存映射。
-//! - 写：只有 `write_new`（`create_new`，已存在就失败）一种建文件的方式；覆盖已有文件只能通过
+//! - 写：建文件只有 `write_new` 和 `create_write`（都用 `create_new`，已存在就失败）；覆盖已有文件只能通过
 //!   `rename_replace` 把自己写好的临时文件换上去。上层保证这些操作只落在项目包、缓存和导出目录里。
 //! - 超长路径：标准库在 Windows 上会自动给超过 260 个字符的路径加 `\\?\` 前缀，这里不用另外处理。
-use super::{DirIter, FsBackend, LockHandle, RawEntry, RawKind, RawMeta, ReadHandle, TryLock};
+use super::{DirIter, FsBackend, LockHandle, RawEntry, RawKind, RawMeta, ReadHandle, TryLock, WriteHandle};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -58,6 +58,28 @@ impl ReadHandle for StdRead {
     }
 }
 
+struct StdWrite {
+    file: File,
+    pos: u64,
+}
+
+impl WriteHandle for StdWrite {
+    fn write_at(&mut self, offset: u64, data: &[u8]) -> io::Result<()> {
+        if self.pos != offset {
+            self.file.seek(SeekFrom::Start(offset))?;
+        }
+        // 写到一半失败时位置不确定，下次一定重新定位
+        self.pos = u64::MAX;
+        self.file.write_all(data)?;
+        self.pos = offset + data.len() as u64;
+        Ok(())
+    }
+
+    fn sync(&mut self) -> io::Result<()> {
+        self.file.sync_all()
+    }
+}
+
 struct StdLock(#[allow(dead_code)] File);
 impl LockHandle for StdLock {}
 
@@ -104,6 +126,11 @@ impl FsBackend for StdBackend {
             f.write_all(chunk)?;
         }
         f.sync_all()
+    }
+
+    fn create_write(&self, path: &Path) -> io::Result<Box<dyn WriteHandle>> {
+        let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        Ok(Box::new(StdWrite { file, pos: 0 }))
     }
 
     fn rename_replace(&self, from: &Path, to: &Path) -> io::Result<()> {

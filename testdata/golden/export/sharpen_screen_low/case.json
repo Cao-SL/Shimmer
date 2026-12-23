@@ -1,0 +1,15 @@
+{
+  "depth": 8,
+  "description": "色卡长边 151，屏幕低锐化（默认档）",
+  "id": "export/sharpen_screen_low",
+  "render_version": 2,
+  "size": [
+    151,
+    95
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

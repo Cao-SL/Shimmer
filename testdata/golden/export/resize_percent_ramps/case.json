@@ -1,0 +1,15 @@
+{
+  "depth": 8,
+  "description": "渐变缩到 37%，不锐化",
+  "id": "export/resize_percent_ramps",
+  "render_version": 2,
+  "size": [
+    142,
+    104
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

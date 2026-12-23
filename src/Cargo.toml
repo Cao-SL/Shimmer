@@ -13,6 +13,8 @@ members = [
     # CORE-20261216-02 新增：LibRaw 薄接口、解码子进程
     "crates/shimmer-raw-sys",
     "crates/shimmer-decode",
+    # IO-20261216-03 新增：导出
+    "crates/shimmer-export",
     "app/src-tauri",
     # 跨包的集成测试和开发工具不在 src 下，用 package.workspace 指回这里
     "../tests",
@@ -68,6 +70,9 @@ tauri-plugin-dialog = "2.9"
 # CORE-20261216-01 新增：契约的唯一模型模块，以及由 Rust 类型生成 JSON Schema 的库
 shimmer-contract = { path = "crates/shimmer-contract" }
 schemars = { version = "1", default-features = false, features = ["derive", "std"] }
+# IO-20261216-03 新增：导出。WebP 编码用 libwebp（BSD-3-Clause，附专利授权）；绑定包（MIT）自带 C 源码，用 cc 编译
+shimmer-export = { path = "crates/shimmer-export" }
+libwebp-sys = { version = "0.14.5", default-features = false, features = ["std", "parallel"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

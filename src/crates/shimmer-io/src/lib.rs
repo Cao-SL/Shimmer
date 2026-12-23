@@ -15,6 +15,7 @@
 //! 判断"隐藏"属性的办法也一样（[`FsConfig::hidden_attribute`]）。
 pub mod backend;
 mod error;
+mod export;
 pub mod fingerprint;
 mod fs;
 mod ids;
@@ -29,6 +30,7 @@ pub mod thumbcache;
 pub mod time;
 
 pub use error::{ErrorKind, IoError, IoErrorView, Op, OsErrorClassifier, classify_io_kind};
+pub use export::{EXPORT_TEMP_PREFIX, ExportFile, ExportHooks, FreeSpace, RenameNoReplace};
 pub use fingerprint::{Fingerprint, Identity, PhotoCheck, PhotoState};
 pub use fs::{DirItem, FileKind, FileMeta, Fs, FsConfig, Opts, TEMP_SUFFIX};
 pub use ids::random_id;

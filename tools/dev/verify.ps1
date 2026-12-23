@@ -212,7 +212,7 @@ Add-Step 'ui-build' $uiAll {
     param($log) Invoke-Logged $log 'pnpm' @('--dir', $ui, 'run', 'build')
 } -Ready { Test-Path (Join-Path $ui 'dist\index.html') }
 
-Add-Step 'platform-independence' @('src/crates/shimmer-core', 'src/crates/shimmer-contract', 'src/crates/shimmer-io', 'tools/dev/check-platform-independence.ps1') {
+Add-Step 'platform-independence' @('src/crates/shimmer-core', 'src/crates/shimmer-contract', 'src/crates/shimmer-io', 'src/crates/shimmer-export', 'tools/dev/check-platform-independence.ps1') {
     param($log)
     $ps = if ($onWindows) { 'powershell' } else { 'pwsh' }
     Invoke-Logged $log $ps @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'check-platform-independence.ps1'))

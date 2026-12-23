@@ -2,7 +2,7 @@
 //!
 //! 包在真实的底层外面：按规则给匹配的操作加延迟、返回指定的错误、读到一定字节数后断开；
 //! 并记录每一次访问（操作种类 + 路径），测试用它证明"没有读过视频的内容""没有往照片目录写东西"。
-use super::{DirIter, FsBackend, RawMeta, ReadHandle, StdBackend, TryLock};
+use super::{DirIter, FsBackend, RawMeta, ReadHandle, StdBackend, TryLock, WriteHandle};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -21,6 +21,12 @@ pub enum BackendOp {
     /// 从已打开的文件里读一段
     Read,
     WriteNew,
+    /// 新建一个供分段写入的文件（导出）
+    CreateWrite,
+    /// 往这样的文件里写一段
+    WriteAt,
+    /// 让它落盘
+    SyncWrite,
     Rename,
     Link,
     Remove,
@@ -37,6 +43,8 @@ impl BackendOp {
         matches!(
             self,
             Self::WriteNew
+                | Self::CreateWrite
+                | Self::WriteAt
                 | Self::Rename
                 | Self::Link
                 | Self::Remove
@@ -209,6 +217,23 @@ impl ReadHandle for FaultRead {
     }
 }
 
+struct FaultWrite {
+    inner: Box<dyn WriteHandle>,
+    state: Arc<Mutex<State>>,
+    path: PathBuf,
+}
+
+impl WriteHandle for FaultWrite {
+    fn write_at(&mut self, offset: u64, data: &[u8]) -> io::Result<()> {
+        enter(&self.state, BackendOp::WriteAt, &self.path)?;
+        self.inner.write_at(offset, data)
+    }
+    fn sync(&mut self) -> io::Result<()> {
+        enter(&self.state, BackendOp::SyncWrite, &self.path)?;
+        self.inner.sync()
+    }
+}
+
 impl FsBackend for FaultBackend {
     fn metadata(&self, path: &Path) -> io::Result<RawMeta> {
         self.enter(BackendOp::Metadata, path)?;
@@ -235,6 +260,12 @@ impl FsBackend for FaultBackend {
     fn write_new(&self, path: &Path, data: &[u8], stop: &dyn Fn() -> bool) -> io::Result<()> {
         self.enter(BackendOp::WriteNew, path)?;
         self.inner.write_new(path, data, stop)
+    }
+
+    fn create_write(&self, path: &Path) -> io::Result<Box<dyn WriteHandle>> {
+        self.enter(BackendOp::CreateWrite, path)?;
+        let inner = self.inner.create_write(path)?;
+        Ok(Box::new(FaultWrite { inner, state: self.state.clone(), path: path.to_path_buf() }))
     }
 
     fn rename_replace(&self, from: &Path, to: &Path) -> io::Result<()> {

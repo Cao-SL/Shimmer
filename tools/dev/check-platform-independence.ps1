@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  平台无关检查（铁律 5）：shimmer-core、shimmer-contract、shimmer-io 里不得有 Windows 或 macOS 专用的代码。
+  平台无关检查（铁律 5）：shimmer-core、shimmer-contract、shimmer-io、shimmer-export 里不得有 Windows 或 macOS 专用的代码。
 .DESCRIPTION
   1. 源码里不得出现按平台区分的条件编译：cfg(windows)、cfg(unix)、target_os、target_family、target_vendor、target_env。
   2. Cargo.toml 里不得有按平台区分的依赖（[target.'cfg(...)'.dependencies]）。
@@ -12,7 +12,7 @@ param([string]$Workspace)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 
-$packages = 'shimmer-core', 'shimmer-contract', 'shimmer-io'
+$packages = 'shimmer-core', 'shimmer-contract', 'shimmer-io', 'shimmer-export'
 $bannedCrates = '^(windows|windows-sys|windows-core|windows-version|winapi|winreg|webview2-com|wry|tao|tauri|objc|objc2(-.*)?|block2|core-foundation(-sys)?|core-graphics|cocoa|security-framework|libc|nix|gtk|glib|webkit2gtk)$'
 $cfgPattern = '\bcfg!?\s*\(.*\b(windows|unix|target_os|target_family|target_vendor|target_env)\b'
 

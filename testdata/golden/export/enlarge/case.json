@@ -1,0 +1,15 @@
+{
+  "depth": 8,
+  "description": "色卡放大到 140%，不锐化",
+  "id": "export/enlarge",
+  "render_version": 2,
+  "size": [
+    661,
+    414
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

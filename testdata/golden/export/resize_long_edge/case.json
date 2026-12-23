@@ -1,0 +1,15 @@
+{
+  "depth": 8,
+  "description": "色卡缩到长边 151（奇数），不锐化",
+  "id": "export/resize_long_edge",
+  "render_version": 2,
+  "size": [
+    151,
+    95
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

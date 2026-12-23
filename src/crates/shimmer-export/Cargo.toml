@@ -1,0 +1,33 @@
+[package]
+name = "shimmer-export"
+description = "导出：尺寸、重采样、输出锐化、色彩配置、格式编码、拍摄信息、文件名、队列"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+
+# 平台无关：不得有 [target.*] 依赖，不得引用平台专用的包（tools/dev/check-platform-independence.ps1 检查）。
+# 查磁盘剩余空间等平台差异由应用外壳传函数进来。
+[dependencies]
+anyhow.workspace = true
+libwebp-sys.workspace = true
+log.workspace = true
+png.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# 导出记录里编辑文档的哈希
+sha2.workspace = true
+shimmer-contract.workspace = true
+shimmer-core.workspace = true
+shimmer-io.workspace = true
+tiff.workspace = true
+
+[dev-dependencies]
+# 核对内嵌的色彩配置：用 Little CMS 按文件里的配置把像素转回来
+lcms2.workspace = true
+# 断线、磁盘满、权限拒绝等用故障注入的底层来造
+shimmer-io = { path = "../shimmer-io", features = ["fault-injection"] }
+
+[lints]
+workspace = true

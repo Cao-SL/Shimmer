@@ -1,0 +1,15 @@
+{
+  "depth": 8,
+  "description": "色卡原尺寸，打印中锐化",
+  "id": "export/sharpen_print_medium",
+  "render_version": 2,
+  "size": [
+    472,
+    296
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

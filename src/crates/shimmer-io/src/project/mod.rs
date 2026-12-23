@@ -10,6 +10,7 @@
 //!
 //! 所有读写都经过 [`Fs`]，原图只读。
 mod edits;
+mod exports;
 mod save;
 mod sync;
 
