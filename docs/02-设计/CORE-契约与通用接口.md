@@ -16,6 +16,7 @@
 | `Layer` / `LayerContent` | `document` | 图层的共同属性（名称、开关、不透明度、混合模式、蒙版、来源）+ 内容：调整 `adjustment` / 修复 `retouch` 带操作列表，像素 `pixel` 带图像资产 |
 | `Operation` / `ParamValue` | `document` | 一步操作：`type`（如 `adjust.tone`）、`params`（名字 → 值的表）、`source`、`userModified`、`target` |
 | `Mask` / `MaskPart` / `MaskShape` | `document` | 蒙版：若干部分相加或相减；形状有画笔、线性渐变、径向渐变、亮度范围、颜色范围、位图 |
+| `CanvasRect` / `Rect` | `document` | 原图坐标里的矩形。`CanvasRect` 存在文档里（`canvas`），和其他对象一样带 `extra`；`Rect` 只用作命令参数（`region`），可复制。用 `canvas.rect()` 取范围 |
 | `AssetRef` | `document` | 资产引用：`sha256:<64位十六进制>` + 媒体类型；文件名 `<十六进制>.<扩展名>` |
 | `Registry` / `OperationSpec` / `ParamSpec` | `registry` | 操作登记表：每种操作的中英文名称和说明、参数类型、硬范围、建议范围、默认值 |
 | `Command` / `Outcome` / `Reply` | `command` | 通用操作接口的命令和回复 |

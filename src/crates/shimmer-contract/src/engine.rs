@@ -4,7 +4,7 @@
 //!
 //! 撤销重做按"每步保存一份文档快照"实现，但快照之间共享没有变化的部分：图层按编号比较，
 //! 没变的图层只存一个共享指针。拖一个滑块产生的一步只多存一个图层，所以一万步之内内存可控
-//! （见测试 `history_memory`）。历史超过 [`HISTORY_LIMIT`] 步时丢掉最早的。
+//! （见测试 `v6_interface::历史一万步且未改动的图层共享内存`）。历史超过 [`HISTORY_LIMIT`] 步时丢掉最早的。
 
 use crate::command::{Command, EditResult, HistoryEntry, HistoryView, Metric, NewLayer, Outcome, Reply, Stage, Viewer};
 use crate::document::EDIT_VERSION;
@@ -194,7 +194,7 @@ impl Engine {
                         .with_field(format!("metrics[{i}].bins")));
                     }
                 }
-                let region = region.unwrap_or(self.doc.canvas);
+                let region = region.unwrap_or_else(|| self.doc.canvas.rect());
                 let viewer = self.viewer.as_mut().ok_or_else(not_implemented)?;
                 let measurements = viewer.measure(&self.doc, &region, metrics, stage)?;
                 Ok(Outcome::Measurements { measurements })
@@ -702,7 +702,7 @@ impl Snap {
             format: doc.format.clone(),
             format_version: doc.format_version,
             upgraded_from: doc.upgraded_from.clone(),
-            canvas: doc.canvas,
+            canvas: doc.canvas.clone(),
             develop: doc.develop.clone(),
             layers: Vec::new(),
             geometry: doc.geometry.clone(),

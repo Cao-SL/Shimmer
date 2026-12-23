@@ -125,6 +125,35 @@
       ],
       "type": "object"
     },
+    "CanvasRect": {
+      "additionalProperties": true,
+      "description": "画布范围：原图坐标里的矩形（左上角 + 宽高）。存在文档里，所以和其他对象一样保留不认识的字段。",
+      "properties": {
+        "height": {
+          "format": "double",
+          "type": "number"
+        },
+        "width": {
+          "format": "double",
+          "type": "number"
+        },
+        "x": {
+          "format": "double",
+          "type": "number"
+        },
+        "y": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "type": "object"
+    },
     "ColorRange": {
       "additionalProperties": true,
       "description": "颜色范围：色相 `hue`（度，0～360）前后 `hueWidth`（度，0～180）内、饱和度不低于\n`minSaturation`（0～1）的颜色，`softness`（0～1）控制过渡。",
@@ -895,34 +924,6 @@
       ],
       "type": "object"
     },
-    "Rect": {
-      "description": "原图坐标里的矩形（左上角 + 宽高）。",
-      "properties": {
-        "height": {
-          "format": "double",
-          "type": "number"
-        },
-        "width": {
-          "format": "double",
-          "type": "number"
-        },
-        "x": {
-          "format": "double",
-          "type": "number"
-        },
-        "y": {
-          "format": "double",
-          "type": "number"
-        }
-      },
-      "required": [
-        "x",
-        "y",
-        "width",
-        "height"
-      ],
-      "type": "object"
-    },
     "SemanticRef": {
       "additionalProperties": true,
       "description": "语义引用：一个不解释的实体编号和部位名（留给 N16）。",
@@ -1085,7 +1086,7 @@
   "description": "编辑文档。",
   "properties": {
     "canvas": {
-      "$ref": "#/$defs/Rect",
+      "$ref": "#/$defs/CanvasRect",
       "default": {
         "height": 1.0,
         "width": 1.0,

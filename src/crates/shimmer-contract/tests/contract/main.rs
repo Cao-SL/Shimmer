@@ -3,8 +3,10 @@
 
 mod common;
 
+mod boundaries;
 mod v10_dependencies;
 mod v2_roundtrip;
+mod v3_every_object;
 mod v3_unknown;
 mod v4_bad_input;
 mod v5_upgrade;
