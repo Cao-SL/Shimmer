@@ -253,34 +253,3 @@ fn 大图() {
     eprintln!("5000×3500 质量 90：{bytes} 字节，最大差 {max}，PSNR {psnr:.2}");
     assert!(psnr > 38.5);
 }
-
-/// 量体积、误差、速度用：`SHIMMER_JPEG_IN` 是放 8 位 RGB PNG 的文件夹，成品写到 `SHIMMER_JPEG_OUT`。
-/// 只手动跑，数字记在设计文档 5.3。
-#[test]
-#[ignore = "手动量数字用"]
-fn 与别的编码器比较() {
-    let dir = |k| std::path::PathBuf::from(std::env::var_os(k).expect(k));
-    let (from, to) = (dir("SHIMMER_JPEG_IN"), dir("SHIMMER_JPEG_OUT"));
-    for f in std::fs::read_dir(from).unwrap().map(|f| f.unwrap().path()) {
-        if f.extension().is_none_or(|e| e != "png") {
-            continue;
-        }
-        let mut r = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&f).unwrap())).read_info().unwrap();
-        let mut px = vec![0; r.output_buffer_size().unwrap()];
-        let info = r.next_frame(&mut px).unwrap();
-        assert_eq!((info.color_type, info.bit_depth), (png::ColorType::Rgb, png::BitDepth::Eight));
-        let i = Image { w: info.width, h: info.height, px };
-        let name = f.file_stem().unwrap().to_string_lossy();
-        for q in [60, 80, 90, 95] {
-            for half in [true, false] {
-                let t = std::time::Instant::now();
-                let data = write(&i, q, half, HELD_LIMIT, b"icc");
-                let ms = t.elapsed().as_millis();
-                let (max, psnr) = error(&i, &read(&data).0);
-                let kind = if half { "420" } else { "444" };
-                eprintln!("{name} {q} {kind} {} 字节 {ms} 毫秒 PSNR {psnr:.2} 最大差 {max}", data.len());
-                std::fs::write(to.join(format!("{name}-{q}-own{kind}.jpg")), data).unwrap();
-            }
-        }
-    }
-}
