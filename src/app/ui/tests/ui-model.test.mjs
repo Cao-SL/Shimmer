@@ -640,11 +640,28 @@ test('移除时最近项目正在刷新：刷新的结果不会让它又冒出�
 test('自动保存失败一直提醒，恢复后收起', async () => {
   const { app, backend } = await setup()
   backend.setSaveState({ projectId: 'p-weekend', error: { code: 'disk-full' } })
-  const failed = app.state.notices.find((n) => n.key === 'notice.saveFailed')
-  assert.ok(failed.sticky && failed.error.code === 'disk-full')
+  const failed = () => app.state.notices.filter((n) => n.key.startsWith('notice.saveFailed'))
+  assert.deepEqual(failed().map((n) => [n.key, n.sticky]), [['notice.saveFailed.diskFull', true]])
+  // 后端每两秒再试一次：原因没变，同一条提示留着不动；变了才换
+  const { id } = failed()[0]
+  backend.setSaveState({ projectId: 'p-weekend', error: { code: 'disk-full' } })
+  assert.deepEqual(failed().map((n) => n.id), [id])
+  backend.setSaveState({ projectId: 'p-weekend', error: { code: 'offline' } })
+  assert.deepEqual(failed().map((n) => n.key), ['notice.saveFailed.offline'])
   backend.setSaveState({ projectId: 'p-weekend', error: null })
-  assert.ok(!app.state.notices.some((n) => n.key === 'notice.saveFailed'))
+  assert.deepEqual(failed(), [])
   assert.ok(app.state.notices.some((n) => n.key === 'notice.saveRecovered'))
+  app.dispose()
+})
+
+test('自动保存失败的提示按原因分：不会一直自动再试的那几类不说"会自动再试"', async () => {
+  const { app, backend } = await setup()
+  const keyOf = (code) => {
+    backend.setSaveState({ projectId: 'p-weekend', error: { code } })
+    return app.state.notices.find((n) => n.key.startsWith('notice.saveFailed')).key.split('.').at(-1)
+  }
+  assert.deepEqual(['offline', 'timeout', 'permission', 'not-found', 'busy', 'disk-full'].map(keyOf), ['offline', 'timeout', 'permission', 'notFound', 'busy', 'diskFull'])
+  for (const code of ['other', 'corrupt', 'cancelled', 'someFutureError']) assert.equal(keyOf(code), 'other', code)
   app.dispose()
 })
 

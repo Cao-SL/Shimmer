@@ -229,6 +229,7 @@ fn main() {
         window_ready,
         close::close_subscribe, // UI-20261216-02：关窗口前请界面写完
         close::close_ready,
+        close::close_window,
         log_error,
         // IO-20261216-02：项目与照片（编辑走上面的 edit_command）
         project_cmd::project_pick_folder,
@@ -279,6 +280,7 @@ fn main() {
         window_ready,
         close::close_subscribe, // UI-20261216-02：关窗口前请界面写完
         close::close_ready,
+        close::close_window,
         // IO-20261216-02：项目与照片（编辑走上面的 edit_command）
         project_cmd::project_pick_folder,
         project_cmd::project_pick_photos,

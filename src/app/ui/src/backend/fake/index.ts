@@ -14,6 +14,7 @@ import type {
   ProjectSummary,
   SaveStateEvent,
   ScanEvent,
+  Unsaved,
 } from '../../contract/project.ts'
 import { folderItem } from '../../contract/project.ts'
 import type { RawWhiteBalance } from '../../edit.ts'
@@ -119,6 +120,11 @@ export class FakeBackend implements Backend {
   private readonly saveListeners = new Set<(e: SaveStateEvent) => void>()
   private readonly engineListeners = new Set<(e: EngineInfo) => void>()
   private readonly closeListeners = new Set<() => Promise<void>>()
+  private readonly refusedListeners = new Set<(unsaved: readonly Unsaved[]) => void>()
+  /** 测试用：关这些项目时写不进去（项目编号 → 没写成的内容），直到删掉或选了放弃 */
+  readonly unsaved = new Map<string, Unsaved>()
+  /** 测试用：窗口真的关了 */
+  windowClosed = false
   /** 测试用：照片编号 → 打开时报告的 RAW 白平衡、解码提示。默认都没有 */
   readonly rawWhiteBalance = new Map<string, RawWhiteBalance>()
   readonly openWarnings = new Map<string, readonly string[]>()
@@ -259,7 +265,11 @@ export class FakeBackend implements Backend {
       await this.gate('project.open', 120)
       return this.open(projectId)
     },
-    close: async (_projectId: string) => {},
+    close: async (projectId: string, discard = false): Promise<Unsaved | null> => {
+      await this.wait(40)
+      if (discard) this.unsaved.delete(projectId)
+      return this.unsaved.get(projectId) ?? null
+    },
     describe: async (ids: readonly string[]) => {
       await this.gate('project.describe', 40)
       return ids.map((id) => this.projects.get(id)?.summary ?? null)
@@ -357,6 +367,18 @@ export class FakeBackend implements Backend {
       this.closeListeners.add(listener)
       return () => void this.closeListeners.delete(listener)
     },
+    onCloseRefused: (listener: (unsaved: readonly Unsaved[]) => void) => {
+      this.refusedListeners.add(listener)
+      return () => void this.refusedListeners.delete(listener)
+    },
+    /** 照外壳的次序：先请界面写完，再写项目，写不进去就告诉界面、不关 */
+    closeWindow: async (discard: boolean) => {
+      await Promise.all([...this.closeListeners].map((l) => l()))
+      await this.wait(40)
+      if (discard) this.unsaved.clear()
+      if (!this.unsaved.size) this.windowClosed = true
+      else for (const l of this.refusedListeners) l([...this.unsaved.values()])
+    },
   }
 
   // ---------- 内部 ----------
@@ -373,9 +395,13 @@ export class FakeBackend implements Backend {
     }
   }
 
-  private async gate(target: FaultTarget, ms: number) {
+  private async wait(ms: number) {
     if (ms && this.latency) await new Promise((r) => setTimeout(r, ms * this.latency * (0.6 + Math.random() * 0.8)))
     else await Promise.resolve()
+  }
+
+  private async gate(target: FaultTarget, ms: number) {
+    await this.wait(ms)
     const queue = this.faults.get(target)
     const code = queue?.shift()
     if (queue && !queue.length) this.faults.delete(target)

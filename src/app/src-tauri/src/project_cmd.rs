@@ -314,7 +314,11 @@ impl Hub {
 
     /// 按编号打开以前打开过的项目（首页的"最近"）。
     pub(crate) fn open_known(&self, project_id: &str) -> R<ProjectSummary> {
-        if let Ok(p) = self.project(project_id) {
+        // 正在关的不直接用：改不了，关完就没了。往下走，项目库会等它写完再打开
+        if let Ok(p) = self.project(project_id)
+            && !p.is_closing()
+            && !p.is_closed()
+        {
             return Ok(self.opened(p));
         }
         let package = self.package_of(project_id).ok_or_else(project_gone)?;
@@ -506,22 +510,37 @@ impl Hub {
         lock(&self.doc_owner).retain(|_, p| !p.is_closed());
     }
 
-    /// 窗口要关了：能不能让它关。先把所有项目写一遍，都写成了就全部关闭，返回真。
+    /// 窗口要关了：先把所有项目写一遍，都写成了就全部关闭。
     ///
-    /// 有项目写不进去时返回假，一个项目都不关：内容只在内存里，窗口一关就没了。界面已经收到 `saveFailed`。
-    /// 用户再关一次时不再拦（盘可能一直回不来，不能让窗口关不掉），再写一次就关；中间写成过则重新算。
-    pub(crate) fn close_window(&self) -> bool {
-        if !self.exit_refused.load(Ordering::Acquire) {
+    /// 有项目写不进去时返回是哪些内容、为什么，窗口先不能关：内容只在内存里，窗口一关就没了。
+    /// `can_prompt`（界面能出提示让用户选再试还是放弃）时每次都拦；不能时用户再关一次就放行
+    /// （盘可能一直回不来，不能让窗口关不掉），再写一次就关；中间写成过则重新算。
+    pub(crate) fn close_window(&self, can_prompt: bool) -> Result<(), Vec<CloseError>> {
+        if can_prompt || !self.exit_refused.load(Ordering::Acquire) {
             let all: Vec<Project> = lock(&self.open).values().cloned().collect();
-            let failed = all.iter().filter(|p| p.flush().is_err()).count();
-            if failed > 0 {
+            let failed: Vec<Project> = all.into_iter().filter(|p| p.flush().is_err()).collect();
+            // flush 只说写没写成；是哪些内容要问 close。它又写成了的话就真关掉了，放在后面再打开
+            let (mut unsaved, mut closed) = (Vec::new(), Vec::new());
+            for p in failed {
+                match p.close() {
+                    Ok(()) => closed.push(p.id().to_owned()),
+                    Err(e) => unsaved.push(e),
+                }
+            }
+            if !unsaved.is_empty() {
                 self.exit_refused.store(true, Ordering::Release);
-                log::error!("有 {failed} 个项目的改动没能写进磁盘，这次先不关窗口");
-                return false;
+                log::error!("有 {} 个项目的改动没能写进磁盘，这次先不关窗口", unsaved.len());
+                self.forget_closed();
+                for id in closed {
+                    if let Err(e) = self.open_known(&id) {
+                        log::error!("窗口没有关，但有一个项目已经关了，再打开时出错：{}", e.0["code"]);
+                    }
+                }
+                return Err(unsaved);
             }
         }
         self.close_all();
-        true
+        Ok(())
     }
 
     /// 写完所有项目未保存的改动，全部关闭。写不进去的只能记日志（窗口已经没了，或用户第二次要求关）。
@@ -1462,7 +1481,8 @@ mod tests {
         let events = Arc::new(Mutex::new(Vec::new()));
         let sink = events.clone();
         h.subscribe(Arc::new(move |e| lock(&sink).push(e)));
-        assert!(!h.close_window(), "内容只在内存里，先不能关");
+        let unsaved = h.close_window(false).expect_err("内容只在内存里，先不能关");
+        assert_eq!((unsaved.len(), &unsaved[0].project_id, &unsaved[0].unsaved_photos), (1, &id, &vec![a.clone()]));
         assert!(lock(&events).iter().any(|e| matches!(e, ProjectEvent::SaveFailed { .. })), "界面收到保存失败");
         assert_eq!(call(&s, &doc(&a, "v1"), &tone(2.0))["ok"], true, "窗口还在，照常能改");
 
@@ -1471,8 +1491,9 @@ mod tests {
         h.project(&id).unwrap().flush().unwrap();
         fb.add_rule(Rule::new(Fault::Fail(std::io::ErrorKind::StorageFull)).path("edit.json"));
         assert_eq!(call(&s, &doc(&a, "v1"), &tone(3.0))["ok"], true);
-        assert!(!h.close_window());
-        assert!(h.close_window(), "第二次不再拦，免得窗口关不掉");
+        assert!(h.close_window(false).is_err());
+        assert!(h.close_window(true).is_err(), "界面能出提示时每次都拦，不悄悄放弃");
+        assert!(h.close_window(false).is_ok(), "界面出不了提示：第二次不再拦，免得窗口关不掉");
         assert!(lock(&h.open).is_empty());
         assert_eq!(stored(&dir.0, &a), Some(2.0));
 
@@ -1480,8 +1501,85 @@ mod tests {
         let dir = TempDir::new("cmd-window-ok");
         let (fb, h, _s, _id, a) = unsavable(&dir.0);
         fb.clear_rules();
-        assert!(h.close_window());
+        assert!(h.close_window(true).is_ok());
         assert_eq!(stored(&dir.0, &a), Some(1.0));
+    }
+
+    #[test]
+    fn 改了存放位置后再选正开着的文件夹_是同一个项目_还能改() {
+        let dir = TempDir::new("cmd-moved");
+        fake_photos(&dir.0);
+        let top = dir.0.join("photos");
+        let h = hub_with_local(&dir.0);
+        let a = h.open_folder(&h.issue_token(top.clone())).unwrap();
+        assert!(a.read_only.is_none());
+        let other = dir.0.join("elsewhere");
+        std::fs::create_dir_all(&other).unwrap();
+        h.move_projects_dir(&h.issue_token(other)).unwrap();
+        let b = h.open_folder(&h.issue_token(top)).unwrap();
+        h.close_all();
+        assert_eq!((b.id == a.id, b.read_only.is_none()), (true, true));
+    }
+
+    /// 旧编号记的位置上，现在是另一个正开着的项目：不能把那个项目关掉。
+    #[test]
+    fn 按旧编号打开_位置上是别的正开着的项目_不关它() {
+        let dir = TempDir::new("cmd-known-other");
+        let files = fake_photos(&dir.0);
+        let h = hub_with_local(&dir.0);
+        let token = h.issue_token(files[0].parent().unwrap().to_path_buf());
+        let sum = h.open_folder(&token).unwrap();
+        let local = h.local.as_ref().unwrap();
+        let mut old = local.known(&sum.id).unwrap();
+        old.name = "旧的".into();
+        local.remember("0123456789abcdef", old);
+        assert_eq!(h.open_known("0123456789abcdef").unwrap_err().code(), project_gone().code());
+        let p = h.project(&sum.id).unwrap();
+        assert!(!p.is_closing() && !p.is_closed());
+        h.scan_blocking(&sum.id);
+        let photo = h.photo_ids_by_name(&sum.id)[0].clone();
+        p.set_rating(&photo, 3).unwrap();
+        h.close_all();
+    }
+
+    /// 正在关（还没写完）时按编号再打开：等它写完，打开的是能改的、内容是新的。
+    #[test]
+    fn 正在关的项目按编号再打开_等它写完() {
+        let dir = TempDir::new("cmd-reopen-closing");
+        let files = fake_photos(&dir.0);
+        let fb = Arc::new(FaultBackend::default());
+        let slow = Fault::Delay(Duration::from_millis(1500));
+        fb.add_rule(Rule::new(slow).ops(&[BackendOp::WriteNew]).path("edit.json"));
+        let mut cfg = LibraryConfig::new(dir.0.join("projects"), "test");
+        cfg.autosave_delay = Duration::from_secs(600);
+        std::fs::create_dir_all(dir.0.join("data")).unwrap();
+        let fs = Fs::with_backend(fb.clone(), FsConfig::default());
+        let local = Arc::new(LocalStore::open(Fs::new(FsConfig::default()), &dir.0.join("data")));
+        let cache = ThumbCache::new(fs.clone(), WritableRoot::cache(dir.0.join("cache"))).unwrap();
+        let hub = Hub::new(Library::new(fs, cfg)).with_local(local, cache, Arc::new(ThumbDecoder::new(None)));
+        let h = Arc::new(hub);
+        let s = session(&h);
+        let tokens: Vec<String> = files.iter().map(|p| h.issue_token(p.clone())).collect();
+        let sum = h.open_photos(&tokens).unwrap();
+        let a = sum.photo_ids[0].clone();
+        let p = h.project(&sum.id).unwrap();
+        assert_eq!(call(&s, &doc(&a, "v1"), &tone(1.0))["ok"], true);
+        let closing = {
+            let (h, id) = (h.clone(), sum.id.clone());
+            std::thread::spawn(move || h.close(&id, false).unwrap())
+        };
+        let t0 = Instant::now();
+        while !p.is_closing() {
+            assert!(t0.elapsed() < Duration::from_secs(30), "没有开始关");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let again = h.open_known(&sum.id).unwrap();
+        let now = h.project(&sum.id).unwrap();
+        assert!(again.read_only.is_none() && !now.is_closing() && !now.is_closed(), "打开的是新的一份");
+        assert_eq!(exposure(&s, &doc(&a, "v1")), Some(1.0));
+        closing.join().unwrap();
+        assert!(h.project(&sum.id).is_ok(), "关完的是旧的那份，新打开的留着");
+        h.close_all();
     }
 
     #[test]

@@ -556,9 +556,33 @@
 }
 .dialog-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-2);
   margin-top: var(--space-2);
+}
+/* 没能存进硬盘的内容（UnsavedDialog） */
+.unsaved,
+.unsaved li {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.unsaved ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+.unsaved li {
+  gap: 0;
+  padding: var(--space-2) 0;
+  overflow-wrap: anywhere;
+}
+.unsaved b {
+  color: var(--color-text-primary);
+  font-weight: var(--weight-medium);
 }
 
 /* ---------- 空状态、横幅、加载 ---------- */

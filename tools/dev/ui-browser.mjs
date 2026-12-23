@@ -363,6 +363,37 @@ async function taskShots(page, report, withText) {
       audits.push({ page: 'folders-filtered', lang, theme: 'light', width: 1280, ...a })
     }
   }
+  // 关闭时写不进去的提示：回首页（一个项目）、关窗口（多个项目、各种原因、再试过一次）
+  for (const { w, h } of [...SIZES, { w: 900, h: 700 }])
+    for (const theme of THEMES)
+      for (const lang of ['zh-CN', 'en'])
+        for (const scope of ['project', 'window']) {
+          await page.viewport(w, h)
+          await page.fresh(scope === 'window' ? '#/grid/p-trip' : '#/grid/p-weekend', { lang, theme })
+          await page.eval(refuse(scope))
+          await sleep(300)
+          const name = `unsaved-${scope}`
+          await shot(`${name}-${lang}-${theme}-${w}.png`)
+          if (withText) {
+            const a = await page.eval(TEXT_AUDIT)
+            if (lang === 'zh-CN') a.cjk = []
+            audits.push({ page: name, lang, theme, width: w, ...a })
+          }
+        }
+  // 自动保存失败的提示，每种原因一条
+  await page.viewport(1280, 800)
+  for (const lang of ['zh-CN', 'en'])
+    for (const code of ['offline', 'timeout', 'permission', 'not-found', 'busy', 'disk-full', 'other']) {
+      await page.fresh('#/grid/p-weekend', { lang, theme: 'light' })
+      await page.eval(`window.__shimmer.backend.setSaveState({ projectId: 'p-weekend', error: { code: '${code}' } }), true`)
+      await sleep(300)
+      await shot(`save-failed-${code}-${lang}-light-1280.png`)
+      if (withText) {
+        const a = await page.eval(TEXT_AUDIT)
+        if (lang === 'zh-CN') a.cjk = []
+        audits.push({ page: `save-failed-${code}`, lang, theme: 'light', width: 1280, ...a })
+      }
+    }
   await page.viewport(900, 700)
   for (const p of PAGES.filter((x, i) => i < 3 || x.narrow)) {
     await page.fresh(p.hash, { lang: 'en', theme: 'light' })
@@ -375,6 +406,61 @@ async function taskShots(page, report, withText) {
     const overflow = audits.flatMap((a) => a.overflow.map((o) => ({ page: a.page, lang: a.lang, theme: a.theme, width: a.width, ...o })))
     report.text = { screens: audits.length, cjkResidue: cjk, overflow, pass: cjk.length === 0 && overflow.length === 0 }
   }
+}
+
+/** 让假后端写不进去，再回首页或关窗口，等提示出来 */
+const refuse = (scope) => `(async () => {
+  const { app, backend } = window.__shimmer
+  const put = (projectId, photos, marks, code) => backend.unsaved.set(projectId, { projectId, marks, photoIds: Array.from({ length: photos }, (_, i) => 'w' + (i + 1)), error: { code } })
+  ${
+    scope === 'window'
+      ? "await app.openProject('p-weekend'); app.navigate({ name: 'editor', projectId: 'p-weekend', photoId: 'w2' }); put('p-weekend', 3, true, 'disk-full'); put('p-trip', 1200, false, 'offline'); await backend.app.closeWindow(false); await app.retryUnsaved()"
+      : "put('p-weekend', 3, true, 'disk-full'); app.closeProject()"
+  }
+  for (let i = 0; i < 100 && (!app.state.unsaved || app.state.unsaved.busy); i++) await new Promise((r) => setTimeout(r, 50))
+  if (!app.state.unsaved) throw new Error('提示没有出来')
+  return true
+})()`
+
+/** 关闭时写不进去的提示：默认焦点、Esc、再试、放弃，只用键盘 */
+async function taskUnsaved(page, report) {
+  const steps = []
+  const read = () =>
+    page.eval(`(() => {
+      const { app, backend } = window.__shimmer
+      const d = document.querySelector('dialog[open]')
+      return {
+        open: !!d,
+        focus: d?.contains(document.activeElement) ? document.activeElement.textContent.trim() : null,
+        route: app.state.route.name,
+        again: !!app.state.unsaved?.again,
+        kept: backend.unsaved.size,
+        closed: backend.windowClosed,
+        notices: app.state.notices.map((n) => n.key),
+      }
+    })()`)
+  const step = async (name, act, ok) => {
+    await act()
+    await sleep(400)
+    const got = await read()
+    steps.push({ name, pass: !!ok(got), got })
+  }
+  await page.viewport(1280, 800)
+  try {
+    await page.fresh('#/grid/p-weekend', { lang: 'zh-CN', theme: 'light' })
+    await step('回首页写不进去：出提示，焦点在"再试一次"', () => page.eval(refuse('project')), (g) => g.open && g.focus === '再试一次' && g.route === 'home')
+    await step('回车再试，还是不行：接着问', () => page.key('Enter'), (g) => g.open && g.again && g.focus === '再试一次')
+    await step('Esc 先不关：提示收起，内容还在', () => page.key('Escape'), (g) => !g.open && g.kept === 1)
+    await page.fresh('#/grid/p-trip', { lang: 'zh-CN', theme: 'light' })
+    await step('编辑页里关窗口写不进去：窗口不关，出提示', () => page.eval(refuse('window')), (g) => g.open && !g.closed && g.route === 'editor')
+    await step('Tab 到"放弃"，回车：窗口关掉', async () => {
+      for (let i = 0; i < 6 && (await read()).focus !== '放弃这些修改并关闭'; i++) await page.key('Tab')
+      await page.key('Enter')
+    }, (g) => g.closed && g.kept === 0)
+  } catch (e) {
+    steps.push({ name: '中断', pass: false, detail: String(e.message ?? e) })
+  }
+  report.unsaved = { steps, pass: steps.length === 5 && steps.every((s) => s.pass) }
 }
 
 async function taskKeyboard(page, report) {
@@ -958,6 +1044,7 @@ try {
   if (tasks.includes('keyboard')) await taskKeyboard(page, report)
   if (tasks.includes('keyboard')) await taskFolders(page, report)
   if (tasks.includes('keyboard')) await taskHome(page, report)
+  if (tasks.includes('keyboard')) await taskUnsaved(page, report)
   if (tasks.includes('editor')) await taskEditor(page, report, errors)
   if (tasks.includes('perf')) await taskPerf(page, report)
   if (tasks.includes('mock')) await taskMock(page, report)
@@ -971,6 +1058,6 @@ try {
   await sleep(500)
   await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }).catch(() => {})
 }
-const failed = [report.text && !report.text.pass && 'text', report.keyboard && !report.keyboard.pass && 'keyboard', report.folders && !report.folders.pass && 'folders', report.home && !report.home.pass && 'home', report.editor && !report.editor.pass && 'editor', errors.length && 'page-errors'].filter(Boolean)
-console.log(JSON.stringify({ out: OUT, text: report.text?.pass, cjk: report.text?.cjkResidue.length, overflow: report.text?.overflow.length, keyboard: report.keyboard?.pass, folders: report.folders?.pass, home: report.home?.pass, editor: report.editor?.pass, idle: report.perf?.idle, perf: report.perf?.passes?.map((p) => ({ p95: p.p95, cells: p.maxCells, heap: p.after.heapMB })), uiOnly: report.perf?.uiOnly?.map((p) => ({ p50: p.p50, p95: p.p95, worst: p.worst })), pageErrors: errors.length }, null, 1))
+const failed = [report.text && !report.text.pass && 'text', report.keyboard && !report.keyboard.pass && 'keyboard', report.folders && !report.folders.pass && 'folders', report.home && !report.home.pass && 'home', report.unsaved && !report.unsaved.pass && 'unsaved', report.editor && !report.editor.pass && 'editor', errors.length && 'page-errors'].filter(Boolean)
+console.log(JSON.stringify({ out: OUT, text: report.text?.pass, cjk: report.text?.cjkResidue.length, overflow: report.text?.overflow.length, keyboard: report.keyboard?.pass, folders: report.folders?.pass, home: report.home?.pass, unsaved: report.unsaved?.pass, editor: report.editor?.pass, idle: report.perf?.idle, perf: report.perf?.passes?.map((p) => ({ p95: p.p95, cells: p.maxCells, heap: p.after.heapMB })), uiOnly: report.perf?.uiOnly?.map((p) => ({ p50: p.p50, p95: p.p95, worst: p.worst })), pageErrors: errors.length }, null, 1))
 process.exit(failed.length ? 1 : 0)

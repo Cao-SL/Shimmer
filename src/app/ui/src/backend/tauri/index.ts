@@ -11,13 +11,14 @@ import type {
   ProjectSummary,
   SaveStateEvent,
   ScanEvent,
+  Unsaved,
 } from '../../contract/project.ts'
 import { folderItem } from '../../contract/project.ts'
 import type { ShimmerError } from '../../contract/errors.ts'
 import type { Backend, DocRef, PreviewRequest, ScanHandle } from '../api.ts'
 import { otherItem, parseFrame, photoItem, type RawCard, type RawPhoto, type RawScanEvent, type RawSummary, readOnlyOf } from './convert.ts'
 import { TauriCore } from './core.ts'
-import { mapError, toBackendError } from './errors.ts'
+import { mapError, type RawUnsaved, toBackendError, unsavedOf } from './errors.ts'
 
 /** 系统对话框里的文字，按界面语言给 */
 export interface DialogTexts {
@@ -32,6 +33,9 @@ type RawProjectEvent =
   | { readonly type: 'photoStatus'; readonly projectId: string; readonly photoId: string; readonly status: PhotoStatus }
   | { readonly type: 'saveFailed'; readonly projectId: string; readonly error: unknown }
   | { readonly type: 'saveRecovered'; readonly projectId: string }
+
+/** 外壳关窗口时发来的（close.rs 的 CloseEvent） */
+type RawCloseEvent = { readonly type: 'ask' } | { readonly type: 'refused'; readonly unsaved: readonly RawUnsaved[] }
 
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   try {
@@ -49,6 +53,7 @@ export class TauriBackend implements Backend {
   private readonly saveListeners = new Set<(e: SaveStateEvent) => void>()
   private readonly engineListeners = new Set<(e: EngineInfo) => void>()
   private readonly closeListeners = new Set<() => Promise<void>>()
+  private readonly refusedListeners = new Set<(unsaved: readonly Unsaved[]) => void>()
   /** 项目里登记过的照片编号：文件夹连不上时扫描不会列出它们，要另外取 */
   private readonly photoIds = new Map<string, readonly string[]>()
 
@@ -79,10 +84,16 @@ export class TauriBackend implements Backend {
       for (const l of this.engineListeners) l(e)
     }
     void invoke('engine_subscribe', { events: engine }).catch(() => {})
-    const close = new Channel<null>()
-    close.onmessage = () => {
-      // 没有人监听（比如界面出错了）也要回一声，不让外壳白等
-      void Promise.allSettled([...this.closeListeners].map((l) => l())).then(() => invoke('close_ready')).catch(() => {})
+    const close = new Channel<RawCloseEvent>()
+    close.onmessage = (e) => {
+      if (e.type === 'refused') {
+        for (const l of this.refusedListeners) l(e.unsaved.map(unsavedOf))
+        return
+      }
+      // 没有人监听（比如界面出错了）也要回一声，不让外壳白等；canPrompt 告诉外壳写不进去时这边能不能出提示
+      void Promise.allSettled([...this.closeListeners].map((l) => l()))
+        .then(() => invoke('close_ready', { canPrompt: this.refusedListeners.size > 0 }))
+        .catch(() => {})
     }
     void invoke('close_subscribe', { events: close }).catch(() => {})
   }
@@ -110,9 +121,16 @@ export class TauriBackend implements Backend {
       return { ...opened, photoIds: ids.filter((id) => id !== null) }
     },
     openProject: async (projectId: string) => this.opened(await call<RawSummary>('project_open_known', { projectId })),
-    close: async (projectId: string) => {
+    close: async (projectId: string, discard = false): Promise<Unsaved | null> => {
+      try {
+        await invoke('project_close', { projectId, discard })
+      } catch (e) {
+        const raw = e as { code?: unknown; unsaved?: RawUnsaved } | null
+        if (raw?.code === 'notSaved' && raw.unsaved) return unsavedOf(raw.unsaved)
+        throw toBackendError(e)
+      }
       this.photoIds.delete(projectId)
-      await call<void>('project_close', { projectId })
+      return null
     },
     describe: (ids: readonly string[]) => call<(ProjectSummary | null)[]>('project_cards', { ids }),
     scan: (projectId: string, onEvent: (e: ScanEvent) => void) => this.scan(projectId, onEvent),
@@ -153,6 +171,8 @@ export class TauriBackend implements Backend {
     onEngineInfo: (l: (e: EngineInfo) => void) => this.listen(this.engineListeners, l),
     startupPhotos: () => call<string[]>('startup_photos'),
     onClose: (l: () => Promise<void>) => this.listen(this.closeListeners, l),
+    onCloseRefused: (l: (unsaved: readonly Unsaved[]) => void) => this.listen(this.refusedListeners, l),
+    closeWindow: (discard: boolean) => call<void>('close_window', { discard }),
   }
 
   private async opened(s: RawSummary): Promise<OpenedProject> {

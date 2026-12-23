@@ -395,6 +395,121 @@ test('换修法没存下来：界面换回原来的修法', async () => {
   app.dispose()
 })
 
+// ---------- 关闭时写不进去 ----------
+
+const cannotSave = (projectId, extra = {}) => ({ projectId, marks: false, photoIds: ['w1', 'w3'], error: { code: 'disk-full' }, ...extra })
+/** 用假后端自己的 close（能造出写不进去），记下每次关闭 */
+async function setupUnsaved() {
+  const backend = new FakeBackend({ latency: 0 })
+  const closes = []
+  const { close } = backend.project
+  backend.project.close = (id, discard) => (closes.push([id, !!discard]), close(id, discard))
+  const app = new AppModel(backend)
+  await app.init()
+  backend.app.onClose(() => app.windowClosing())
+  await app.openProject('p-weekend')
+  await scanned(app, 'p-weekend')
+  backend.unsaved.set('p-weekend', cannotSave('p-weekend'))
+  return { app, backend, closes }
+}
+const asking = (app) => waitFor(() => app.state.unsaved && !app.state.unsaved.busy, '问用户')
+const keys = (app) => app.state.notices.map((n) => n.key)
+
+test('回首页时写不进去：问用户；再试还不行接着问，存好了就收起', async () => {
+  const { app, backend, closes } = await setupUnsaved()
+  backend.setSaveState({ projectId: 'p-weekend', error: { code: 'disk-full' } })
+  app.closeProject()
+  await asking(app)
+  assert.equal(app.state.route.name, 'home')
+  const { scope, items, again } = app.state.unsaved
+  assert.deepEqual([scope, again, items.map((i) => [i.projectId, i.photoIds.length, i.error.code, !!i.project?.name])], ['project', false, [['p-weekend', 2, 'disk-full', true]]])
+  // 对话框里已经说了，不再另外提示
+  assert.deepEqual(keys(app), [])
+  backend.setSaveState({ projectId: 'p-weekend', error: { code: 'disk-full' } })
+  assert.deepEqual(keys(app), [])
+
+  await app.retryUnsaved()
+  assert.equal(app.state.unsaved.again, true)
+  backend.unsaved.clear()
+  await app.retryUnsaved()
+  assert.equal(app.state.unsaved, null)
+  assert.deepEqual(keys(app), ['notice.saveRecovered'])
+  assert.deepEqual(closes, Array(3).fill(['p-weekend', false]))
+  app.dispose()
+})
+
+test('换项目时写不进去：新项目照常打开，放弃才真的关掉旧的', async () => {
+  const { app, backend, closes } = await setupUnsaved()
+  await app.openProject('p-trip')
+  await asking(app)
+  assert.equal(app.state.project.summary.id, 'p-trip')
+  assert.equal(app.state.unsaved.items[0].projectId, 'p-weekend')
+  await app.retryUnsaved(true)
+  assert.equal(app.state.unsaved, null)
+  assert.deepEqual(closes, [['p-weekend', false], ['p-weekend', true]])
+  assert.equal(backend.unsaved.size, 0)
+  assert.deepEqual(keys(app).filter((k) => k !== 'notice.openFailed'), [])
+  app.dispose()
+})
+
+test('选"先不关"：后端存好以后替用户关掉；又打开了就不关', async () => {
+  const { app, backend, closes } = await setupUnsaved()
+  app.closeProject()
+  await asking(app)
+  app.keepUnsaved()
+  assert.equal(app.state.unsaved, null)
+  assert.equal(closes.length, 1)
+  backend.unsaved.clear()
+  backend.setSaveState({ projectId: 'p-weekend', error: null })
+  await waitFor(() => closes.length === 2, '再关一次')
+  assert.deepEqual(closes[1], ['p-weekend', false])
+
+  backend.unsaved.set('p-weekend', cannotSave('p-weekend'))
+  await app.openProject('p-weekend')
+  app.closeProject()
+  await asking(app)
+  app.keepUnsaved()
+  await app.openProject('p-weekend')
+  const n = closes.length
+  backend.unsaved.clear()
+  backend.setSaveState({ projectId: 'p-weekend', error: null })
+  await settle()
+  assert.equal(closes.length, n, '正看着的项目不能关')
+  app.dispose()
+})
+
+test('正问着的时候后端自己存好了：提示收起，项目关掉', async () => {
+  const { app, backend, closes } = await setupUnsaved()
+  app.closeProject()
+  await asking(app)
+  backend.unsaved.clear()
+  backend.setSaveState({ projectId: 'p-weekend', error: null })
+  assert.equal(app.state.unsaved, null)
+  await waitFor(() => closes.length === 2, '关掉项目')
+  assert.deepEqual(keys(app), ['notice.saveRecovered'])
+  app.dispose()
+})
+
+test('关窗口时写不进去：窗口不关并说明；再试还不行接着问；放弃才关', async () => {
+  const { app, backend } = await setupUnsaved()
+  await backend.app.closeWindow(false)
+  await asking(app)
+  assert.equal(backend.windowClosed, false)
+  assert.deepEqual([app.state.unsaved.scope, app.state.unsaved.again], ['window', false])
+  assert.equal(app.state.project.summary.id, 'p-weekend', '项目还开着')
+  await app.retryUnsaved()
+  assert.deepEqual([app.state.unsaved.scope, app.state.unsaved.again, app.state.unsaved.busy], ['window', true, false])
+  app.keepUnsaved()
+  // 过一会儿再点关闭，重新问，不会悄悄放弃
+  await backend.app.closeWindow(false)
+  await asking(app)
+  assert.equal(backend.windowClosed, false)
+  assert.equal(app.state.unsaved.again, false)
+  await app.retryUnsaved(true)
+  assert.equal(backend.windowClosed, true)
+  app.dispose()
+})
+
 // ---------- 缩略图 ----------
 
 test('照片恢复或换了内容后重新取缩略图', async () => {

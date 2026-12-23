@@ -20,6 +20,7 @@ import { Sidebar } from './screens/Sidebar.tsx'
 import { type Services, ServicesContext, useApp, useServices } from './ui/context.tsx'
 import { tokenPx, useShortcuts } from './ui/hooks.ts'
 import { Notices } from './ui/notices.tsx'
+import { UnsavedDialog } from './ui/UnsavedDialog.tsx'
 
 export function App() {
   const [boot, setBoot] = useState<{ info: AppInfo | null } | null>(null)
@@ -114,7 +115,7 @@ function Shell({ info }: { info: AppInfo | null }) {
       if (routeToHash(r) !== routeToHash(app.state.route)) app.navigate(r)
     }
     window.addEventListener('hashchange', onHash)
-    const offClose = app.backend.app.onClose(() => app.flush())
+    const offClose = app.backend.app.onClose(() => app.windowClosing())
     const unsub = app.store.subscribe(() => {
       const h = routeToHash(app.state.route)
       if (location.hash !== h && !(h === '#/' && location.hash === '')) history.pushState(null, '', h)
@@ -163,6 +164,7 @@ function Shell({ info }: { info: AppInfo | null }) {
     <ServicesContext.Provider value={services}>
       {ready ? <Routes info={info} /> : null}
       <Notices />
+      <UnsavedDialog />
     </ServicesContext.Provider>
   )
 }
