@@ -7,7 +7,7 @@
 //! 引擎放在 `Arc<Mutex<_>>` 里，应用外壳的通用操作接口（`edit_command` 的 `DocumentStore`）直接拿去用。
 //! 锁的顺序：项目状态（`Shared::state`）→ 引擎。拿着引擎锁时不得再拿项目状态的锁，
 //! 所以外部改完文档后用 `Shared::mark_photo_external` 记一笔（只碰一个不再拿别的锁的小锁）。
-use super::{MAX_JSON_BYTES, ProjectError, ProjectErrorCode, Shared, State, lock};
+use super::{CLOSED_MESSAGE, MAX_JSON_BYTES, ProjectError, ProjectErrorCode, Shared, State, confirm_missing, lock};
 use crate::{ErrorKind, Opts};
 use serde::Serialize;
 use shimmer_contract::{
@@ -156,9 +156,12 @@ pub(crate) fn ensure_loaded(sh: &Shared, photo: &str) -> Result<(), ProjectError
             .map_err(|e| ProjectError::io(&e))?;
         match sh.lib.fs.read_all(&p, MAX_JSON_BYTES, Opts::default()).wait() {
             Ok(bytes) => parse(sh, photo, bytes),
+            // 核实是真的没有，不是整个项目包暂时不见了：当成空白来改，项目包回来后会把原来的编辑盖掉
             Err(e) if e.kind() == ErrorKind::NotFound => {
+                confirm_missing(&sh.lib.fs, &p).map_err(|e| ProjectError::io(&e))?;
                 EditsSlot::Loaded(PhotoEdits::new(sh, PhotoEditsFile::new(photo), Access::Editable))
             }
+            // 读不了：不记下来，下次用到时再读；在读到之前这张照片改不了
             Err(e) => return Err(ProjectError::io(&e)),
         }
     } else {
@@ -186,8 +189,11 @@ fn parse(sh: &Shared, photo: &str, bytes: Vec<u8>) -> EditsSlot {
     }
 }
 
-/// 拿到可改的编辑；只读时返回原因。
+/// 拿到可改的编辑；只读、已经关闭时返回原因。
 fn writable<'a>(sh: &Shared, st: &'a mut State, photo: &str) -> Result<&'a mut PhotoEdits, ProjectError> {
+    if st.closing {
+        return Err(ProjectError::new(ProjectErrorCode::ReadOnly, CLOSED_MESSAGE));
+    }
     if let Some(m) = locked_message(sh) {
         return Err(ProjectError::new(ProjectErrorCode::ReadOnly, m));
     }
@@ -321,7 +327,7 @@ fn read_only_reply(message: String) -> String {
 pub(crate) fn handle(sh: &Shared, photo: &str, variant: Option<&str>, request: &str) -> Result<String, ProjectError> {
     ensure_loaded(sh, photo)?;
     let mut st = lock(&sh.state);
-    let locked = locked_message(sh);
+    let locked = if st.closing { Some(CLOSED_MESSAGE.to_owned()) } else { locked_message(sh) };
     let changed;
     let reply = {
         let pe = match st.edits.get_mut(photo) {
@@ -365,7 +371,7 @@ pub(crate) fn shared_engine(
     ensure_loaded(sh, photo)?;
     let mut st = lock(&sh.state);
     if st.closing {
-        return Err(ProjectError::new(ProjectErrorCode::ReadOnly, "项目已经关闭，改动不会再保存"));
+        return Err(ProjectError::new(ProjectErrorCode::ReadOnly, CLOSED_MESSAGE));
     }
     if for_edit {
         let pe = writable(sh, &mut st, photo)?;

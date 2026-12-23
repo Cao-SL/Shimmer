@@ -4,11 +4,16 @@
 mod common;
 
 use common::TempDir;
-use shimmer_io::{Fs, FsConfig, LockOutcome, Opts, WritableRoot, lock::LOCK_INFO_FILE};
+use shimmer_io::{
+    Fs, FsConfig, LockOutcome, Opts, WritableRoot,
+    backend::fault::{BackendOp, Fault, FaultBackend, Rule},
+    lock::{LOCK_INFO_FILE, STALE_AFTER},
+};
 use std::{
-    io::{BufRead, BufReader},
+    io::{self, BufRead, BufReader},
     process::{Command, Stdio},
-    time::Duration,
+    sync::Arc,
+    time::{Duration, SystemTime},
 };
 
 const CHILD_ENV: &str = "SHIMMER_IO_LOCK_CHILD";
@@ -86,4 +91,46 @@ fn 只有项目包能加锁() {
     let dir = TempDir::new("lock-cache");
     let fs = Fs::new(FsConfig::default());
     assert!(fs.lock_project(&WritableRoot::cache(dir.path()), "test", Opts::default()).wait().is_err());
+}
+
+/// 文件系统不支持加锁时靠信息文件里的心跳判断。信息文件读不出来不等于"没有人"：
+/// 修正前当成没有，两个实例会同时写同一个项目，后写的盖掉先写的。
+#[test]
+fn 不支持加锁时按心跳判断_读不出信息时按对方还在处理() {
+    let dir = TempDir::new("lock-heartbeat");
+    let root = WritableRoot::project_package(dir.path());
+    let info = dir.path().join(LOCK_INFO_FILE);
+    let fb = Arc::new(FaultBackend::default());
+    let fs = Fs::with_backend(fb.clone(), FsConfig::default());
+    let no_lock = || Rule::new(Fault::Fail(io::ErrorKind::Unsupported)).ops(&[BackendOp::Lock]);
+    let try_lock = || fs.lock_project(&root, "test", Opts::default()).wait().unwrap();
+    let set_age = |secs: u64| {
+        let t = SystemTime::now() - Duration::from_secs(secs);
+        std::fs::File::options().write(true).open(&info).unwrap().set_modified(t).unwrap();
+    };
+
+    // 没有信息文件：没人在用，拿到
+    fb.add_rule(no_lock());
+    let LockOutcome::Acquired { lock, took_over: None } = try_lock() else { panic!("没人在用，应当拿到") };
+    // 对方在、心跳是新的：只读
+    assert!(matches!(try_lock(), LockOutcome::ReadOnly { holder: Some(_) }));
+    // 对方在、信息文件读不了：说不准，只读
+    for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::TimedOut, io::ErrorKind::ConnectionReset] {
+        fb.add_rule(Rule::new(Fault::Fail(kind)).ops(&[BackendOp::OpenRead]).path(LOCK_INFO_FILE));
+        assert!(matches!(try_lock(), LockOutcome::ReadOnly { holder: None }), "{kind:?}：读不了时不能接管");
+        fb.clear_rules();
+        fb.add_rule(no_lock());
+    }
+    lock.release();
+    assert!(!info.exists());
+
+    // 认不出内容（例如更新版本的程序写的）：按文件的修改时间判断
+    std::fs::write(&info, r#"{"更新版本":true}"#).unwrap();
+    assert!(matches!(try_lock(), LockOutcome::ReadOnly { holder: None }), "刚写过：对方还在");
+    set_age(STALE_AFTER.as_secs() + 60);
+    fb.add_rule(Rule::new(Fault::Fail(io::ErrorKind::TimedOut)).ops(&[BackendOp::Metadata]).path(LOCK_INFO_FILE));
+    assert!(matches!(try_lock(), LockOutcome::ReadOnly { holder: None }), "修改时间也拿不到：说不准，只读");
+    fb.clear_rules();
+    fb.add_rule(no_lock());
+    assert!(matches!(try_lock(), LockOutcome::Acquired { .. }), "很久没有心跳：接管");
 }

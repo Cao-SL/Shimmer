@@ -203,10 +203,15 @@ fn edit(pkg: &Path, photo: &str, request: &str, variant: Option<&str>) -> Result
     while p.has_unsaved() && t0.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(20));
     }
+    // 写盘一开始 has_unsaved 就变成 false；flush 会等正在写的那次写完，写失败时返回错误
+    let auto = !p.has_unsaved();
+    let written = p.flush();
     println!("自动保存用了 {:?}", t0.elapsed());
-    let saved = !p.has_unsaved();
+    if let Err(e) = &written {
+        println!("没有写成：{e}");
+    }
     p.close();
-    Ok(accepted && saved)
+    Ok(accepted && auto && written.is_ok())
 }
 
 /// 检查项目包：每个文件按契约读得出吗、版本、遗留的临时文件、不认识的文件。只读，不改任何文件。

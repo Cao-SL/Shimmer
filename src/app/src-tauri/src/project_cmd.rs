@@ -190,13 +190,20 @@ impl Hub {
         Ok(self.opened(p))
     }
 
-    /// 关闭项目：写完改动、释放项目锁。
+    /// 关闭项目：写完改动、释放项目锁。先写完再从表里移除：写的这段时间里来的修改得到 `readOnly`
+    /// （项目正在关闭），同一个项目的另一次关闭等它写完再返回。
     fn close(&self, project_id: &str) {
-        let p = lock(&self.open).remove(project_id);
+        let p = lock(&self.open).get(project_id).cloned();
         if let Some(p) = p {
-            lock(&self.doc_owner).retain(|_, o| o.id() != project_id);
             p.close();
+            self.forget_closed();
         }
+    }
+
+    /// 从表里去掉已经关闭的项目。只看"关没关"不看编号：写盘期间同一个项目可能又被打开，新的那份要留着。
+    fn forget_closed(&self) {
+        lock(&self.open).retain(|_, p| !p.is_closed());
+        lock(&self.doc_owner).retain(|_, p| !p.is_closed());
     }
 
     /// 写完所有项目未保存的改动（窗口关闭时）。
@@ -204,11 +211,11 @@ impl Hub {
         for (_, c) in lock(&self.scans).drain() {
             c.cancel();
         }
-        lock(&self.doc_owner).clear();
-        let all: Vec<Project> = lock(&self.open).drain().map(|(_, p)| p).collect();
-        for p in all {
+        let all: Vec<Project> = lock(&self.open).values().cloned().collect();
+        for p in &all {
             p.close();
         }
+        self.forget_closed();
     }
 
     fn subscribe(&self, sink: EventSink) {
@@ -306,7 +313,7 @@ impl DocumentStore for Hub {
     /// 只做记号，写盘由 `shimmer-io` 的自动保存线程在约 1 秒后做；这里不拿项目状态的锁。
     fn changed(&self, doc: &DocRef, _engine: &Engine) {
         let owner = lock(&self.doc_owner).get(&doc.photo_id).cloned();
-        match owner {
+        match owner.filter(|p| !p.is_closed()) {
             Some(p) => p.mark_edited(&doc.photo_id),
             // 项目在命令执行期间被关掉了：关闭时已经写完，这次改动不会再保存
             None => log::warn!("文档改了，但所在的项目已经关闭，这次改动没有保存"),
@@ -544,6 +551,7 @@ mod tests {
     //! 只用程序生成的假照片，放在测试自己的临时目录里（`SHIMMER_TEST_TMP` 指定时放在那里，否则系统临时目录）。
     use super::*;
     use serde_json::json;
+    use shimmer_io::backend::fault::{BackendOp, Fault, FaultBackend, Rule};
     use std::{
         path::Path,
         time::{Duration, Instant},
@@ -711,6 +719,61 @@ mod tests {
         let r = call(&s, &doc(&photo, "v1"), &tone(2.0));
         assert_eq!(r["error"]["code"], "unknownDocument");
         assert!(lock(&h.doc_owner).is_empty(), "关闭项目时清掉文档的归属");
+    }
+
+    /// 关闭要先写完再把项目移出表：写的这段时间里来的修改得到"只读"（正在关闭）而不是"找不到这份文档"，
+    /// 同一个项目的另一次关闭、窗口关闭时的 `close_all` 都等它写完再返回。
+    #[test]
+    fn 关闭时先写完再移除_后来的关闭等它写完() {
+        for all in [false, true] {
+            let dir = TempDir::new("cmd-close");
+            let files = fake_photos(&dir.0);
+            let fb = Arc::new(FaultBackend::default());
+            let slow = Fault::Delay(Duration::from_millis(1500));
+            fb.add_rule(Rule::new(slow).ops(&[BackendOp::WriteNew]).path("edit.json"));
+            // 自动保存的间隔很长：只有关闭会写
+            let mut cfg = LibraryConfig::new(dir.0.join("projects"), "test");
+            cfg.autosave_delay = Duration::from_secs(600);
+            let h = Arc::new(Hub::new(Library::new(Fs::with_backend(fb.clone(), FsConfig::default()), cfg)));
+            let s = session(&h);
+            let tokens: Vec<String> = files.iter().map(|p| h.issue_token(p.clone())).collect();
+            let sum = h.open_photos(&tokens).unwrap();
+            let a = sum.photo_ids[0].clone();
+            let edit_file = h.project(&sum.id).unwrap().package().join("photos").join(&a).join("edit.json");
+            assert_eq!(call(&s, &doc(&a, "v1"), &tone(1.0))["ok"], true);
+
+            let first = {
+                let (h, id) = (h.clone(), sum.id.clone());
+                std::thread::spawn(move || h.close(&id))
+            };
+            let t0 = Instant::now();
+            while !fb
+                .accesses()
+                .iter()
+                .any(|x| x.op == BackendOp::WriteNew && x.path.starts_with(edit_file.parent().unwrap()))
+            {
+                assert!(t0.elapsed() < Duration::from_secs(30), "没有开始写");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(!edit_file.exists());
+            let r = call(&s, &doc(&a, "v1"), &tone(2.0));
+            assert_eq!(r["error"]["code"], "readOnly", "{r}");
+            if all {
+                h.close_all()
+            } else {
+                h.close(&sum.id)
+            }
+            assert!(edit_file.is_file(), "返回时改动应当已经写完");
+            assert!(lock(&h.open).is_empty() && lock(&h.doc_owner).is_empty());
+            first.join().unwrap();
+
+            // 写进去的是关闭之前的那次
+            let h2 = hub(&dir.0.join("projects"));
+            let tokens: Vec<String> = files.iter().map(|p| h2.issue_token(p.clone())).collect();
+            assert!(h2.open_photos(&tokens).unwrap().read_only.is_none());
+            assert_eq!(exposure(&session(&h2), &doc(&a, "v1")), Some(1.0));
+            h2.close_all();
+        }
     }
 
     #[test]

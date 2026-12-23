@@ -7,7 +7,8 @@
 //!   正常释放时删除；加锁时发现它还在，说明上一个持有者没有正常退出（报告为"接管"）。
 //!
 //! 文件系统不支持加锁时（某些网络共享），退回到心跳：信息文件里的心跳在 [`STALE_AFTER`] 内更新过，
-//! 就认为对方还在，只读打开；否则接管。项目包默认放本机，这只是兜底。
+//! 就认为对方还在，只读打开；否则接管。信息文件在、却读不出来时说不准对方在不在，按"还在"处理
+//! （宁可只读，不能两个实例同时写）。项目包默认放本机，这只是兜底。
 use crate::{
     backend::TryLock,
     error::{ErrorKind, IoError, Op},
@@ -110,11 +111,54 @@ fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
-fn read_info(i: &Inner, path: &Path) -> Option<LockInfo> {
-    let mut h = i.backend.open_read(path).ok()?;
-    let mut buf = vec![0u8; 4096];
-    let n = h.read_at(0, &mut buf).ok()?;
-    serde_json::from_slice(&buf[..n]).ok()
+/// 信息文件的内容。
+enum Info {
+    /// 确实没有
+    Missing,
+    /// 有，但读不了或认不出内容（可能是更新版本的程序写的）
+    Unknown,
+    Known(LockInfo),
+}
+
+impl Info {
+    fn known(self) -> Option<LockInfo> {
+        match self {
+            Self::Known(i) => Some(i),
+            _ => None,
+        }
+    }
+}
+
+fn read_info(i: &Inner, path: &Path) -> Info {
+    let read = || {
+        let mut buf = vec![0u8; 4096];
+        let n = i.backend.open_read(path)?.read_at(0, &mut buf)?;
+        buf.truncate(n);
+        Ok::<_, std::io::Error>(buf)
+    };
+    match read() {
+        Ok(b) => serde_json::from_slice(&b).map_or(Info::Unknown, Info::Known),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Info::Missing,
+        Err(_) => Info::Unknown,
+    }
+}
+
+/// 不能加锁时按心跳判断对方还在不在。
+fn alive_by_heartbeat(i: &Inner, path: &Path, info: &Info) -> bool {
+    let last = match info {
+        Info::Missing => return false,
+        Info::Known(p) => Some(p.heartbeat_ms),
+        // 认不出内容：每次心跳都重写这个文件，看它的修改时间
+        Info::Unknown => i
+            .backend
+            .metadata(path)
+            .ok()
+            .and_then(|m| m.modified)
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as i64),
+    };
+    // 连修改时间都拿不到：说不准，当作还在
+    last.is_none_or(|t| now_ms().saturating_sub(t) < STALE_AFTER.as_millis() as i64)
 }
 
 fn write_info(i: &Inner, path: &Path, info: &LockInfo) -> Result<(), IoError> {
@@ -144,18 +188,16 @@ impl Fs {
             let previous = read_info(i, &info_path);
             let handle = match i.backend.try_lock(&lock_path).map_err(|e| i.err(Op::Lock, &lock_path, &e))? {
                 TryLock::Acquired(h) => Some(h),
-                TryLock::HeldByOther => return Ok(LockOutcome::ReadOnly { holder: previous }),
+                TryLock::HeldByOther => return Ok(LockOutcome::ReadOnly { holder: previous.known() }),
                 TryLock::Unsupported => {
-                    let fresh = previous
-                        .as_ref()
-                        .is_some_and(|p| now_ms().saturating_sub(p.heartbeat_ms) < STALE_AFTER.as_millis() as i64);
-                    if fresh {
-                        return Ok(LockOutcome::ReadOnly { holder: previous });
+                    if alive_by_heartbeat(i, &info_path, &previous) {
+                        return Ok(LockOutcome::ReadOnly { holder: previous.known() });
                     }
                     log::warn!("项目包所在的文件系统不支持加锁，改用心跳判断");
                     None
                 }
             };
+            let previous = previous.known();
             let instance = ids::random_id();
             let started = now_ms();
             let info = LockInfo {
@@ -177,6 +219,10 @@ impl Fs {
                     .spawn(move || {
                         let mut stop = hb.stop.lock().unwrap_or_else(|e| e.into_inner());
                         loop {
+                            // 等之前先看一眼：刚加锁就释放时，通知可能早于这个线程开始等，不看就要白等一个心跳间隔
+                            if *stop {
+                                return;
+                            }
                             stop = hb.cv.wait_timeout(stop, HEARTBEAT_EVERY).unwrap_or_else(|e| e.into_inner()).0;
                             if *stop {
                                 return;

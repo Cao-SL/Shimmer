@@ -30,5 +30,9 @@ tauri.workspace = true
 shimmer-io.workspace = true
 tauri-plugin-dialog.workspace = true
 
+[dev-dependencies]
+# IO-20261216-02：测试"关闭时写盘很慢"要用故障注入的底层；只在编译测试时打开，正式构建里没有
+shimmer-io = { workspace = true, features = ["fault-injection"] }
+
 [lints]
 workspace = true

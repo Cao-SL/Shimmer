@@ -5,16 +5,19 @@
 //! 所以一直在改也会按时落盘。写盘用原子写：程序在任何时刻被强制结束，文件要么是旧内容，要么是新内容。
 //!
 //! 写盘失败（磁盘满、项目包所在位置掉线）时保留标记，隔 [`RETRY_DELAY`] 再试，并发出事件；内容不合契约
-//! （不应发生）时只记日志和发事件，不再重试。
+//! （不应发生）时记日志、发事件，不自动重试（再试也一样），再次改动、`flush` 或关闭时才再试。
+//! 事件只有一种 `SaveFailed`；全部写进去之后发 `SaveRecovered`。
 use super::{ProjectEvent, RETRY_DELAY, Shared, lock};
-use crate::{IoError, Opts};
+use crate::{ErrorKind, IoError, Op, Opts};
 use shimmer_contract::project::{self as pf, layout};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
 
-enum Target {
+/// 写哪个文件。
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Target {
     Project,
     Photo(String),
 }
@@ -37,7 +40,7 @@ pub(super) fn saver_loop(sh: Arc<Shared>) {
             }
         }
         if let Err(e) = save_due(&sh, false) {
-            log::warn!("自动保存失败，稍后重试：{e}");
+            log::warn!("自动保存失败：{e}");
         }
     }
 }
@@ -48,6 +51,13 @@ pub(super) fn save_due(sh: &Shared, force: bool) -> Result<usize, IoError> {
         return Ok(0);
     }
     let _order = lock(&sh.save_lock);
+    if sh.is_closed() {
+        // 项目锁已经放掉，别的实例可能正在写，这里不能再写
+        let mut st = lock(&sh.state);
+        sh.take_external_marks(&mut st);
+        let left = st.dirty_project.is_some() || !st.dirty_photos.is_empty() || !st.rejected.is_empty();
+        return if left { Err(IoError::new(ErrorKind::Other, Op::Write, None, super::CLOSED_MESSAGE)) } else { Ok(0) };
+    }
     let now = Instant::now();
     let delay = sh.lib.cfg.autosave_delay;
     let due = |t: Instant| force || now.duration_since(t) >= delay;
@@ -56,6 +66,14 @@ pub(super) fn save_due(sh: &Shared, force: bool) -> Result<usize, IoError> {
         sh.take_external_marks(&mut st);
         if !force && st.retry_after.is_some_and(|t| now < t) {
             return Ok(0);
+        }
+        if force {
+            for t in std::mem::take(&mut st.rejected) {
+                match t {
+                    Target::Project => _ = st.dirty_project.get_or_insert(now),
+                    Target::Photo(id) => _ = st.dirty_photos.entry(id).or_insert(now),
+                }
+            }
         }
         let mut jobs = Vec::new();
         if let Some(t) = st.dirty_project
@@ -89,12 +107,19 @@ pub(super) fn save_due(sh: &Shared, force: bool) -> Result<usize, IoError> {
     let fs = &sh.lib.fs;
     let mut written = 0;
     let mut first_err: Option<IoError> = None;
+    let mut first_rejected: Option<IoError> = None;
     for job in jobs {
         let text = match job.text {
             Ok(t) => t,
             Err(e) => {
-                // 契约拒绝写出（例如文件来自更新版本）：不应走到这里，写盘前已经挡住了
+                // 契约拒绝写出（例如文件来自更新版本）：不应走到这里，写盘前已经挡住了。
+                // 磁盘上还是上一次的内容，要让用户知道这次没存上
                 log::error!("内容不合契约，没有写盘：{}", e.message);
+                lock(&sh.state).rejected.insert(job.target);
+                if first_rejected.is_none() {
+                    let path = sh.root.path().join(&job.rel);
+                    first_rejected = Some(IoError::new(ErrorKind::Other, Op::Write, Some(path), "内容不合契约"));
+                }
                 continue;
             }
         };
@@ -110,6 +135,7 @@ pub(super) fn save_due(sh: &Shared, force: bool) -> Result<usize, IoError> {
         match r {
             Ok(()) => {
                 written += 1;
+                st.rejected.remove(&job.target);
                 if let Target::Photo(id) = &job.target {
                     st.has_dir.insert(id.clone());
                 }
@@ -133,17 +159,21 @@ pub(super) fn save_due(sh: &Shared, force: bool) -> Result<usize, IoError> {
         }
     }
     let mut st = lock(&sh.state);
-    match first_err {
+    st.retry_after = first_err.is_some().then(|| Instant::now() + RETRY_DELAY);
+    // 两种都有时各发一次：界面按分类给不同的说明
+    let failed: Vec<IoError> = [first_err, first_rejected].into_iter().flatten().collect();
+    match failed.first() {
         Some(e) => {
-            st.retry_after = Some(Instant::now() + RETRY_DELAY);
             st.save_failed = true;
             drop(st);
-            sh.emit(ProjectEvent::SaveFailed { project_id: sh.project_id.clone(), error: (&e).into() });
-            Err(e)
+            for e in &failed {
+                sh.emit(ProjectEvent::SaveFailed { project_id: sh.project_id.clone(), error: e.into() });
+            }
+            Err(e.clone())
         }
         None => {
-            st.retry_after = None;
-            if std::mem::take(&mut st.save_failed) {
+            // 还有没写进去的（以前被拒绝、这次没轮到）时不算恢复
+            if st.rejected.is_empty() && std::mem::take(&mut st.save_failed) {
                 drop(st);
                 sh.emit(ProjectEvent::SaveRecovered { project_id: sh.project_id.clone() });
             }
