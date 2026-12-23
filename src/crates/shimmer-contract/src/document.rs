@@ -40,8 +40,8 @@ pub struct EditDocument {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upgraded_from: Vec<FormatVersion>,
     /// 画布范围（原图坐标）。不扩图时是 `{x:0, y:0, width:1, height:1}`。
-    #[serde(default = "Rect::unit")]
-    pub canvas: Rect,
+    #[serde(default = "CanvasRect::unit")]
+    pub canvas: CanvasRect,
     /// 冲洗设置：最先做的事，一份文档只有一组。
     #[serde(default)]
     pub develop: DevelopSettings,
@@ -69,7 +69,7 @@ impl EditDocument {
             format: EDIT_FORMAT.to_owned(),
             format_version: EDIT_VERSION,
             upgraded_from: Vec::new(),
-            canvas: Rect::unit(),
+            canvas: CanvasRect::unit(),
             develop: DevelopSettings::default(),
             layers: vec![Layer::base()],
             geometry: OutputGeometry::default(),
@@ -130,9 +130,10 @@ impl Default for EditDocument {
     }
 }
 
-/// 原图坐标里的矩形（左上角 + 宽高）。
+/// 原图坐标里的矩形（左上角 + 宽高），只用作命令的参数，和命令一样拒绝多余的字段。
+/// 存进文档的画布范围用 [`CanvasRect`]，那里不认识的字段要保留。
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Rect {
     pub x: f64,
     pub y: f64,
@@ -144,6 +145,30 @@ impl Rect {
     /// 整张原图。
     pub const fn unit() -> Self {
         Self { x: 0.0, y: 0.0, width: 1.0, height: 1.0 }
+    }
+}
+
+/// 画布范围：原图坐标里的矩形（左上角 + 宽高）。存在文档里，所以和其他对象一样保留不认识的字段。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CanvasRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl CanvasRect {
+    /// 整张原图。
+    pub const fn unit() -> Self {
+        Self { x: 0.0, y: 0.0, width: 1.0, height: 1.0, extra: Extra::new() }
+    }
+
+    /// 只取范围。
+    pub fn rect(&self) -> Rect {
+        Rect { x: self.x, y: self.y, width: self.width, height: self.height }
     }
 }
 
