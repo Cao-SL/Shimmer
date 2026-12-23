@@ -231,7 +231,6 @@ impl Source<Job> for AppSource {
                 exported: done,
             },
         );
-        let Some(record) = record else { return false };
         for attempt in 1.. {
             // 项目已经关掉、正在关（回了首页）时临时打开项目包，写完就放掉；正在关的由项目库等它写完
             let open =
@@ -591,6 +590,56 @@ mod tests {
         assert_eq!(b.exports.info(&b.w.hub).target.label.split(" › ").last(), Some("out"));
         let again = LocalStore::open(b.w.hub.lib().fs().clone(), &b.w.dir.0.join("data"));
         assert_eq!(again.export_dir(), Some(out));
+    }
+
+    /// 四种格式各导一张，设置各不相同：成片、项目里记下的、设置三样对得上
+    #[test]
+    fn 四种格式的记录与设置对得上() {
+        let b = bed("export-record");
+        let picks = &b.picks()[..1];
+        let cases = [
+            json!({"version": 1, "format": "jpeg", "quality": 80, "size": {"mode": "longEdge", "value": 160},
+                "sharpen": {"level": "high", "medium": "print"}, "metadata": "all"}),
+            json!({"version": 1, "format": "png", "bitDepth": 16, "sharpen": {"level": "off"}, "colorSpace": "displayP3"}),
+            json!({"version": 1, "format": "tiff", "tiffCompress": true, "size": {"mode": "percent", "value": 150, "enlarge": true}}),
+            json!({"version": 1, "format": "webp", "quality": 70, "size": {"mode": "shortEdge", "value": 100}, "metadata": "none"}),
+        ];
+        for s in cases {
+            let token = b.w.hub.issue_token(b.w.dir.0.join("out"));
+            let s = b.exports.start(&b.w.hub, &b.project, picks, s, &token, "20261216").unwrap();
+            let s = b.wait(s.id);
+            assert_eq!((s.succeeded, s.unrecorded), (1, 0), "{s:?}");
+        }
+        let records = b.records();
+        let got: Vec<Value> = records
+            .iter()
+            .map(|r| {
+                assert!(Path::new(&r.path).is_file());
+                let mut v = serde_json::to_value(r).unwrap();
+                let o = v.as_object_mut().unwrap();
+                for k in ["id", "photoId", "variantId", "exportedAt", "path", "renderVersion", "documentHash"] {
+                    assert!(o.remove(k).is_some(), "{k}");
+                }
+                v
+            })
+            .collect();
+        // 原图 320×200
+        assert_eq!(
+            got,
+            [
+                json!({"fileFormat": "jpeg", "width": 160, "height": 100, "sizeMode": "longEdge", "sizeValue": 160,
+                    "longEdge": 160, "enlarge": false, "quality": 80, "colorSpace": "sRGB", "bitDepth": 8,
+                    "sharpenLevel": "high", "sharpenMedium": "print", "metadata": "all"}),
+                json!({"fileFormat": "png", "width": 320, "height": 200, "sizeMode": "original", "enlarge": false,
+                    "colorSpace": "Display P3", "bitDepth": 16, "sharpenLevel": "off", "metadata": "shooting"}),
+                json!({"fileFormat": "tiff", "width": 480, "height": 300, "sizeMode": "percent", "sizeValue": 150,
+                    "longEdge": 480, "enlarge": true, "colorSpace": "sRGB", "bitDepth": 8, "compression": "deflate",
+                    "sharpenLevel": "low", "sharpenMedium": "screen", "metadata": "shooting"}),
+                json!({"fileFormat": "webp", "width": 160, "height": 100, "sizeMode": "shortEdge", "sizeValue": 100,
+                    "longEdge": 160, "enlarge": false, "quality": 70, "lossless": false, "colorSpace": "sRGB",
+                    "bitDepth": 8, "sharpenLevel": "low", "sharpenMedium": "screen", "metadata": "none"}),
+            ]
+        );
     }
 
     #[test]

@@ -262,6 +262,52 @@ open_str_enum! {
         Jpeg = "jpeg",
         Png = "png",
         Tiff = "tiff",
+        Webp = "webp",
+    }
+}
+
+open_str_enum! {
+    /// 导出时怎么定成片尺寸：original 原尺寸，longEdge 按长边，shortEdge 按短边，percent 按百分比。
+    ExportSizeMode {
+        Original = "original",
+        LongEdge = "longEdge",
+        ShortEdge = "shortEdge",
+        Percent = "percent",
+    }
+}
+
+open_str_enum! {
+    /// 输出锐化的强度：off 关闭，low 低，medium 中，high 高。
+    ExportSharpenLevel {
+        Off = "off",
+        Low = "low",
+        Medium = "medium",
+        High = "high",
+    }
+}
+
+open_str_enum! {
+    /// 输出锐化针对的用途：screen 屏幕，print 打印。
+    ExportSharpenMedium {
+        Screen = "screen",
+        Print = "print",
+    }
+}
+
+open_str_enum! {
+    /// 成片里保留哪些拍摄信息：all 全部，shooting 只留拍摄参数，none 不保留。
+    ExportMetadata {
+        All = "all",
+        Shooting = "shooting",
+        None = "none",
+    }
+}
+
+open_str_enum! {
+    /// TIFF 的压缩方式：none 不压缩，deflate 无损压缩。
+    ExportCompression {
+        None = "none",
+        Deflate = "deflate",
     }
 }
 
@@ -277,16 +323,46 @@ pub struct ExportRecord {
     /// 导出文件的绝对路径。
     pub path: String,
     pub file_format: ExportFileFormat,
+    /// 成片的像素宽（≥1）；省略表示旧记录，不知道。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// 成片的像素高（≥1）；省略表示旧记录，不知道。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// 缩放方式；省略时有 `longEdge` 按长边，否则原尺寸。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_mode: Option<ExportSizeMode>,
+    /// 像素数或百分比，看 `sizeMode`；原尺寸时没有。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_value: Option<u32>,
     /// 长边像素；省略表示原尺寸。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub long_edge: Option<u32>,
-    /// JPEG 质量 1～100。
+    /// 是否允许放大；省略表示 `false`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enlarge: Option<bool>,
+    /// 有损格式的质量 1～100。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<u8>,
+    /// 是否无损，只对 WebP 有意义；省略时有 `quality` 为有损，否则无损。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lossless: Option<bool>,
+    /// 压缩方式，只对 TIFF 有意义；省略表示旧记录，不知道。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression: Option<ExportCompression>,
     /// 输出色彩空间名称，如 `sRGB`。
     pub color_space: String,
     /// 每通道位数：8 或 16。
     pub bit_depth: u8,
+    /// 输出锐化的强度；省略表示旧记录，不知道。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharpen_level: Option<ExportSharpenLevel>,
+    /// 输出锐化针对的用途；省略表示锐化关闭，或旧记录。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharpen_medium: Option<ExportSharpenMedium>,
+    /// 拍摄信息保留哪一档；省略表示旧记录，不知道。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<ExportMetadata>,
     /// 内核的渲染版本号（N06）：算法改动让结果变化时升级。
     pub render_version: String,
     /// 导出时编辑文档的 SHA-256（`sha256:` 加十六进制），用来判断导出之后有没有再改过。
@@ -428,7 +504,13 @@ fn check_export_log(f: &ExportLogFile) -> Result<(), CommandError> {
             CommandError::new(ErrorCode::InvalidValue, why.to_owned()).with_field(format!("records[{i}].{field}"))
         };
         if r.quality.is_some_and(|q| !(1..=100).contains(&q)) {
-            return Err(bad("quality", "JPEG 质量应为 1～100"));
+            return Err(bad("quality", "有损格式的质量应为 1～100"));
+        }
+        if r.width == Some(0) {
+            return Err(bad("width", "成片的宽应大于 0"));
+        }
+        if r.height == Some(0) {
+            return Err(bad("height", "成片的高应大于 0"));
         }
         if r.long_edge == Some(0) {
             return Err(bad("longEdge", "长边应大于 0"));

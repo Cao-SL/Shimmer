@@ -66,7 +66,7 @@ impl Project {
 mod tests {
     use super::*;
     use crate::{Fs, FsConfig, Library, LibraryConfig, SourcePath};
-    use shimmer_contract::project::ExportFileFormat;
+    use shimmer_contract::project::{ExportFileFormat, ExportMetadata, ExportSharpenLevel, ExportSizeMode};
     use std::path::PathBuf;
 
     struct Dir(PathBuf);
@@ -93,8 +93,18 @@ mod tests {
             exported_at: "2026-12-16T00:00:00Z".into(),
             path: format!("X:/out/{n}.png"),
             file_format: ExportFileFormat::Png,
+            width: Some(2048),
+            height: Some(1365),
+            size_mode: Some(ExportSizeMode::LongEdge),
+            size_value: Some(2048),
             long_edge: Some(2048),
+            enlarge: Some(false),
             quality: None,
+            lossless: None,
+            compression: None,
+            sharpen_level: Some(ExportSharpenLevel::Off),
+            sharpen_medium: None,
+            metadata: Some(ExportMetadata::Shooting),
             color_space: "sRGB".into(),
             bit_depth: 8,
             render_version: "2".into(),

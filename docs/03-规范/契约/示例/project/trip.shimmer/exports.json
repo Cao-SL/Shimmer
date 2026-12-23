@@ -15,6 +15,27 @@
       "bitDepth": 8,
       "renderVersion": "1",
       "documentHash": "sha256:fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9"
+    },
+    {
+      "id": "e2",
+      "photoId": "p1",
+      "variantId": "v1",
+      "exportedAt": "2026-12-23T12:30:00Z",
+      "path": "D:\\导出\\DSC01234.webp",
+      "fileFormat": "webp",
+      "width": 1620,
+      "height": 1080,
+      "sizeMode": "shortEdge",
+      "sizeValue": 1080,
+      "enlarge": false,
+      "quality": 85,
+      "lossless": false,
+      "colorSpace": "sRGB",
+      "bitDepth": 8,
+      "sharpenLevel": "medium",
+      "sharpenMedium": "screen",
+      "metadata": "shooting",
+      "renderVersion": "1"
     }
   ]
 }

@@ -389,12 +389,21 @@
       ],
       "type": "object"
     },
+    "ExportCompression": {
+      "description": "TIFF 的压缩方式：none 不压缩，deflate 无损压缩。",
+      "enum": [
+        "none",
+        "deflate"
+      ],
+      "type": "string"
+    },
     "ExportFileFormat": {
       "description": "导出的文件格式。",
       "enum": [
         "jpeg",
         "png",
-        "tiff"
+        "tiff",
+        "webp"
       ],
       "type": "string"
     },
@@ -429,6 +438,15 @@
       ],
       "type": "object"
     },
+    "ExportMetadata": {
+      "description": "成片里保留哪些拍摄信息：all 全部，shooting 只留拍摄参数，none 不保留。",
+      "enum": [
+        "all",
+        "shooting",
+        "none"
+      ],
+      "type": "string"
+    },
     "ExportRecord": {
       "additionalProperties": true,
       "description": "一次导出。",
@@ -444,10 +462,28 @@
           "description": "输出色彩空间名称，如 `sRGB`。",
           "type": "string"
         },
+        "compression": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExportCompression"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "压缩方式，只对 TIFF 有意义；省略表示旧记录，不知道。"
+        },
         "documentHash": {
           "description": "导出时编辑文档的 SHA-256（`sha256:` 加十六进制），用来判断导出之后有没有再改过。",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "enlarge": {
+          "description": "是否允许放大；省略表示 `false`。",
+          "type": [
+            "boolean",
             "null"
           ]
         },
@@ -457,6 +493,15 @@
         },
         "fileFormat": {
           "$ref": "#/$defs/ExportFileFormat"
+        },
+        "height": {
+          "description": "成片的像素高（≥1）；省略表示旧记录，不知道。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "id": {
           "type": "string"
@@ -470,6 +515,24 @@
             "null"
           ]
         },
+        "lossless": {
+          "description": "是否无损，只对 WebP 有意义；省略时有 `quality` 为有损，否则无损。",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "metadata": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExportMetadata"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "拍摄信息保留哪一档；省略表示旧记录，不知道。"
+        },
         "path": {
           "description": "导出文件的绝对路径。",
           "type": "string"
@@ -478,7 +541,7 @@
           "type": "string"
         },
         "quality": {
-          "description": "JPEG 质量 1～100。",
+          "description": "有损格式的质量 1～100。",
           "format": "uint8",
           "maximum": 255,
           "minimum": 0,
@@ -491,8 +554,59 @@
           "description": "内核的渲染版本号（N06）：算法改动让结果变化时升级。",
           "type": "string"
         },
+        "sharpenLevel": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExportSharpenLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "输出锐化的强度；省略表示旧记录，不知道。"
+        },
+        "sharpenMedium": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExportSharpenMedium"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "输出锐化针对的用途；省略表示锐化关闭，或旧记录。"
+        },
+        "sizeMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExportSizeMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "缩放方式；省略时有 `longEdge` 按长边，否则原尺寸。"
+        },
+        "sizeValue": {
+          "description": "像素数或百分比，看 `sizeMode`；原尺寸时没有。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "variantId": {
           "type": "string"
+        },
+        "width": {
+          "description": "成片的像素宽（≥1）；省略表示旧记录，不知道。",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -507,6 +621,34 @@
         "renderVersion"
       ],
       "type": "object"
+    },
+    "ExportSharpenLevel": {
+      "description": "输出锐化的强度：off 关闭，low 低，medium 中，high 高。",
+      "enum": [
+        "off",
+        "low",
+        "medium",
+        "high"
+      ],
+      "type": "string"
+    },
+    "ExportSharpenMedium": {
+      "description": "输出锐化针对的用途：screen 屏幕，print 打印。",
+      "enum": [
+        "screen",
+        "print"
+      ],
+      "type": "string"
+    },
+    "ExportSizeMode": {
+      "description": "导出时怎么定成片尺寸：original 原尺寸，longEdge 按长边，shortEdge 按短边，percent 按百分比。",
+      "enum": [
+        "original",
+        "longEdge",
+        "shortEdge",
+        "percent"
+      ],
+      "type": "string"
     },
     "Fingerprint": {
       "additionalProperties": true,

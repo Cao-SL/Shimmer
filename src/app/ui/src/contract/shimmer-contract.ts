@@ -298,8 +298,11 @@ export interface EditResult {
 /** 错误码。新增错误码属于向后兼容的新增（次版本）；调用方遇到不认识的错误码按"失败"处理。 */
 export type ErrorCode = "invalidJson" | "truncatedJson" | "tooDeep" | "invalidCommand" | "wrongFormat" | "unsupportedVersion" | "readOnly" | "invalidDocument" | "unknownLayer" | "duplicateId" | "invalidId" | "baseLayerLocked" | "layerKindMismatch" | "unknownOperationType" | "operationNotAllowed" | "operationNotFound" | "duplicateOperation" | "unknownParam" | "paramTypeMismatch" | "paramOutOfRange" | "notFinite" | "invalidValue" | "pixelAssetRequired" | "invalidAsset" | "invalidIndex" | "notEditCommand" | "nothingToUndo" | "nothingToRedo" | "notImplemented" | "viewerFailed" | "unknownDocument";
 
+/** TIFF 的压缩方式：none 不压缩，deflate 无损压缩。 */
+export type ExportCompression = "none" | "deflate";
+
 /** 导出的文件格式。 */
-export type ExportFileFormat = "jpeg" | "png" | "tiff";
+export type ExportFileFormat = "jpeg" | "png" | "tiff" | "webp";
 
 /** 导出记录 `exports.json`。 */
 export interface ExportLogFile {
@@ -311,30 +314,62 @@ export interface ExportLogFile {
   [key: string]: unknown;
 }
 
+/** 成片里保留哪些拍摄信息：all 全部，shooting 只留拍摄参数，none 不保留。 */
+export type ExportMetadata = "all" | "shooting" | "none";
+
 /** 一次导出。 */
 export interface ExportRecord {
   /** 每通道位数：8 或 16。 */
   bitDepth: number;
   /** 输出色彩空间名称，如 `sRGB`。 */
   colorSpace: string;
+  /** 压缩方式，只对 TIFF 有意义；省略表示旧记录，不知道。 */
+  compression?: ExportCompression | null;
   /** 导出时编辑文档的 SHA-256（`sha256:` 加十六进制），用来判断导出之后有没有再改过。 */
   documentHash?: string | null;
+  /** 是否允许放大；省略表示 `false`。 */
+  enlarge?: boolean | null;
   /** 导出时间，RFC 3339（UTC）。 */
   exportedAt: string;
   fileFormat: ExportFileFormat;
+  /** 成片的像素高（≥1）；省略表示旧记录，不知道。 */
+  height?: number | null;
   id: string;
   /** 长边像素；省略表示原尺寸。 */
   longEdge?: number | null;
+  /** 是否无损，只对 WebP 有意义；省略时有 `quality` 为有损，否则无损。 */
+  lossless?: boolean | null;
+  /** 拍摄信息保留哪一档；省略表示旧记录，不知道。 */
+  metadata?: ExportMetadata | null;
   /** 导出文件的绝对路径。 */
   path: string;
   photoId: string;
-  /** JPEG 质量 1～100。 */
+  /** 有损格式的质量 1～100。 */
   quality?: number | null;
   /** 内核的渲染版本号（N06）：算法改动让结果变化时升级。 */
   renderVersion: string;
+  /** 输出锐化的强度；省略表示旧记录，不知道。 */
+  sharpenLevel?: ExportSharpenLevel | null;
+  /** 输出锐化针对的用途；省略表示锐化关闭，或旧记录。 */
+  sharpenMedium?: ExportSharpenMedium | null;
+  /** 缩放方式；省略时有 `longEdge` 按长边，否则原尺寸。 */
+  sizeMode?: ExportSizeMode | null;
+  /** 像素数或百分比，看 `sizeMode`；原尺寸时没有。 */
+  sizeValue?: number | null;
   variantId: string;
+  /** 成片的像素宽（≥1）；省略表示旧记录，不知道。 */
+  width?: number | null;
   [key: string]: unknown;
 }
+
+/** 输出锐化的强度：off 关闭，low 低，medium 中，high 高。 */
+export type ExportSharpenLevel = "off" | "low" | "medium" | "high";
+
+/** 输出锐化针对的用途：screen 屏幕，print 打印。 */
+export type ExportSharpenMedium = "screen" | "print";
+
+/** 导出时怎么定成片尺寸：original 原尺寸，longEdge 按长边，shortEdge 按短边，percent 按百分比。 */
+export type ExportSizeMode = "original" | "longEdge" | "shortEdge" | "percent";
 
 /** 照片指纹（`IO-20261216-01` 5.3）。各项的算法在 N07 定。 */
 export interface Fingerprint {
