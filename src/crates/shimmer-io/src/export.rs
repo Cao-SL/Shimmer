@@ -36,10 +36,11 @@ pub type RenameNoReplace = fn(&Path, &Path) -> io::Result<()>;
 /// 查一个文件夹所在的盘还能写多少字节。
 pub type FreeSpace = fn(&Path) -> io::Result<u64>;
 
-/// 导出用到的平台能力，由应用从 `shimmer-platform` 传进来。都可以没有。
+/// 导出用到的平台能力，由应用从 `shimmer-platform` 传进来。应用里两样都有；测试可以不给。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ExportHooks {
-    /// 不支持硬链接的位置（FAT、exFAT、部分网络共享）用它换名字。没有时退回"先查再改名"，中间有极短的空档
+    /// 不支持硬链接的位置（FAT、exFAT、部分网络共享）用它换名字，它的结果就是最终结果：它也不支持时
+    /// 这个位置不能导出，不会退回会替换文件的改名。只有**没给**这个函数时才"先查再改名"，中间有极短的空档
     pub rename_no_replace: Option<RenameNoReplace>,
     pub free_space: Option<FreeSpace>,
 }
@@ -124,6 +125,20 @@ impl Fs {
         })
         .wait()?;
         Ok(file)
+    }
+
+    /// 试一下在这个文件夹里能不能"不覆盖地换成正式名字"：建一个空的临时文件，换一次名字，再删掉。
+    /// 名字都用导出临时文件的样子，没删掉也会被 [`Fs::cleanup_export_temp`] 清理。
+    /// 出图之前调用，免得整张图写完才发现放不下来。位置不支持时错误的 `io_kind()` 是 `Unsupported`。
+    pub fn export_probe(&self, dir: &ExportDir, hooks: ExportHooks, o: Opts) -> IoTask<()> {
+        let name = || dir.as_path().join(format!("{EXPORT_TEMP_PREFIX}{}{TEMP_SUFFIX}", ids::short_random_id()));
+        let (from, to, shown) = (name(), name(), dir.as_path().to_path_buf());
+        self.run(Op::Rename, Some(shown.clone()), o, move |i, _| {
+            drop(i.backend.create_write(&from).map_err(|e| i.err(Op::Write, &shown, &e))?);
+            let r = move_no_replace(i, hooks, &from, &to);
+            let _ = i.backend.remove_file(if r.is_ok() { &to } else { &from });
+            r
+        })
     }
 
     /// 清理导出文件夹里遗留的临时文件：只看这一层，只删自己起的名字，只删 `older_than` 之前改动过的。
@@ -288,8 +303,17 @@ impl ExportFile {
     }
 }
 
-/// 把写好的临时文件换成正式名字，不覆盖。目标存在时返回的错误 `is_already_exists()` 为真。
+/// 把写好的临时文件换成正式名字，不覆盖，并让目录项落盘。
 fn place_no_replace(i: &Inner, hooks: ExportHooks, tmp: &Path, dst: &Path) -> Result<(), IoError> {
+    move_no_replace(i, hooks, tmp, dst)?;
+    if let Some(dir) = dst.parent() {
+        let _ = i.backend.sync_dir(dir);
+    }
+    Ok(())
+}
+
+/// 换名字，不覆盖。目标存在时返回的错误 `is_already_exists()` 为真。
+fn move_no_replace(i: &Inner, hooks: ExportHooks, tmp: &Path, dst: &Path) -> Result<(), IoError> {
     let b = &i.backend;
     let fail = |e: &io::Error| i.err(Op::Rename, dst, e);
     match b.link_no_replace(tmp, dst) {
@@ -307,9 +331,6 @@ fn place_no_replace(i: &Inner, hooks: ExportHooks, tmp: &Path, dst: &Path) -> Re
                 Err(_) => return Err(fail(&link_err)),
             },
         },
-    }
-    if let Some(dir) = dst.parent() {
-        let _ = b.sync_dir(dir);
     }
     Ok(())
 }
@@ -446,6 +467,34 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("a.bin")).unwrap(), b"old");
         assert_eq!(std::fs::read(dir.join("a-1.bin")).unwrap(), b"old1");
         assert_eq!(names(&dir).len(), 5);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 硬链接和平台的改名都不行：不退回会替换的做法，说得出是位置不支持；试一下就能提前知道
+    #[test]
+    fn 位置不支持不覆盖的改名_不替换_试一下就知道() {
+        let dir = temp_dir("unsupported");
+        std::fs::write(dir.join("b.bin"), b"old").unwrap();
+        let out = ExportDir::new(&dir);
+        let (fb, fs) = fault_fs(5000);
+        fs.export_probe(&out, ExportHooks::default(), Opts::default()).wait().unwrap();
+        assert_eq!(names(&dir), ["b.bin"], "试过之后不留东西");
+
+        fb.add_rule(Rule::new(Fault::Fail(io::ErrorKind::Unsupported)).ops(&[BackendOp::Link]));
+        fn no(_: &Path, _: &Path) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        let hooks = ExportHooks { rename_no_replace: Some(no), ..ExportHooks::default() };
+        fb.clear_accesses();
+        let e = fs.export_probe(&out, hooks, Opts::default()).wait().unwrap_err();
+        assert_eq!(e.io_kind(), Some(io::ErrorKind::Unsupported));
+        let mut f = fs.export_begin(&out, hooks, None).unwrap();
+        f.write_all(b"new").unwrap();
+        let e = f.commit(numbered(&out)).unwrap_err();
+        assert_eq!(e.io_kind(), Some(io::ErrorKind::Unsupported));
+        assert!(!fb.accesses().iter().any(|a| a.op == BackendOp::Rename), "不能用会替换的改名");
+        assert_eq!(names(&dir), ["b.bin"]);
+        assert_eq!(std::fs::read(dir.join("b.bin")).unwrap(), b"old");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

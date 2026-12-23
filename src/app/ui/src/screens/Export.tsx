@@ -280,9 +280,13 @@ export function ExportBar() {
         <ul className="export-failures" tabIndex={0} aria-label={t('export.failedTitle')}>
           {failed?.failures.map((f, i) => (
             <li key={`${f.photoId}-${i}`} data-reason={f.reason}>
-              <span className="ellipsis" title={f.fileName} data-user="" data-user-attr="">
-                {f.fileName}
-              </span>
+              {f.fileName ? (
+                <span className="ellipsis" title={f.fileName} data-user="" data-user-attr="">
+                  {f.fileName}
+                </span>
+              ) : (
+                <span className="ellipsis">{t('export.unnamedPhoto')}</span>
+              )}
               <span className="hint">{t(reasonKey(f.reason))}</span>
             </li>
           ))}
@@ -321,10 +325,11 @@ function ExportRow({ job, onShowFailures }: { job: ExportStatus; onShowFailures:
         : t('export.done', { ok: job.succeeded })
   return (
     <div className="export-row" data-export={job.phase}>
-      {failed ? <Icon.warning /> : job.phase === 'cancelled' ? <Icon.info /> : <Icon.check />}
-      <span className="export-row-text" role="status">
+      {failed || job.incomplete ? <Icon.warning /> : job.phase === 'cancelled' ? <Icon.info /> : <Icon.check />}
+      <span className="export-row-text export-row-result" role="status">
         {text}
         {job.unrecorded > 0 && ` ${t('export.unrecorded', { n: job.unrecorded })}`}
+        {job.incomplete > 0 && <span className="hint">{t('export.incomplete', { n: job.incomplete })}</span>}
       </span>
       <span className="spacer" />
       {failed > 0 && (

@@ -27,7 +27,7 @@ fn wide(p: &Path) -> io::Result<Vec<u16>> {
     Ok(v)
 }
 
-/// 改名；目标已存在时失败，一步完成。
+/// 改名；目标已存在时失败，一步完成。文件系统不支持时返回"不支持"（`Unsupported`）。
 #[cfg(windows)]
 pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     use windows::{
@@ -36,7 +36,14 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     };
     let (a, b) = (wide(from)?, wide(to)?);
     // SAFETY: 两个都是以 0 结尾的宽字符串，调用期间有效。标志为 0：不许替换，也不许跨盘复制
-    unsafe { MoveFileExW(PCWSTR(a.as_ptr()), PCWSTR(b.as_ptr()), MOVE_FILE_FLAGS(0)) }.map_err(os_error)
+    unsafe { MoveFileExW(PCWSTR(a.as_ptr()), PCWSTR(b.as_ptr()), MOVE_FILE_FLAGS(0)) }
+        .map_err(|e| unsupported(os_error(e), &[1, 50, 120])) // 功能不对、不支持这个请求、没有实现
+}
+
+/// 这几个系统错误码的意思是"这个文件系统做不到"，统一成 `Unsupported`：标准库不是每个都认得
+#[cfg(any(windows, target_os = "macos"))]
+fn unsupported(e: io::Error, codes: &[i32]) -> io::Error {
+    if e.raw_os_error().is_some_and(|c| codes.contains(&c)) { io::ErrorKind::Unsupported.into() } else { e }
 }
 
 /// 当前用户在这个文件夹所在的盘上还能写多少字节（考虑配额）。
@@ -71,7 +78,7 @@ pub fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
     if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_EXCL) } == 0 {
         Ok(())
     } else {
-        Err(io::Error::last_os_error())
+        Err(unsupported(io::Error::last_os_error(), &[libc::ENOTSUP, libc::EOPNOTSUPP, libc::ENOSYS]))
     }
 }
 

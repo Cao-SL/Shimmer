@@ -11,6 +11,8 @@ pub enum Reason {
     Cancelled,
     /// 原图不在或连不上
     OriginalMissing,
+    /// 照片已经不在项目里
+    NotInProject,
     /// 原图打不开（解不了码）
     CannotOpen,
     /// 这张照片的编辑记录读不出来（不能当作没改过导出去）
@@ -19,6 +21,8 @@ pub enum Reason {
     NoSpace,
     /// 目标位置不许写
     PermissionDenied,
+    /// 目标位置做不到"不覆盖地写入新文件"（有的移动硬盘格式和网络共享）
+    UnsupportedFolder,
     /// 目标位置断开了
     Offline,
     /// 写入超时
@@ -79,6 +83,7 @@ impl From<&IoError> for ExportError {
             ErrorKind::Offline => Reason::Offline,
             ErrorKind::Timeout => Reason::Timeout,
             ErrorKind::NotFound => Reason::FolderMissing,
+            _ if e.io_kind() == Some(K::Unsupported) => Reason::UnsupportedFolder,
             // Windows：123 文件名语法不对，206 路径太长；macOS：63 文件名太长
             _ if matches!(e.io_kind(), Some(K::InvalidFilename | K::InvalidInput)) => Reason::BadPath,
             _ => Reason::Other,

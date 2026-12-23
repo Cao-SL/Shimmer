@@ -18,7 +18,7 @@ use shimmer_core::pipeline::prepare;
 use shimmer_decode::reason;
 use shimmer_export::{
     ExportError, ExportSettings, Reason,
-    job::{Env, Exported, free_space, read_exif},
+    job::{Env, Exported, clean_stale, free_space, read_exif},
     queue::{Batch, Phase, Queue, Ready, Source, Status},
     record::{Done, document_hash, to_record},
     settings::SETTINGS_VERSION,
@@ -50,7 +50,8 @@ pub struct Job {
     variant_id: String,
     file_name: String,
     package: PathBuf,
-    src: SourcePath,
+    /// 照片已经不在项目里时为 None：照样排进去，算失败并说明原因，不能悄悄少一张
+    src: Option<SourcePath>,
     /// 点导出时的编辑文档；读不出来时这一张算失败，不能当作没改过导出去
     document: Option<Arc<EditDocument>>,
 }
@@ -92,6 +93,7 @@ pub struct StatusView {
     current: Option<JobView>,
     progress: f32,
     unrecorded: usize,
+    incomplete: usize,
 }
 
 impl From<&Status<Job>> for StatusView {
@@ -105,6 +107,7 @@ impl From<&Status<Job>> for StatusView {
             current: s.current.as_ref().map(Into::into),
             progress: s.progress,
             unrecorded: s.unrecorded,
+            incomplete: s.incomplete,
         }
     }
 }
@@ -192,11 +195,12 @@ fn open_failed(e: &OpenError) -> ExportError {
 
 impl Source<Job> for AppSource {
     fn open(&self, job: &Job, cancel: &CancelToken) -> Result<Ready, ExportError> {
+        let src = job.src.as_ref().ok_or_else(|| ExportError::new(Reason::NotInProject, "照片不在项目里了"))?;
         let document =
             job.document.as_ref().ok_or_else(|| ExportError::new(Reason::EditsUnreadable, "编辑记录读不出来"))?;
         let fs = self.with(|hub, _| hub.lib().fs().clone());
         // 先看在不在：照片被移走、盘没插，和"文件坏了"是两回事
-        if let Err(e) = fs.metadata(&job.src, Opts::default().cancel(cancel)).wait() {
+        if let Err(e) = fs.metadata(src, Opts::default().cancel(cancel)).wait() {
             return Err(match e.kind() {
                 ErrorKind::NotFound | ErrorKind::Offline | ErrorKind::Timeout => {
                     ExportError::new(Reason::OriginalMissing, e.kind().label())
@@ -205,19 +209,19 @@ impl Source<Job> for AppSource {
                 _ => ExportError::new(Reason::CannotOpen, e.kind().label()),
             });
         }
-        let (pyramid, assets) = with_decode_cancel(cancel, |token| {
-            self.with(|_, views| views.photo_for_export(&job.photo_id, &job.src, token))
-        })
-        .map_err(|e| if cancel.is_cancelled() { ExportError::cancelled() } else { open_failed(&e) })?;
+        let (pyramid, assets) =
+            with_decode_cancel(cancel, |token| self.with(|_, views| views.photo_for_export(&job.photo_id, src, token)))
+                .map_err(|e| if cancel.is_cancelled() { ExportError::cancelled() } else { open_failed(&e) })?;
         let prep = prepare(document, &pyramid.source, &assets, None)
             .map_err(|e| ExportError::new(Reason::Other, format!("编辑文档用不了：{e:#}")))?;
         if !prep.skipped.is_empty() {
-            // 与预览一致：这个版本还没有算法的操作跳过不做
+            // 与预览一致：这个版本还没有算法的操作跳过不做。成片会离开软件，所以结果里要说一声
             log::warn!("导出：有 {} 项编辑这个版本不会做，已跳过", prep.skipped.len());
         }
-        let exif = read_exif(&fs, &job.src, cancel);
-        let stem = job.src.as_path().file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        Ok(Ready { pyramid, prep, exif, stem })
+        let exif = read_exif(&fs, src, cancel);
+        let stem = src.as_path().file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let incomplete = !prep.skipped.is_empty();
+        Ok(Ready { pyramid, prep, exif, stem, incomplete })
     }
 
     fn exported(&self, job: &Job, settings: &ExportSettings, done: &Exported) -> bool {
@@ -313,6 +317,15 @@ impl Exports {
         }
     }
 
+    /// 清掉上一次的导出文件夹里、以前被强制结束时留下的临时文件。文件夹不在、连不上、没权限都不算什么事。
+    /// 会读写磁盘（可能是网络盘），在后台线程上调用。
+    fn clean_leftovers(&self) {
+        let Some(dir) = self.local.export_dir() else { return };
+        if let Err(e) = clean_stale(&self.env.fs, &ExportDir::new(&dir), Opts::default()) {
+            log::info!("没能查看上一次的导出文件夹有没有遗留的临时文件：{}", e.kind().label());
+        }
+    }
+
     fn target(&self, hub: &Hub, dir: PathBuf) -> Target {
         let label = local::label(&dir);
         Target { token: hub.issue_token(dir), label }
@@ -361,7 +374,7 @@ impl Exports {
         }
         let dir = hub.token_path(token)?;
         let project = hub.project(project_id)?;
-        let items: Vec<Job> = picks.iter().filter_map(|p| job(&project, project_id, p)).collect();
+        let items: Vec<Job> = picks.iter().map(|p| job(&project, project_id, p)).collect();
         if items.is_empty() {
             return Err(CmdError::new("invalidInput", "没有可以导出的照片"));
         }
@@ -379,19 +392,20 @@ impl Exports {
     }
 }
 
-/// 项目里没有这张照片时为 None
-fn job(project: &Project, project_id: &str, pick: &Pick) -> Option<Job> {
-    let view = project.describe(std::slice::from_ref(&pick.photo_id)).pop()?;
-    let variant_id = pick.variant_id.clone().unwrap_or(view.active_variant);
-    Some(Job {
+/// 项目里没有这张照片时 `src` 为 None，名字是空的（界面另有说法）
+fn job(project: &Project, project_id: &str, pick: &Pick) -> Job {
+    let view = project.describe(std::slice::from_ref(&pick.photo_id)).pop();
+    let (active, file_name) = view.map(|v| (v.active_variant, v.file_name)).unwrap_or_default();
+    let variant_id = pick.variant_id.clone().unwrap_or(active);
+    Job {
         project_id: project_id.to_owned(),
-        src: project.photo_path(&pick.photo_id)?,
+        src: project.photo_path(&pick.photo_id),
         document: project.document(&pick.photo_id, Some(&variant_id)).ok().map(Arc::new),
         photo_id: pick.photo_id.clone(),
         variant_id,
-        file_name: view.file_name,
+        file_name,
         package: project.package().to_path_buf(),
-    })
+    }
 }
 
 /// 第一次导出时的位置：图片文件夹里的"浮光导出"；命令行指定了 `--data-dir`（测试、排查）时放进那个目录。
@@ -412,6 +426,12 @@ pub fn manage<Rt: Runtime>(app: &App<Rt>, data: &DataDirs, explicit_data_dir: bo
     let env = Env { fs: app.state::<Projects>().lib().fs().clone(), hooks: shimmer_platform::fs_export::hooks() };
     let dir = default_dir(app.handle(), data, explicit_data_dir);
     app.manage(Exports::new(reach, env, app.state::<Local>().0.clone(), dir));
+    // 上次导出到一半被强制结束时留下的临时文件（V4）。文件夹可能在网络盘上，不能让启动等它
+    let handle = app.handle().clone();
+    let clean = move || handle.state::<Exports>().clean_leftovers();
+    if let Err(e) = std::thread::Builder::new().name("shimmer-export-clean".into()).spawn(clean) {
+        log::warn!("没能清理遗留的导出临时文件：{:?}", e.kind());
+    }
 }
 
 // ---------------------------------------------------------------- 命令
@@ -744,6 +764,103 @@ mod tests {
         let s = b.wait(s.id);
         assert_eq!((s.succeeded, s.failures.len()), (1, 1), "{s:?}");
         assert_eq!((s.failures[0].reason, s.failures[0].item.file_name.as_str()), (Reason::OriginalMissing, "a.png"));
+    }
+
+    #[test]
+    fn 已经不在项目里的照片_算失败并说明_不悄悄少一张() {
+        let b = bed("export-gone");
+        let gone = Pick { photo_id: "no-such-photo".into(), variant_id: None };
+        let start = |picks: &[Pick]| {
+            let token = b.w.hub.issue_token(b.w.dir.0.join("out"));
+            b.exports.start(&b.w.hub, &b.project, picks, png_settings(), &token, "20261216")
+        };
+        let s = start(&[b.picks(), vec![gone.clone()]].concat()).unwrap();
+        assert_eq!(s.total, 3);
+        let s = b.wait(s.id);
+        assert_eq!((s.succeeded, s.failures.len()), (2, 1), "{s:?}");
+        let f = &s.failures[0];
+        assert_eq!(
+            (f.reason, f.item.photo_id.as_str(), f.item.file_name.as_str()),
+            (Reason::NotInProject, "no-such-photo", "")
+        );
+        // 全都不在也一样有结果
+        let s = b.wait(start(&[gone]).unwrap().id);
+        assert_eq!((s.phase, s.succeeded, s.failures.len()), (Phase::Finished, 0, 1));
+        assert_eq!(start(&[]).unwrap_err().code(), "invalidInput");
+    }
+
+    /// 编辑文件里有这个版本不认识的修改（更新的版本写的）：照样导出、算成功，结果里说有几张
+    #[test]
+    fn 有不认识的修改_照样导出_结果里说明() {
+        let b = bed("export-unknown-edit");
+        for id in &b.photos {
+            expose(&b.w, &doc(id, &active(&b.w, &b.project, id)), 0.5);
+        }
+        let project = b.w.hub.project(&b.project).unwrap();
+        let file = project.package().join("photos").join(&b.photos[0]).join("edit.json");
+        drop(project);
+        b.w.hub.close(&b.project, false).unwrap();
+        let mut v: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let ops = v.pointer_mut("/variants/0/document/layers/0/content/operations").unwrap().as_array_mut().unwrap();
+        let mut op = ops[0].clone();
+        (op["id"], op["type"]) = ("future".into(), "adjust.fromTheFuture".into());
+        ops.push(op);
+        std::fs::write(&file, v.to_string()).unwrap();
+        b.w.hub.open_known(&b.project).unwrap();
+        let s = b.start(png_settings(), "out").unwrap();
+        let s = b.wait(s.id);
+        assert_eq!((s.succeeded, s.failures.len(), s.incomplete), (2, 0, 1), "{s:?}");
+    }
+
+    /// V4：上次被强制结束时留下的临时文件，启动时清掉；别的一律不动
+    #[test]
+    fn v4_启动时清理上次导出文件夹里的遗留() {
+        let b = bed("export-leftovers");
+        // 还没导出过、文件夹不在：什么也不做
+        b.exports.clean_leftovers();
+        let out = b.w.dir.0.join("out");
+        b.w.local.set_export_dir(&out).unwrap();
+        b.exports.clean_leftovers();
+        assert!(!out.exists(), "不能把文件夹建出来");
+
+        std::fs::create_dir_all(out.join(".shimmer-export-dir.shimmer-tmp")).unwrap();
+        std::fs::create_dir_all(out.join("sub")).unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(2 * 3600);
+        let put = |name: &str, old_file: bool| {
+            std::fs::write(out.join(name), b"x").unwrap();
+            if old_file {
+                std::fs::File::options().write(true).open(out.join(name)).unwrap().set_modified(old).unwrap();
+            }
+        };
+        let left = ".shimmer-export-left.shimmer-tmp";
+        put(left, true);
+        put(&format!("sub/{left}"), true);
+        put(".shimmer-export-now.shimmer-tmp", false);
+        for name in ["photo.jpg", ".shimmer-export-x.jpg", ".other.shimmer-tmp"] {
+            put(name, true);
+        }
+        // 别的文件夹里的也不管：只看记住的这一个
+        let other = b.w.dir.0.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::rename(out.join("sub").join(left), other.join(left)).unwrap();
+        put(&format!("sub/{left}"), true);
+
+        b.exports.clean_leftovers();
+        let mut names: Vec<_> =
+            std::fs::read_dir(&out).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                ".other.shimmer-tmp",
+                ".shimmer-export-dir.shimmer-tmp",
+                ".shimmer-export-now.shimmer-tmp",
+                ".shimmer-export-x.jpg",
+                "photo.jpg",
+                "sub"
+            ]
+        );
+        assert!(out.join("sub").join(left).is_file() && other.join(left).is_file());
     }
 
     #[test]

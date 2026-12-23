@@ -19,12 +19,12 @@ use shimmer_core::{
 use shimmer_export::{
     ExportSettings, Reason,
     exif::{Entry, Exif, read},
-    job::{Env, Exported, Photo, export},
+    job::{Env, Exported, Photo, export, read_exif},
     render::tile_rows,
     settings::{ColorSpace, Format, Medium, MetadataMode, Sharpen, SharpenLevel, Size, SizeMode},
 };
 use shimmer_io::{
-    CancelToken, ExportDir, ExportHooks, Fs, FsConfig,
+    CancelToken, ExportDir, ExportHooks, Fs, FsConfig, SourcePath,
     backend::fault::{BackendOp, Fault, FaultBackend, Rule},
 };
 use std::{
@@ -491,19 +491,38 @@ fn v3_同时导出同名文件_全都在_谁也没盖掉谁() {
     assert_eq!(dir.names(), want);
 }
 
+/// 满是杂色，怎么压都大：四种格式写出来都不止一块（1 MB）
+fn noise() -> SourceImage {
+    let edge = 1600u32;
+    let mut seed = 0x9E37_79B9_u32;
+    let data = (0..edge * edge * 4)
+        .map(|i| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            if i % 4 == 3 { 1.0 } else { (seed >> 16) as f32 / 65535.0 }
+        })
+        .collect();
+    SourceImage::from_rgba_f32(edge, edge, data).unwrap()
+}
+
 #[test]
 fn v4_任何一步出错或取消都不留文件() {
     let p = pyramid(synth::ramps());
     let prep = plain(&p);
+    let big = pyramid(noise());
+    let big_prep = plain(&big);
     let all =
         [settings(Format::Jpeg, 8), settings(Format::Png, 16), settings(Format::Tiff, 16), settings(Format::Webp, 8)];
     use std::io::ErrorKind as K;
-    let faults: [(&str, BackendOp, u32, K, Reason); 7] = [
+    // 第三项：前面几次照常，之后才出错
+    let faults: [(&str, BackendOp, u32, K, Reason); 8] = [
         ("建临时文件被拒绝", BackendOp::CreateWrite, 0, K::PermissionDenied, Reason::PermissionDenied),
         ("第一次写盘就满", BackendOp::WriteAt, 0, K::StorageFull, Reason::NoSpace),
-        ("写到一半断开", BackendOp::WriteAt, 0, K::HostUnreachable, Reason::Offline),
+        ("写到一半断开", BackendOp::WriteAt, 1, K::HostUnreachable, Reason::Offline),
         ("落盘失败", BackendOp::SyncWrite, 0, K::StorageFull, Reason::NoSpace),
-        ("换名字被拒绝", BackendOp::Link, 0, K::PermissionDenied, Reason::PermissionDenied),
+        ("出图前试着换名字就被拒绝", BackendOp::Link, 0, K::PermissionDenied, Reason::PermissionDenied),
+        ("写完了换名字被拒绝", BackendOp::Link, 1, K::PermissionDenied, Reason::PermissionDenied),
         ("文件夹没了", BackendOp::CreateWrite, 0, K::NotFound, Reason::FolderMissing),
         ("文件夹建不出来", BackendOp::CreateDir, 0, K::PermissionDenied, Reason::PermissionDenied),
     ];
@@ -514,10 +533,20 @@ fn v4_任何一步出错或取消都不留文件() {
             // 换名字：硬链接被拒绝后会退回普通改名，那一步也要失败
             let ops: &[BackendOp] = if op == BackendOp::Link { &[BackendOp::Link, BackendOp::Rename] } else { &[op] };
             fb.add_rule(Rule::new(Fault::Fail(kind)).ops(ops).after(after));
-            let env = Env { fs: Fs::with_backend(fb, FsConfig::default()), hooks: ExportHooks::default() };
-            let photo = Photo { pyramid: &p, prep: &prep, exif: &Exif::default() };
+            let env = Env { fs: Fs::with_backend(fb.clone(), FsConfig::default()), hooks: ExportHooks::default() };
+            let half = op == BackendOp::WriteAt && after > 0;
+            let (pyramid, prep) = if half { (&big, &big_prep) } else { (&p, &prep) };
+            let photo = Photo { pyramid, prep, exif: &Exif::default() };
             let e = export(&env, &photo, s, &dir.out(), "a", &CancelToken::new(), &|_| {}).unwrap_err();
             assert_eq!(e.reason, want, "{what} {:?}：{e}", s.format);
+            let writes = fb.accesses().iter().filter(|a| a.op == BackendOp::WriteAt).count();
+            match (op, after) {
+                // 真的写进去过一块，不是第一次就失败
+                (BackendOp::WriteAt, 1) => assert_eq!(writes, 2, "{what} {:?}", s.format),
+                (BackendOp::Link, 0) => assert_eq!(writes, 0, "{what} {:?}：不该等到写完", s.format),
+                (BackendOp::Link, _) => assert!(writes > 0, "{what} {:?}", s.format),
+                _ => {}
+            }
             assert_eq!(dir.names(), Vec::<String>::new(), "{what} {:?}", s.format);
         }
     }
@@ -536,6 +565,26 @@ fn v4_任何一步出错或取消都不留文件() {
             assert_eq!(dir.names(), Vec::<String>::new(), "{:?} {at}", s.format);
         }
     }
+}
+
+/// 硬链接和平台的改名都不行的位置：出图之前就说，不退回会替换文件的做法
+#[test]
+fn v4_位置不支持安全写入时提前说() {
+    let p = pyramid(synth::ramps());
+    let prep = plain(&p);
+    let dir = TempDir::new("unsupported");
+    let fb = Arc::new(FaultBackend::default());
+    fb.add_rule(Rule::new(Fault::Fail(std::io::ErrorKind::Unsupported)).ops(&[BackendOp::Link]));
+    let hooks = ExportHooks {
+        rename_no_replace: Some(|_, _| Err(std::io::ErrorKind::Unsupported.into())),
+        ..Default::default()
+    };
+    let env = Env { fs: Fs::with_backend(fb, FsConfig::default()), hooks };
+    let photo = Photo { pyramid: &p, prep: &prep, exif: &Exif::default() };
+    let s = settings(Format::Jpeg, 8);
+    let e = export(&env, &photo, &s, &dir.out(), "a", &CancelToken::new(), &|_| panic!("不该开始出图")).unwrap_err();
+    assert_eq!(e.reason, Reason::UnsupportedFolder);
+    assert!(dir.names().is_empty());
 }
 
 #[test]
@@ -631,6 +680,55 @@ fn rich() -> Exif {
 
 fn contains(data: &[u8], needle: &str) -> bool {
     data.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
+/// 老软件按 Latin-1、GBK 写的文字不是 UTF-8："全部保留"原样带走，别的档照旧不要
+#[test]
+fn v5_不是_utf8_的文字_全部保留时按原样() {
+    let p = pyramid(synth::ramps());
+    let prep = plain(&p);
+    let dir = TempDir::new("exif-bytes");
+    let (latin, gbk) = (b"Ren\xE9 M\xFCller", b"\xD5\xC5\xC8\xFD"); // "René Müller"、"张三"
+    let src = Exif {
+        ifd0: vec![
+            e(0x010F, Entry::ASCII, b"Mak\xE9r\0"),
+            e(0x013B, Entry::ASCII, &[&latin[..], b" \0HIDDEN-mark\0"].concat()),
+            e(0x8298, Entry::ASCII, &[&gbk[..], b"\0"].concat()),
+        ],
+        exif: vec![e(0xA434, Entry::ASCII, b"L\xE9ns\0"), e(0xA430, Entry::ASCII, b"  \0")],
+        gps: Vec::new(),
+    };
+    for format in Format::ALL {
+        for mode in [MetadataMode::All, MetadataMode::Shooting] {
+            let s = ExportSettings { metadata: mode, ..settings(format, 8) };
+            let photo = Photo { pyramid: &p, prep: &prep, exif: &src };
+            let done = export(&env(), &photo, &s, &dir.out(), "m", &CancelToken::new(), &|_| {}).unwrap();
+            let back = read::read(&mut read_back(done.path.as_path()).exif.as_slice());
+            let get = |v: &[Entry], t: u16| v.iter().find(|e| e.tag == t).map(|e| e.data.clone());
+            let kept = |text: &[u8]| (mode == MetadataMode::All).then(|| [text, b"\0"].concat());
+            let what = format!("{format:?} {mode:?}");
+            assert_eq!(get(&back.ifd0, 0x013B), kept(latin), "{what}");
+            assert_eq!(get(&back.ifd0, 0x8298), kept(gbk), "{what}");
+            assert_eq!(get(&back.ifd0, 0x010F), kept(b"Mak\xE9r"), "{what}");
+            assert_eq!(get(&back.exif, 0xA434), kept(b"L\xE9ns"), "{what}");
+            assert_eq!(get(&back.exif, 0xA430), None, "{what}：空的不写");
+            assert!(!contains(&std::fs::read(done.path.as_path()).unwrap(), "HIDDEN-mark"), "{what}");
+        }
+    }
+}
+
+/// 照片不可信：CR3 里写一个大到加起来会溢出的长度，当作没有拍摄信息，不能崩溃
+#[test]
+fn 拍摄信息的位置大到溢出_当作读不到() {
+    let dir = TempDir::new("exif-overflow");
+    let path = dir.0.join("bad.cr3");
+    for size in [u64::MAX, u64::MAX - 4, u64::MAX - (64 << 10)] {
+        let mut data = b"\0\0\0\x01ftyp".to_vec();
+        data.extend(size.to_be_bytes());
+        data.extend([0; 64]);
+        std::fs::write(&path, data).unwrap();
+        assert_eq!(read_exif(&env().fs, &SourcePath::new(&path), &CancelToken::new()), Exif::default());
+    }
 }
 
 #[test]

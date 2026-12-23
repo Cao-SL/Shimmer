@@ -1,6 +1,6 @@
 //! 导出一张照片：从准备好的照片到一个完整的文件。
 //!
-//! 顺序：核对设置和尺寸 → 建文件夹、看空间 → 写临时文件 → 换成正式名字。任何一步失败或取消，
+//! 顺序：核对设置和尺寸 → 建文件夹、看空间、试一下能不能安全地写 → 写临时文件 → 换成正式名字。任何一步失败或取消，
 //! 都不会留下半截文件，也不会碰到已有的文件（保证见 `shimmer_io` 的 `export.rs`）。
 use crate::{
     encode::{Head, encode},
@@ -11,7 +11,7 @@ use crate::{
     settings::{ExportSettings, Format, Medium},
 };
 use shimmer_core::{pipeline::Prepared, source::Pyramid};
-use shimmer_io::{CancelToken, ExportDir, ExportHooks, ExportPath, Fs, Opts, SourcePath};
+use shimmer_io::{CancelToken, ErrorKind, ExportDir, ExportHooks, ExportPath, Fs, Opts, SourcePath};
 use std::time::Duration;
 
 /// 上一次被强制结束时留下的临时文件，过了这么久就清掉。别的窗口正在写的文件不会这么旧
@@ -46,9 +46,13 @@ pub fn read_exif(fs: &Fs, path: &SourcePath, cancel: &CancelToken) -> Exif {
     impl read::Bytes for File<'_> {
         fn read(&mut self, offset: u64, len: usize) -> Vec<u8> {
             // 拍摄信息的读取都是零碎的小段，一次多取一点，网络位置上少跑几趟
+            let take = len.max(64 << 10);
+            // 位置是从照片里读来的，可以是任何数：加起来超界就当作读不到
+            if offset.checked_add(take as u64).is_none() {
+                return Vec::new();
+            }
             let within = |start: u64, have: usize| offset >= start && offset + len as u64 <= start + have as u64;
             if !within(self.4, self.3.len()) {
-                let take = len.max(64 << 10);
                 self.3 =
                     self.0.read_range(self.1, offset, take, Opts::default().cancel(self.2)).wait().unwrap_or_default();
                 self.4 = offset;
@@ -65,6 +69,12 @@ pub fn free_space(env: &Env, dir: &ExportDir) -> Option<u64> {
     env.fs.export_free_space(dir, env.hooks, Opts::default()).wait().ok().flatten()
 }
 
+/// 清理这个文件夹里以前被强制结束的导出留下的临时文件（只认自己起的名字，只删一小时以前的），返回删了几个。
+/// 每次导出前、程序启动时（对上一次的导出文件夹）调用；文件夹不在或连不上不算什么事，由调用方忽略。
+pub fn clean_stale(fs: &Fs, dir: &ExportDir, o: Opts) -> std::result::Result<usize, shimmer_io::IoError> {
+    fs.cleanup_export_temp(dir, STALE_TEMP, o).wait()
+}
+
 /// 导出一张。`stem` 是文件名主干（已由 `name::expand` 展开）；`progress` 收到 0～1。
 pub fn export(
     env: &Env,
@@ -79,11 +89,17 @@ pub fn export(
     let (width, height) = settings.target_size(source.width, source.height)?;
     let opts = || Opts::default().cancel(cancel);
     env.fs.export_create_dir(dir, opts()).wait()?;
-    let _ = env.fs.cleanup_export_temp(dir, STALE_TEMP, opts()).wait();
+    let _ = clean_stale(&env.fs, dir, opts());
     // 只有大小说得准的时候才提前判失败；其余写到放不下时自然会报"空间不够"
     let need = settings.estimate_bytes(width, height);
     if need.exact && free_space(env, dir).is_some_and(|free| free < need.bytes) {
         return Err(ExportError::new(Reason::NoSpace, format!("需要约 {} MB", need.bytes >> 20)));
+    }
+
+    // 先试一下能不能不覆盖地换名字，免得整张图出完、写完才失败。碰巧被别的程序占着不算数，照常往下做
+    match env.fs.export_probe(dir, env.hooks, opts()).wait() {
+        Err(e) if e.kind() != ErrorKind::Busy => return Err(e.into()),
+        _ => {}
     }
 
     let space = settings.color_space.output();

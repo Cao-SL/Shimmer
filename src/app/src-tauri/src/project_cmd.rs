@@ -516,34 +516,52 @@ impl Hub {
     /// `can_prompt`（界面能出提示让用户选再试还是放弃）时每次都拦；不能时用户再关一次就放行
     /// （盘可能一直回不来，不能让窗口关不掉），再写一次就关；中间写成过则重新算。
     ///
-    /// 确定能关了、还没关项目时调一次 `before`（停掉导出）；这次关不了就不调。
+    /// 看起来能关了、还没关项目时调一次 `before`（停掉导出，要几秒）；这次关不了就不调。这几秒里界面还能改，
+    /// 所以调完再写一遍、逐个关：新的改动写不进去时照样返回错误，窗口不关。
     pub(crate) fn close_window(&self, can_prompt: bool, before: impl FnOnce()) -> Result<(), Vec<CloseError>> {
-        if can_prompt || !self.exit_refused.load(Ordering::Acquire) {
-            let all: Vec<Project> = lock(&self.open).values().cloned().collect();
-            let failed: Vec<Project> = all.into_iter().filter(|p| p.flush().is_err()).collect();
-            // flush 只说写没写成；是哪些内容要问 close。它又写成了的话就真关掉了，放在后面再打开
-            let (mut unsaved, mut closed) = (Vec::new(), Vec::new());
-            for p in failed {
-                match p.close() {
-                    Ok(()) => closed.push(p.id().to_owned()),
-                    Err(e) => unsaved.push(e),
-                }
-            }
-            if !unsaved.is_empty() {
-                self.exit_refused.store(true, Ordering::Release);
-                log::error!("有 {} 个项目的改动没能写进磁盘，这次先不关窗口", unsaved.len());
-                self.forget_closed();
-                for id in closed {
-                    if let Err(e) = self.open_known(&id) {
-                        log::error!("窗口没有关，但有一个项目已经关了，再打开时出错：{}", e.0["code"]);
-                    }
-                }
-                return Err(unsaved);
-            }
+        let check = can_prompt || !self.exit_refused.load(Ordering::Acquire);
+        if check {
+            self.flush_all()?;
         }
         before();
+        if check {
+            self.flush_all()?;
+            // 上一步之后来的改动：关闭一开始就不再收新的，已经收下的写不进去会说
+            let all = lock(&self.open).values().cloned().collect();
+            self.close_these(all)?;
+        }
         self.close_all();
         Ok(())
+    }
+
+    /// 把所有项目写一遍。写不进去时返回是哪些内容、为什么，项目都还开着。
+    fn flush_all(&self) -> Result<(), Vec<CloseError>> {
+        let all: Vec<Project> = lock(&self.open).values().cloned().collect();
+        // flush 只说写没写成；是哪些内容要问 close
+        self.close_these(all.into_iter().filter(|p| p.flush().is_err()).collect())
+    }
+
+    /// 关掉这几个项目。有一个写不进去就返回错误，窗口先不关：没写成的那些还开着，已经关了的再打开。
+    fn close_these(&self, projects: Vec<Project>) -> Result<(), Vec<CloseError>> {
+        let (mut unsaved, mut closed) = (Vec::new(), Vec::new());
+        for p in projects {
+            match p.close() {
+                Ok(()) => closed.push(p.id().to_owned()),
+                Err(e) => unsaved.push(e),
+            }
+        }
+        self.forget_closed();
+        if unsaved.is_empty() {
+            return Ok(());
+        }
+        self.exit_refused.store(true, Ordering::Release);
+        log::error!("有 {} 个项目的改动没能写进磁盘，这次先不关窗口", unsaved.len());
+        for id in closed {
+            if let Err(e) = self.open_known(&id) {
+                log::error!("窗口没有关，但有一个项目已经关了，再打开时出错：{}", e.0["code"]);
+            }
+        }
+        Err(unsaved)
     }
 
     /// 写完所有项目未保存的改动，全部关闭。写不进去的只能记日志（窗口已经没了，或用户第二次要求关）。
@@ -1514,6 +1532,31 @@ mod tests {
         assert!(h.close_window(true, stop).is_ok());
         assert_eq!(stopped, 1);
         assert_eq!(stored(&dir.0, &a), Some(1.0));
+    }
+
+    /// 停导出要几秒，这期间界面还能改：新的改动写不进去时不能悄悄丢，窗口不关
+    #[test]
+    fn 停导出的时候又改了_写不进去就不关_写得进去就都存下() {
+        for can_prompt in [true, false] {
+            let dir = TempDir::new("cmd-window-late");
+            let (fb, h, s, id, a) = unsavable(&dir.0);
+            fb.clear_rules();
+            let late = || {
+                fb.add_rule(Rule::new(Fault::Fail(std::io::ErrorKind::StorageFull)).path("edit.json"));
+                assert_eq!(call(&s, &doc(&a, "v1"), &tone(2.0))["ok"], true);
+            };
+            let unsaved = h.close_window(can_prompt, late).expect_err("第一遍写成了，后来的没有");
+            assert_eq!((&unsaved[0].project_id, &unsaved[0].unsaved_photos), (&id, &vec![a.clone()]));
+            // 项目还开着、改动还在，照常能改
+            assert_eq!(exposure(&s, &doc(&a, "v1")), Some(2.0));
+            assert_eq!(call(&s, &doc(&a, "v1"), &tone(2.5))["ok"], true);
+            // 盘好了再关：停导出时来的改动也存下了
+            fb.clear_rules();
+            let late = || assert_eq!(call(&s, &doc(&a, "v1"), &tone(3.0))["ok"], true);
+            assert!(h.close_window(can_prompt, late).is_ok());
+            assert!(lock(&h.open).is_empty());
+            assert_eq!(stored(&dir.0, &a), Some(3.0), "{can_prompt}");
+        }
     }
 
     #[test]

@@ -372,7 +372,7 @@ test('改完设置马上关窗口：设置在回话之前已经写了', async ()
 })
 
 test('导出：参数照外壳的命令传，重新载入时队列里已有的接着显示，进展送到界面', async () => {
-  const status = (extra) => ({ id: 1, phase: 'running', total: 2, succeeded: 0, failures: [], current: null, progress: 0, unrecorded: 0, ...extra })
+  const status = (extra) => ({ id: 1, phase: 'running', total: 2, succeeded: 0, failures: [], current: null, progress: 0, unrecorded: 0, incomplete: 0, ...extra })
   const s = shell({
     export_subscribe: () => [status()],
     export_pick_folder: () => null,

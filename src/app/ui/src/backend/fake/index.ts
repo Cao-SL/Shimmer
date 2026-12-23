@@ -368,7 +368,7 @@ export class FakeBackend implements Backend {
       await this.gate('export.start', 30)
       if (token === 'fake-export:2') this.exportTarget = { token, label: 'D › 交付 › 精选' }
       const items = photos.map((p) => ({ projectId, photoId: p.photoId, fileName: this.photo(projectId, p.photoId).fileName }))
-      const status: ExportStatus = { id: ++this.exportId, phase: 'waiting', total: items.length, succeeded: 0, failures: [], current: null, progress: 0, unrecorded: 0 }
+      const status: ExportStatus = { id: ++this.exportId, phase: 'waiting', total: items.length, succeeded: 0, failures: [], current: null, progress: 0, unrecorded: 0, incomplete: 0 }
       this.exportItems.set(status.id, items)
       // 一批接一批，和真程序一样
       this.exportQueue = this.exportQueue.then(() => this.runExport(status))

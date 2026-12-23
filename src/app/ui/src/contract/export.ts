@@ -61,6 +61,7 @@ export interface ExportPick {
 export interface ExportItem {
   readonly projectId: string
   readonly photoId: string
+  /** 照片已经不在项目里时是空的 */
   readonly fileName: string
 }
 
@@ -68,10 +69,12 @@ export interface ExportItem {
 export const EXPORT_REASONS = [
   'cancelled',
   'originalMissing',
+  'notInProject',
   'cannotOpen',
   'editsUnreadable',
   'noSpace',
   'permissionDenied',
+  'unsupportedFolder',
   'offline',
   'timeout',
   'folderMissing',
@@ -94,4 +97,6 @@ export interface ExportStatus {
   readonly progress: number
   /** 成片已经写好、但没记进项目导出记录的张数 */
   readonly unrecorded: number
+  /** 导出成功的里面，含有这个版本做不了、因此没有应用的修改的张数 */
+  readonly incomplete: number
 }

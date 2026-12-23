@@ -197,13 +197,21 @@ fn allowed(e: &Entry, list: &[(u16, &[u16], usize)]) -> bool {
     list.iter().any(|(t, kinds, max)| *t == e.tag && kinds.contains(&e.kind) && (1..=*max).contains(&e.count()))
 }
 
-/// 文字只留到第一个 0 为止：有的相机在后面塞别的东西
-fn tidy(e: &Entry) -> Option<Entry> {
+/// 文字只留到第一个 0 为止：有的相机在后面塞别的东西。
+/// 不是 UTF-8 的（老软件按 Latin-1、GBK 写的作者、版权）：`raw_text` 为真时原样保留字节，否则不要。
+fn tidy(e: &Entry, raw_text: bool) -> Option<Entry> {
     if e.kind != Entry::ASCII {
         return Some(e.clone());
     }
-    let text = e.text()?;
-    (!text.is_empty()).then(|| Entry::ascii(e.tag, text))
+    let mut data = match e.text() {
+        Some(t) => t.as_bytes().to_vec(),
+        None if raw_text => e.data.split(|&b| b == 0).next()?.trim_ascii().to_vec(),
+        None => return None,
+    };
+    (!data.is_empty()).then(|| {
+        data.push(0);
+        Entry { data, ..*e }
+    })
 }
 
 impl Exif {
@@ -253,7 +261,7 @@ impl Exif {
         let mut room = MAX_BYTES - 512;
         let mut take = |to: &mut Vec<Entry>, from: &mut dyn Iterator<Item = &Entry>| {
             for e in from {
-                let Some(e) = tidy(e) else { continue };
+                let Some(e) = tidy(e, mode == MetadataMode::All) else { continue };
                 let size = 12 + e.data.len() + e.data.len() % 2;
                 // 装不下的（多半是很长的注释）跳过，后面的照样写；同一个标签只写一次
                 if size <= room && !to.iter().any(|x| x.tag == e.tag) {

@@ -68,6 +68,7 @@
 | `create_dir_all` | `WritablePath` | |
 | `cleanup_temp_files(root, older_than)` | `WritableRoot` | 清理遗留的临时文件（`.<名字>.<随机>.shimmer-tmp`），只删早于 `older_than` 的 |
 | `export_new` | `ExportPath` | 原子地新建，**永不覆盖**；同名已存在时失败，由调用方换名重试（N09 负责加序号） |
+| `export_probe` | `ExportDir` | 出图前试一下这里能不能不覆盖地换名字（空的临时文件，试完删掉）；不支持时错误种类是 `Unsupported` |
 | `export_begin` → `ExportFile` | `ExportDir` | 分段写的导出文件（`Write` + `Seek`），写完 `commit` 才出现正式名字，**永不覆盖**；大图不用整个放进内存。另有 `export_create_dir`、`export_free_space`、`cleanup_export_temp`。见 `IO-导出.md` 第 3 节 |
 | `protect_source` | `SourcePath` | 登记照片文件夹；`scan_folder`、缩略图生成会自动登记 |
 

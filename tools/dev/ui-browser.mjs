@@ -953,13 +953,13 @@ async function taskExport(page, report) {
         await page.key('Escape')
         await page.waitFor('!window.__shimmer.exports.state.dialog')
         const item = { projectId: 'p-weekend', photoId: 'w1', fileName: 'DSC_0001_很长的文件名_a_very_long_file_name_for_checking.NEF' }
-        const job = { total: 24, succeeded: 7, failures: [], current: item, progress: 0.31, unrecorded: 0 }
-        const reasons = ['cancelled', 'originalMissing', 'cannotOpen', 'editsUnreadable', 'noSpace', 'permissionDenied', 'offline', 'timeout', 'folderMissing', 'badPath', 'tooLarge', 'outOfMemory', 'other', 'someFutureReason']
+        const job = { total: 24, succeeded: 7, failures: [], current: item, progress: 0.31, unrecorded: 0, incomplete: 0 }
+        const reasons = ['cancelled', 'originalMissing', 'notInProject', 'cannotOpen', 'editsUnreadable', 'noSpace', 'permissionDenied', 'unsupportedFolder', 'offline', 'timeout', 'folderMissing', 'badPath', 'tooLarge', 'outOfMemory', 'other', 'someFutureReason']
         const send = (s) => page.eval(`window.__shimmer.backend.setExportStatus(${JSON.stringify(s)}), true`)
         await send({ ...job, id: 101, phase: 'running' })
         await send({ ...job, id: 102, phase: 'waiting', succeeded: 0, progress: 0, current: null })
         await look('bar-running', lang, theme, width)
-        await send({ ...job, id: 101, phase: 'finished', current: null, progress: 1, unrecorded: 2, succeeded: 9, failures: reasons.map((reason) => ({ ...item, reason })) })
+        await send({ ...job, id: 101, phase: 'finished', current: null, progress: 1, unrecorded: 2, incomplete: 3, succeeded: 9, failures: reasons.map((reason) => ({ ...item, fileName: reason === 'notInProject' ? '' : item.fileName, reason })) })
         await send({ ...job, id: 102, phase: 'cancelled', current: null })
         await look('bar-finished', lang, theme, width)
         await page.eval(`document.querySelector('.export-row .btn').click(), true`)

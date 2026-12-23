@@ -34,7 +34,13 @@ impl Source<u32> for Fake {
         }
         let prep = prepare(&EditDocument::new(), &self.pyramid.source, &Assets::new(), None).unwrap();
         // 每四张用同一个名字，顺便检查批内重名
-        Ok(Ready { pyramid: self.pyramid.clone(), prep, exif: Exif::default(), stem: format!("照片{}", item / 4) })
+        Ok(Ready {
+            pyramid: self.pyramid.clone(),
+            prep,
+            exif: Exif::default(),
+            stem: format!("照片{}", item / 4),
+            incomplete: item % 20 == 1,
+        })
     }
     fn exported(&self, item: &u32, _: &ExportSettings, _: &Exported) -> bool {
         self.recorded.lock().unwrap().push(*item);
@@ -105,7 +111,7 @@ fn v8_一百张_几张失败_其余都在() {
     let missing: Vec<u32> = s.failures.iter().filter(|x| x.reason == Reason::OriginalMissing).map(|x| x.item).collect();
     assert_eq!(missing, [7, 32, 57, 82]);
     assert_eq!(s.failures.iter().filter(|x| x.reason == Reason::Other).count(), 4);
-    assert_eq!(s.unrecorded, 10);
+    assert_eq!((s.unrecorded, s.incomplete), (10, 5));
     assert_eq!(s.progress, 1.0);
     assert!(seen.windows(2).all(|w| w[0].progress <= w[1].progress));
     let files = f.files();

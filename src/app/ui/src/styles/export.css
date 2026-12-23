@@ -121,8 +121,12 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  height: calc(var(--size-control) + var(--space-2));
+  min-height: calc(var(--size-control) + var(--space-2));
   padding: 0 var(--space-4);
+}
+
+.export-row > .btn {
+  flex: none;
 }
 
 .export-row > .icon {
@@ -133,6 +137,15 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* 做完以后的结果可能有好几句：能换行，附带的说明另起一行 */
+.export-row-result {
+  white-space: normal;
+}
+
+.export-row-result > .hint {
+  display: block;
 }
 
 .export-row-name {

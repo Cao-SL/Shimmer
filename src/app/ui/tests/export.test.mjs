@@ -197,6 +197,12 @@ test('一批里有几张失败：其余照常导出，原因逐张列出；编�
   assert.deepEqual(ex.state.jobs.map((j) => j.id), [job.id + 2])
   backend.setExportStatus(job)
   assert.equal(ex.state.jobs.length, 1, '收起过的不再冒出来')
+  // 都导出来了，但有几张的修改没有应用：也是有事要看，不自动收起
+  await waitFor(() => ex.state.jobs[0].phase === 'finished', '第三批')
+  backend.setExportStatus({ ...job, id: job.id + 100, failures: [], incomplete: 2 })
+  await ex.open('p-weekend', picks(1))
+  await ex.start()
+  assert.deepEqual(ex.state.jobs.map((j) => j.id), [job.id + 3, job.id + 100])
   ex.dispose()
   app.dispose()
 })

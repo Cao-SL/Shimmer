@@ -31,6 +31,8 @@ pub struct Ready {
     pub exif: Exif,
     /// 原文件名，不含扩展名
     pub stem: String,
+    /// 有这个版本做不了的修改，出图时跳过了
+    pub incomplete: bool,
 }
 
 /// 应用提供的：打开照片、写导出记录。`T` 是一张照片的标识。
@@ -81,6 +83,8 @@ pub struct Status<T> {
     pub progress: f32,
     /// 有几张的导出记录没写进项目
     pub unrecorded: usize,
+    /// 导出成功的里面，有几张含有这个版本做不了、因此没有应用的修改
+    pub incomplete: usize,
 }
 
 struct Entry<T> {
@@ -99,11 +103,18 @@ struct State<T> {
 }
 
 type Listener<T> = Box<dyn Fn(&Status<T>) + Send + Sync>;
+/// 开一个后台线程。单独拿出来是为了测试开不出来的情形
+type Spawn = fn(Box<dyn FnOnce() + Send>) -> std::io::Result<()>;
+
+fn spawn_thread(f: Box<dyn FnOnce() + Send>) -> std::io::Result<()> {
+    std::thread::Builder::new().name("shimmer-export".into()).spawn(f).map(drop)
+}
 
 struct Inner<T> {
     env: Env,
     source: Arc<dyn Source<T>>,
     listener: Listener<T>,
+    spawn: Spawn,
     state: Mutex<State<T>>,
     idle: Condvar,
 }
@@ -126,19 +137,29 @@ impl<T> Inner<T> {
 impl<T: Clone + Send + Sync + 'static> Queue<T> {
     /// `listener` 在后台线程上收到进展，应当马上返回。
     pub fn new(env: Env, source: Arc<dyn Source<T>>, listener: impl Fn(&Status<T>) + Send + Sync + 'static) -> Self {
+        Self::with_spawn(env, source, listener, spawn_thread)
+    }
+
+    fn with_spawn(
+        env: Env,
+        source: Arc<dyn Source<T>>,
+        listener: impl Fn(&Status<T>) + Send + Sync + 'static,
+        spawn: Spawn,
+    ) -> Self {
         Self(Arc::new(Inner {
             env,
             source,
             listener: Box::new(listener),
+            spawn,
             state: Mutex::new(State { entries: VecDeque::new(), next: 1, working: false }),
             idle: Condvar::new(),
         }))
     }
 
-    /// 加一批，返回它的编号。
+    /// 加一批，返回它的编号和现在的状态。开不出后台线程时这一批直接结束，每一张都算失败。
     pub fn add(&self, batch: Batch<T>) -> Status<T> {
         let mut st = self.0.lock();
-        let status = Status {
+        let mut status = Status {
             id: st.next,
             phase: Phase::Waiting,
             total: batch.items.len(),
@@ -147,23 +168,24 @@ impl<T: Clone + Send + Sync + 'static> Queue<T> {
             current: None,
             progress: 0.0,
             unrecorded: 0,
+            incomplete: 0,
         };
         st.next += 1;
-        st.entries.push_back(Entry {
-            batch: Some(batch),
-            status: status.clone(),
-            cancel: CancelToken::new(),
-            last: None,
-        });
+        let mut batch = Some(batch);
+        // 拿着锁开线程：它要等这把锁，看到的一定是已经放进去的这一批
         if !st.working {
-            st.working = true;
             let inner = self.0.clone();
-            let spawned = std::thread::Builder::new().name("shimmer-export".into()).spawn(move || work(&inner));
-            if let Err(e) = spawned {
-                log::error!("开不出导出线程：{e}");
-                st.working = false;
+            match (self.0.spawn)(Box::new(move || work(&inner))) {
+                Ok(()) => st.working = true,
+                Err(e) => {
+                    log::error!("开不出导出线程，这一批没有导出：{:?}", e.kind());
+                    let items = batch.take().map(|b| b.items).unwrap_or_default();
+                    status.failures = items.into_iter().map(|item| Failure { item, reason: Reason::Other }).collect();
+                    (status.phase, status.progress) = (Phase::Finished, 1.0);
+                }
             }
         }
+        st.entries.push_back(Entry { batch, status: status.clone(), cancel: CancelToken::new(), last: None });
         status
     }
 
@@ -258,9 +280,10 @@ fn run_batch<T: Clone + Send + Sync + 'static>(q: &Inner<T>, id: u64, batch: &Ba
         let r = std::panic::catch_unwind(AssertUnwindSafe(|| one(q, batch, i, item, cancel, &progress)))
             .unwrap_or_else(|_| Err(ExportError::new(Reason::Other, "导出时程序出错")));
         match r {
-            Ok((done, recorded)) => update(q, id, |e| {
+            Ok((done, recorded, incomplete)) => update(q, id, |e| {
                 e.status.succeeded += 1;
                 e.status.unrecorded += usize::from(!recorded);
+                e.status.incomplete += usize::from(incomplete);
                 e.last = Some(done.path);
             }),
             Err(_) if cancel.is_cancelled() => break,
@@ -299,7 +322,7 @@ fn one<T>(
     item: &T,
     cancel: &CancelToken,
     progress: &dyn Fn(f32),
-) -> Result<(Exported, bool)> {
+) -> Result<(Exported, bool, bool)> {
     let started = Instant::now();
     let ready = q.source.open(item, cancel)?;
     progress(0.0);
@@ -318,7 +341,60 @@ fn one<T>(
         done.bytes >> 10,
         started.elapsed().as_secs_f32()
     );
+    let incomplete = ready.incomplete;
     drop(ready);
     let recorded = q.source.exported(item, &batch.settings, &done);
-    Ok((done, recorded))
+    Ok((done, recorded, incomplete))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shimmer_io::{ExportHooks, Fs, FsConfig};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct Never;
+    impl Source<u32> for Never {
+        fn open(&self, _: &u32, _: &CancelToken) -> Result<Ready> {
+            Err(ExportError::new(Reason::CannotOpen, "测试"))
+        }
+        fn exported(&self, _: &u32, _: &ExportSettings, _: &Exported) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn 开不出线程_这一批算失败_以后还能再试() {
+        static OUT_OF_THREADS: AtomicBool = AtomicBool::new(true);
+        let spawn: Spawn = |f| {
+            if OUT_OF_THREADS.load(Ordering::SeqCst) {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            spawn_thread(f)
+        };
+        let env = Env { fs: Fs::new(FsConfig::default()), hooks: ExportHooks::default() };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let q = Queue::with_spawn(env, Arc::new(Never), move |s| drop(tx.send(s.clone())), spawn);
+        let batch = || Batch {
+            items: vec![1, 2],
+            settings: ExportSettings::default(),
+            dir: ExportDir::new("."),
+            today: String::new(),
+        };
+        let s = q.add(batch());
+        assert_eq!((s.phase, s.succeeded, s.progress), (Phase::Finished, 0, 1.0));
+        assert_eq!(s.failures, [1, 2].map(|item| Failure { item, reason: Reason::Other }));
+        assert_eq!(q.statuses(), std::slice::from_ref(&s));
+        // 不会一直占着：能收起，退出时不用等
+        assert!(!q.is_busy());
+        q.dismiss(s.id);
+        assert!(q.statuses().is_empty());
+
+        OUT_OF_THREADS.store(false, Ordering::SeqCst);
+        let id = q.add(batch()).id;
+        let last = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(30)).ok())
+            .find(|s| s.phase == Phase::Finished)
+            .unwrap();
+        assert_eq!((last.id, last.failures.len()), (id, 2));
+    }
 }

@@ -203,7 +203,7 @@ export class ExportModel {
       this.app.rememberExport(d.settings)
       this.close()
       // 以前顺利做完的收起来，只留有事要看的
-      for (const j of this.state.jobs) if (j.phase === 'finished' && !j.failures.length) this.dismiss(j.id)
+      for (const j of this.state.jobs) if (j.phase === 'finished' && !j.failures.length && !j.incomplete) this.dismiss(j.id)
       this.take(status, true)
       return true
     } catch (e) {
