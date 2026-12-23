@@ -2,7 +2,7 @@
 // 带版本号，按铁律 9 处理：
 // - 版本比程序新：本次只在内存里用默认值，不写回（不覆盖新版本的设置），界面给出提示；
 // - 文件坏了（不是 JSON、不是对象、没有版本号）：同上，提示后由用户决定是否恢复默认；
-// - 认识的版本里有不认识的字段：原样保留，写回时带上；
+// - 认识的版本里有不认识的字段：原样保留，写回时带上（grid 和 recent 的每一条里面也一样，解析出来的对象就带着它们）；
 // - 认识的字段值不合法：内存里用默认值，写回时保留原值，直到用户改了这一项。
 
 export const SETTINGS_VERSION = 1
@@ -88,7 +88,7 @@ export function parseSettings(raw: unknown): LoadedSettings {
   const appearance = pick('appearance', oneOf(raw.appearance, ['system', 'light', 'dark'] as const), raw.appearance as Appearance, d.appearance)
   const recentOk =
     Array.isArray(raw.recent) && raw.recent.every((r) => isObj(r) && typeof r.id === 'string' && typeof r.openedAt === 'string')
-  const recent = pick('recent', recentOk, (raw.recent as RecentEntry[] | undefined)?.map((r) => ({ id: r.id, openedAt: r.openedAt })), d.recent)!
+  const recent = pick('recent', recentOk, (raw.recent as RecentEntry[] | undefined), d.recent)!
   const g = raw.grid
   const gridOk =
     isObj(g) &&
@@ -115,7 +115,7 @@ export function parseSettings(raw: unknown): LoadedSettings {
       language,
       appearance,
       recent,
-      grid: { sort: grid.sort, minRating: grid.minRating, flag: grid.flag, showOther: grid.showOther, thumbSize: grid.thumbSize },
+      grid,
       collapsedGroups,
       inspectorOpen,
     },
@@ -133,7 +133,7 @@ export function serializeSettings(loaded: Pick<LoadedSettings, 'raw' | 'keepRaw'
   return out
 }
 
-/** 记下打开过的项目：放到最前，去重，最多保留 RECENT_LIMIT 个 */
+/** 记下打开过的项目：放到最前，去重，最多保留 RECENT_LIMIT 个。原来那一条里不认识的字段留着 */
 export function touchRecent(recent: readonly RecentEntry[], id: string, at: string): RecentEntry[] {
-  return [{ id, openedAt: at }, ...recent.filter((r) => r.id !== id)].slice(0, RECENT_LIMIT)
+  return [{ ...recent.find((r) => r.id === id), id, openedAt: at }, ...recent.filter((r) => r.id !== id)].slice(0, RECENT_LIMIT)
 }

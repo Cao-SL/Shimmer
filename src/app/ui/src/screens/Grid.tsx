@@ -18,7 +18,7 @@ type GridItem = FolderItem | PhotoItem
 
 export function GridScreen({ projectId }: { projectId: string }) {
   const { app, t, locale } = useServices()
-  const project = useApp((s) => (s.project?.summary.id === projectId ? s.project : null))
+  const project = useApp((s) => (s.project?.summary.id === projectId && !s.project.closed ? s.project : null))
   const opening = useApp((s) => s.opening)
   const prefs = useApp((s) => s.settings.grid)
   const photos = useMemo(() => (project ? filterSort(project.photos, prefs) : []), [project?.photos, prefs])

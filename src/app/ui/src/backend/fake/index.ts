@@ -118,6 +118,7 @@ export class FakeBackend implements Backend {
   private readonly statusListeners = new Set<(e: PhotoStatusEvent) => void>()
   private readonly saveListeners = new Set<(e: SaveStateEvent) => void>()
   private readonly engineListeners = new Set<(e: EngineInfo) => void>()
+  private readonly closeListeners = new Set<() => Promise<void>>()
   /** 测试用：照片编号 → 打开时报告的 RAW 白平衡、解码提示。默认都没有 */
   readonly rawWhiteBalance = new Map<string, RawWhiteBalance>()
   readonly openWarnings = new Map<string, readonly string[]>()
@@ -352,6 +353,10 @@ export class FakeBackend implements Backend {
       return () => void this.engineListeners.delete(listener)
     },
     startupPhotos: async (): Promise<readonly string[]> => [],
+    onClose: (listener: () => Promise<void>) => {
+      this.closeListeners.add(listener)
+      return () => void this.closeListeners.delete(listener)
+    },
   }
 
   // ---------- 内部 ----------

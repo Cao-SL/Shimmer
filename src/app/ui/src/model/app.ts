@@ -56,6 +56,8 @@ export interface ProjectView {
   readonly parent: string | null
   /** 网格里当前选中的照片或子文件夹 */
   readonly selected: string | null
+  /** 回了首页：后端已经关掉它（放掉项目锁），这里只留着给侧栏显示；再进去时重新打开 */
+  readonly closed: boolean
 }
 
 export interface AppState {
@@ -78,14 +80,36 @@ export interface AppState {
 
 const SAVE_DELAY_MS = 300
 
+type MarkField = 'rating' | 'flag' | 'activeVariant'
+
+/** 一张照片的一个字段还没写完：排着几次，最后一次写成功的值是什么（都失败时改回它） */
+interface Unwritten {
+  confirmed: PhotoItem[MarkField]
+  waiting: number
+}
+
 export class AppModel {
   readonly store: Store<AppState>
   private loaded: Pick<LoadedSettings, 'raw' | 'keepRaw'> = { raw: {}, keepRaw: [] }
   private scanHandle: ScanHandle | null = null
+  /** 第几次扫描；重新扫描后，上一次迟到的结果作废 */
+  private scanSeq = 0
   private saveTimer: ReturnType<typeof setTimeout> | null = null
+  /** 正在写的设置 */
+  private saving: Promise<void> = Promise.resolve()
   private noticeId = 0
   /** 正在关的项目 → 关完的时候。马上又要打开它时先等一等，不然会因为锁还没放而变成只读 */
   private readonly closing = new Map<string, Promise<void>>()
+  /** 第几次要求打开（或离开）；打开花的时间有长有短，只认最后一次，前面几次的结果作废 */
+  private openSeq = 0
+  /** 已经发给后端、还没回来的打开。同一个目标再点一次就等这一次，不重复打开 */
+  private readonly requests = new Map<string, Promise<OpenedProject>>()
+  /** 没走完的打开；都走完才知道过期的那个项目到底还要不要 */
+  private readonly openings = new Set<Promise<void>>()
+  private recentSeq = 0
+  /** 星级、旗标、当前修法：一张照片一条队，按先后写 */
+  private readonly writes = new Map<string, Promise<void>>()
+  private readonly unwritten = new Map<string, Unwritten>()
   private gridFocus = false
   private readonly unsubscribe: (() => void)[] = []
 
@@ -138,7 +162,10 @@ export class AppModel {
       this.backend.project.onPhotoStatus((e) => {
         const p = this.state.project
         if (!p || p.summary.id !== e.projectId) return
+        const before = this.photo(e.photoId)?.status
         this.patchPhoto(e.photoId, { status: e.status })
+        // 照片回来了、换了内容：以前没取到的、取到旧内容的缩略图重新取
+        if (before && before !== e.status && (e.status === 'ok' || e.status === 'replaced')) this.bumpThumb(e.photoId)
       }),
       this.backend.app.onEngineInfo((engine) => this.store.set({ engine })),
       // 保存失败要一直提醒，恢复了就收起来
@@ -160,15 +187,21 @@ export class AppModel {
   dispose() {
     this.scanHandle?.cancel()
     for (const u of this.unsubscribe) u()
-    if (this.saveTimer) clearTimeout(this.saveTimer)
+    // 界面出错时整个界面会撤下来，刚改的设置照样要写
+    if (this.saveTimer) void this.saveNow()
   }
 
   // ---------- 页面 ----------
 
   navigate(route: Route) {
+    // 用户要去别处了：还没打开完的不再把人拉走
+    this.supersede()
     this.store.set({ route })
-    if ((route.name === 'grid' || route.name === 'editor') && this.state.project?.summary.id !== route.projectId) void this.openProject(route.projectId, route, false)
-    if (route.name === 'home') void this.refreshRecent()
+    if ((route.name === 'grid' || route.name === 'editor') && !this.isOpen(route.projectId)) void this.openProject(route.projectId, route, false)
+    if (route.name === 'home') {
+      this.leaveProject()
+      void this.refreshRecent()
+    }
     if (route.name === 'settings') void this.refreshSettingsPage()
   }
 
@@ -205,6 +238,8 @@ export class AppModel {
     this.store.set({ settings: DEFAULT_SETTINGS, settingsReadOnly: false, settingsProblem: null })
     this.store.set((s) => ({ notices: s.notices.filter((n) => !n.key.startsWith('notice.settings')) }))
     this.scheduleSave()
+    // 最近项目也回到空的，首页和侧栏跟着清掉
+    void this.refreshRecent()
   }
 
   private scheduleSave() {
@@ -213,15 +248,26 @@ export class AppModel {
     this.saveTimer = setTimeout(() => void this.saveNow(), SAVE_DELAY_MS)
   }
 
-  async saveNow() {
+  saveNow(): Promise<void> {
     if (this.saveTimer) clearTimeout(this.saveTimer)
     this.saveTimer = null
-    if (this.state.settingsReadOnly) return
-    try {
-      await this.backend.app.saveSettings(serializeSettings(this.loaded, this.state.settings))
-    } catch (e) {
-      this.notify('error', 'notice.settingsSaveFailed', { error: toShimmerError(e) })
-    }
+    // 一次写完再写下一次，后写的不会被先写的盖掉
+    this.saving = this.saving.then(async () => {
+      if (this.state.settingsReadOnly) return
+      try {
+        await this.backend.app.saveSettings(serializeSettings(this.loaded, this.state.settings))
+      } catch (e) {
+        this.notify('error', 'notice.settingsSaveFailed', { error: toShimmerError(e) })
+      }
+    })
+    return this.saving
+  }
+
+  /** 关窗口之前：没发完的修改、排着队的星级旗标、还没到时候写的设置都写完 */
+  async flush() {
+    await this.beforeClose()
+    await this.marksDone()
+    await (this.saveTimer ? this.saveNow() : this.saving)
   }
 
   // ---------- 最近项目 ----------
@@ -236,14 +282,18 @@ export class AppModel {
 
   async refreshRecent() {
     const ids = this.state.settings.recent.map((r) => r.id)
+    const seq = ++this.recentSeq
     this.store.set((s) => ({ recent: { ...s.recent, status: 'loading' } }))
     try {
       const list = ids.length ? await this.backend.project.describe(ids) : []
+      // 后来又刷新过：以后一次为准
+      if (seq !== this.recentSeq) return
       // 等结果的时候可能刚移除了几个，不能让它们又冒出来
       const kept = new Set(this.state.settings.recent.map((r) => r.id))
       const items = ids.map((id, i) => ({ id, summary: list[i] ?? null })).filter((r) => kept.has(r.id))
       this.store.set({ recent: { status: 'ready', items } })
     } catch (e) {
+      if (seq !== this.recentSeq) return
       this.store.set((s) => ({ recent: { status: 'failed', items: s.recent.items } }))
       this.notify('error', 'notice.recentFailed', { error: toShimmerError(e), action: { key: 'action.retry', run: () => void this.refreshRecent() } })
     }
@@ -266,8 +316,7 @@ export class AppModel {
       return
     }
     if (path === null) return
-    await this.guardOpen(async () => {
-      const opened = await this.backend.project.openFolder(path)
+    await this.open(`path:${path}`, async () => (await this.allClosed(), this.backend.project.openFolder(path)), (opened) => {
       this.startProject(opened)
       this.rememberRecent(opened.project.id)
       this.store.set({ route: { name: 'grid', projectId: opened.project.id } })
@@ -287,8 +336,7 @@ export class AppModel {
 
   /** 打开已经选好的照片（令牌） */
   async openPicked(paths: readonly string[]) {
-    await this.guardOpen(async () => {
-      const opened = await this.backend.project.openPhotos(paths)
+    await this.open(`photos:${JSON.stringify(paths)}`, async () => (await this.allClosed(), this.backend.project.openPhotos(paths)), (opened) => {
       this.startProject(opened)
       this.rememberRecent(opened.project.id)
       const first = opened.photoIds[0]
@@ -298,16 +346,19 @@ export class AppModel {
 
   /** 按编号打开。`byUser`：用户从"最近"里点开的，记进最近项目；换页时顺带打开的（`navigate`）不记 */
   async openProject(projectId: string, route: Route = { name: 'grid', projectId }, byUser = true) {
-    await this.guardOpen(
+    await this.open(
+      `project:${projectId}`,
       async () => {
         await this.closing.get(projectId)
-        const opened = await this.backend.project.openProject(projectId)
+        return this.backend.project.openProject(projectId)
+      },
+      (opened) => {
         this.startProject(opened)
         if (byUser) this.rememberRecent(opened.project.id)
         this.store.set({ route })
       },
+      { key: 'action.retry', run: () => void this.openProject(projectId, undefined, byUser) },
       projectId,
-      byUser,
     )
   }
 
@@ -324,19 +375,16 @@ export class AppModel {
 
   /** 在上下层文件夹之间走。打不开时留在原来的文件夹，不回首页；不进最近项目 */
   private async walk(token: string, selected: string | null) {
-    if (this.state.opening) return
-    this.store.set({ opening: true })
-    try {
-      // 不知道要去的是哪个项目，所以正在关的都等（平时最多一个）
-      await Promise.all(this.closing.values())
-      const opened = await this.backend.project.openFolder(token)
-      this.startProject(opened, selected, true)
-      this.store.set({ route: { name: 'grid', projectId: opened.project.id } })
-    } catch (e) {
-      this.notify('error', 'notice.openFailed', { error: toShimmerError(e), action: { key: 'action.retry', run: () => void this.walk(token, selected) } })
-    } finally {
-      this.store.set({ opening: false })
-    }
+    await this.open(
+      `path:${token}`,
+      async () => (await this.allClosed(), this.backend.project.openFolder(token)),
+      (opened) => {
+        this.startProject(opened, selected, true)
+        this.store.set({ route: { name: 'grid', projectId: opened.project.id } })
+      },
+      { key: 'action.retry', run: () => void this.walk(token, selected) },
+      'stay',
+    )
   }
 
   /** 刚在上下层之间走过：网格接着拿焦点，键盘可以一直走下去。问一次就清掉 */
@@ -346,27 +394,77 @@ export class AppModel {
     return want
   }
 
-  private async guardOpen(run: () => Promise<void>, projectId?: string, byUser = true) {
+  /**
+   * 所有"打开"都走这里。打开有快有慢，以最后一次为准：
+   * - 又点了别的、去了别的页面：这一次的结果作废，失败也不提示；后端已经打开的项目不用了就关掉，放掉项目锁；
+   * - 同一个目标还没打开完又点一次（双击）：等同一次，不向后端打开第二遍。
+   * `stay`：打不开时留在原来的页面；给项目编号时，除非正看着它，否则回首页，不停在空白页。
+   */
+  private open<T extends OpenedProject>(target: string, request: () => Promise<T>, done: (opened: T) => void, retry?: Notice['action'], fallback?: 'stay' | (string & {})): Promise<void> {
+    const seq = ++this.openSeq
     this.store.set({ opening: true })
-    try {
-      await run()
-    } catch (e) {
-      const error = toShimmerError(e)
-      const retry = projectId ? { key: 'action.retry' as const, run: () => void this.openProject(projectId, undefined, byUser) } : undefined
-      this.notify('error', 'notice.openFailed', { error, ...(retry ? { action: retry } : {}) })
-      // 打不开时回到首页，不停在空白页
-      if (this.state.route.name !== 'home' && this.state.project?.summary.id !== projectId) this.store.set({ route: { name: 'home' } })
-    } finally {
+    const run = (async () => {
+      let opened: T
+      try {
+        opened = await this.request(target, request)
+      } catch (e) {
+        if (seq !== this.openSeq) return
+        this.store.set({ opening: false })
+        this.notify('error', 'notice.openFailed', { error: toShimmerError(e), ...(retry ? { action: retry } : {}) })
+        if (fallback !== 'stay' && this.state.route.name !== 'home' && (fallback === undefined || !this.isOpen(fallback))) this.navigate({ name: 'home' })
+        return
+      }
+      if (seq !== this.openSeq) {
+        void this.discard(opened.project.id)
+        return
+      }
       this.store.set({ opening: false })
-    }
+      done(opened)
+    })()
+    this.openings.add(run)
+    return run.finally(() => this.openings.delete(run))
+  }
+
+  private request<T extends OpenedProject>(target: string, request: () => Promise<T>): Promise<T> {
+    // 同一个目标的种类由前缀决定，返回的类型一定相同
+    const flying = this.requests.get(target) as Promise<T> | undefined
+    if (flying) return flying
+    const p = request().finally(() => this.requests.delete(target))
+    this.requests.set(target, p)
+    return p
+  }
+
+  /** 前面没打开完的都不算数了 */
+  private supersede() {
+    this.openSeq++
+    if (this.state.opening) this.store.set({ opening: false })
+  }
+
+  /** 过期的打开带回来的项目：等别的打开都走完，还是没人用就关掉 */
+  private async discard(projectId: string) {
+    while (this.openings.size) await Promise.allSettled(this.openings)
+    if (!this.isOpen(projectId) && !this.closing.has(projectId)) await this.release(projectId)
+  }
+
+  /** 正在关的都关完。选的是文件夹时不知道是哪个项目，只能都等（平时最多一个） */
+  private async allClosed() {
+    await Promise.all(this.closing.values())
+  }
+
+  /** 后端开着、界面正用着的项目 */
+  private isOpen(projectId: string): boolean {
+    const p = this.state.project
+    return !!p && !p.closed && p.summary.id === projectId
   }
 
   private startProject({ project: summary, readOnly, parent }: OpenedProject, selected: string | null = null, gridFocus = false) {
     this.gridFocus = gridFocus
     this.scanHandle?.cancel()
-    const previous = this.state.project?.summary.id
-    if (previous && previous !== summary.id) void this.release(previous)
-    this.store.set({ project: { summary, readOnly, photos: [], folders: [], parent, scan: 'scanning', scanError: null, selected } })
+    const previous = this.state.project
+    if (previous && !previous.closed && previous.summary.id !== summary.id) void this.release(previous.summary.id)
+    // 回了首页又进来：接着选中原来那一张
+    const keep = previous?.closed && previous.summary.id === summary.id ? previous.selected : null
+    this.store.set({ project: { summary, readOnly, photos: [], folders: [], parent, scan: 'scanning', scanError: null, selected: selected ?? keep, closed: false } })
     if (readOnly === 'locked') this.notify('warning', 'notice.projectLocked')
     if (readOnly === 'newer-version') this.notify('warning', 'notice.projectNewer')
     this.scan(summary.id)
@@ -374,20 +472,26 @@ export class AppModel {
 
   rescan() {
     const p = this.state.project
-    if (!p) return
+    if (!p || p.closed) return
     this.store.set({ project: { ...p, photos: [], folders: [], scan: 'scanning', scanError: null } })
     this.scan(p.summary.id)
   }
 
   private scan(projectId: string) {
+    this.scanHandle?.cancel()
+    const seq = ++this.scanSeq
     this.scanHandle = this.backend.project.scan(projectId, (e) => {
       const p = this.state.project
-      if (!p || p.summary.id !== projectId) return
+      if (seq !== this.scanSeq || !p || p.closed || p.summary.id !== projectId) return
       if (e.kind === 'batch') this.store.set({ project: { ...p, photos: [...p.photos, ...e.photos], folders: e.folders.length ? [...p.folders, ...e.folders] : p.folders } })
       else if (e.kind === 'done') this.store.set({ project: { ...p, scan: 'done' } })
       else {
         this.store.set({ project: { ...p, scan: 'failed', scanError: e.error } })
-        if (e.error.code !== 'cancelled') this.notify('error', 'notice.scanFailed', { error: e.error, action: { key: 'action.retry', run: () => this.rescan() } })
+        // 提示可能留到换了项目以后才点：只重扫它说的那一个
+        const retry = () => {
+          if (this.isOpen(projectId)) this.rescan()
+        }
+        if (e.error.code !== 'cancelled') this.notify('error', 'notice.scanFailed', { error: e.error, action: { key: 'action.retry', run: retry } })
       }
     })
   }
@@ -402,7 +506,8 @@ export class AppModel {
 
   private async closeNow(projectId: string) {
     await this.beforeClose()
-    if (this.state.project?.summary.id === projectId) return
+    await this.marksDone()
+    if (this.isOpen(projectId)) return
     try {
       await this.backend.project.close(projectId)
     } catch {
@@ -410,12 +515,19 @@ export class AppModel {
     }
   }
 
-  closeProject() {
+  /** 回首页：停掉扫描，后端关掉项目（写盘、放掉项目锁）。侧栏还显示它，点回去时重新打开 */
+  private leaveProject() {
+    const p = this.state.project
+    if (!p || p.closed) return
     this.scanHandle?.cancel()
-    const id = this.state.project?.summary.id
-    this.store.set({ project: null, route: { name: 'home' } })
-    if (id) void this.release(id)
-    void this.refreshRecent()
+    this.store.set({ project: { ...p, closed: true } })
+    void this.release(p.summary.id)
+  }
+
+  /** 关掉项目并回首页，侧栏也不再显示它 */
+  closeProject() {
+    this.navigate({ name: 'home' })
+    this.store.set({ project: null })
   }
 
   // ---------- 照片 ----------
@@ -461,35 +573,84 @@ export class AppModel {
     await this.mark(photoId, { flag }, (pid) => this.backend.project.setFlag(pid, photoId, flag))
   }
 
-  private async mark(photoId: string, patch: Partial<PhotoItem>, call: (projectId: string) => Promise<PhotoItem>) {
+  private async mark<K extends 'rating' | 'flag'>(photoId: string, patch: Pick<PhotoItem, K>, call: (projectId: string) => Promise<PhotoItem>) {
     const p = this.state.project
     const before = this.photo(photoId)
-    if (!p || !before || before.kind !== 'photo') return
+    if (!p || p.closed || !before || before.kind !== 'photo') return
     if (p.readOnly) {
       this.notify('warning', 'notice.projectReadOnly')
       return
     }
-    // 先改界面，失败再改回来
-    this.patchPhoto(photoId, patch)
+    const field = Object.keys(patch)[0] as K
     try {
-      const entry = await call(p.summary.id)
-      this.patchPhoto(photoId, entry)
+      await this.write(photoId, field, patch[field], () => call(p.summary.id))
     } catch (e) {
-      this.patchPhoto(photoId, { rating: before.rating, flag: before.flag })
       this.notify('error', 'notice.markFailed', { error: toShimmerError(e) })
     }
   }
 
+  /**
+   * 改一张照片的一个字段：界面先改，再按先后一条一条写。
+   * 后面还排着同一个字段的写入时，这一次的回复不动界面上的它；全部写完后最后一次失败，改回最后写成功的值。
+   */
+  private async write<K extends MarkField>(photoId: string, field: K, value: PhotoItem[K], call: () => Promise<PhotoItem>): Promise<void> {
+    const key = `${field}/${photoId}`
+    const entry = this.unwritten.get(key) ?? { confirmed: this.photo(photoId)![field], waiting: 0 }
+    entry.waiting++
+    this.unwritten.set(key, entry)
+    this.patchPhoto(photoId, { [field]: value })
+    return this.inTurn(photoId, async () => {
+      try {
+        const saved = await call()
+        entry.confirmed = saved[field]
+        entry.waiting--
+        this.takeSaved(photoId, saved)
+      } catch (e) {
+        entry.waiting--
+        if (!entry.waiting) this.patchPhoto(photoId, { [field]: entry.confirmed })
+        throw e
+      } finally {
+        if (!entry.waiting) this.unwritten.delete(key)
+      }
+    })
+  }
+
+  /** 换成后端返回的条目；还排着队没写的字段，回复里是旧的，保留界面上的 */
+  private takeSaved(photoId: string, saved: PhotoItem) {
+    const now = this.photo(photoId)
+    const kept = (['rating', 'flag', 'activeVariant'] as const).filter((f) => this.unwritten.get(`${f}/${photoId}`)?.waiting)
+    this.patchPhoto(photoId, { ...saved, ...(now ? Object.fromEntries(kept.map((f) => [f, now[f]])) : {}) })
+  }
+
+  /** 排到这张照片的写入队尾 */
+  private inTurn<T>(photoId: string, task: () => Promise<T>): Promise<T> {
+    const run = (this.writes.get(photoId) ?? Promise.resolve()).then(task)
+    const settled = run.then(
+      () => {},
+      () => {},
+    )
+    this.writes.set(photoId, settled)
+    void settled.then(() => {
+      if (this.writes.get(photoId) === settled) this.writes.delete(photoId)
+    })
+    return run
+  }
+
+  /** 排着队的星级、旗标、修法都写完 */
+  private async marksDone() {
+    while (this.writes.size) await Promise.all(this.writes.values())
+  }
+
   async createVariant(photoId: string): Promise<PhotoItem | null> {
     const p = this.state.project
-    if (!p) return null
+    if (!p || p.closed) return null
     if (p.readOnly) {
       this.notify('warning', 'notice.projectReadOnly')
       return null
     }
     try {
-      const entry = await this.backend.project.createVariant(p.summary.id, photoId)
-      this.patchPhoto(photoId, entry)
+      const entry = await this.inTurn(photoId, () => this.backend.project.createVariant(p.summary.id, photoId))
+      this.takeSaved(photoId, entry)
       this.bumpThumb(photoId)
       return entry
     } catch (e) {
@@ -498,16 +659,17 @@ export class AppModel {
     }
   }
 
-  /** 换当前修法：编辑页先换过去，后端记下来，网格的缩略图跟着换。项目只读时只是看看，不记 */
+  /** 换当前修法：编辑页先换过去，后端记下来，网格的缩略图跟着换；没记下来就换回去。项目只读时只是看看，不记 */
   async setActiveVariant(photoId: string, variantId: string) {
     const p = this.state.project
     const before = this.photo(photoId)
-    if (!p || !before || before.activeVariant === variantId) return
-    this.patchPhoto(photoId, { activeVariant: variantId })
-    if (p.readOnly) return
+    if (!p || p.closed || !before || before.activeVariant === variantId) return
+    if (p.readOnly) {
+      this.patchPhoto(photoId, { activeVariant: variantId })
+      return
+    }
     try {
-      const entry = await this.backend.project.setActiveVariant(p.summary.id, photoId, variantId)
-      this.patchPhoto(photoId, { variants: entry.variants, activeVariant: entry.activeVariant })
+      await this.write(photoId, 'activeVariant', variantId, () => this.backend.project.setActiveVariant(p.summary.id, photoId, variantId))
       this.bumpThumb(photoId)
     } catch (e) {
       this.notify('error', 'notice.variantSwitchFailed', { error: toShimmerError(e) })

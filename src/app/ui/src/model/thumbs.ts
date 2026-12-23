@@ -2,6 +2,7 @@
 // 已经滚出去的请求可以取消；结果按最近使用保留一定数量，内存不随浏览的照片数增长（V8）。
 import type { PreviewFrame } from '../backend/api.ts'
 import type { ProjectApi } from '../backend/api.ts'
+import { toShimmerError } from '../contract/errors.ts'
 
 export interface ThumbRequest {
   readonly projectId: string
@@ -21,6 +22,38 @@ interface Job {
 }
 
 export const thumbKey = (r: ThumbRequest) => `${r.projectId}/${r.photoId}/${r.variantId ?? ''}/${r.edge}/${r.version}`
+
+/** 没取到时隔多久再试；都不行就显示图标，等照片恢复、滚走再滚回来时重取 */
+export const THUMB_RETRY_MS: readonly number[] = [1000, 4000]
+
+/** 再试也不会好的：照片本身解不开、这个项目里没有它 */
+const HOPELESS = new Set(['corrupt', 'photoUnopenable', 'not-found', 'permission'])
+
+/** 取一张缩略图，暂时取不到（网络、超时、忙）的隔一会儿再试。cancel 之后不再试 */
+export function loadThumb(loader: ThumbLoader, req: ThumbRequest, delays: readonly number[] = THUMB_RETRY_MS): { promise: Promise<PreviewFrame>; cancel: () => void } {
+  let live = true
+  let job = loader.load(req)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const promise = (async () => {
+    for (let i = 0; ; i++) {
+      try {
+        return await job.promise
+      } catch (e) {
+        if (!live || i >= delays.length || HOPELESS.has(toShimmerError(e).code)) throw e
+        await new Promise((r) => (timer = setTimeout(r, delays[i])))
+        job = loader.load(req)
+      }
+    }
+  })()
+  return {
+    promise,
+    cancel: () => {
+      live = false
+      clearTimeout(timer)
+      job.cancel()
+    },
+  }
+}
 
 export class ThumbLoader {
   private readonly cache = new Map<string, PreviewFrame>()

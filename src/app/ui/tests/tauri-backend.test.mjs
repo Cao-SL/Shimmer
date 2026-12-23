@@ -278,3 +278,43 @@ test('打星、标旗、换修法的命令不返回照片：改完再取一次',
   assert.deepEqual(s.calls.map(([c]) => c).filter((c) => c !== 'project_describe'), ['project_set_rating', 'project_set_flag', 'project_set_active_variant'])
   await assert.rejects(b.project.setRating('p', '没有', 1), BackendError)
 })
+
+test('关窗口：等界面写完再回话；写失败、没有人监听也回话', async () => {
+  const s = shell({})
+  const b = new TauriBackend(texts)
+  const ready = () => s.calls.filter(([c]) => c === 'close_ready').length
+  let finish
+  const off = b.app.onClose(() => new Promise((r) => (finish = r)))
+  const ch = s.channelOf('close_subscribe')
+  s.send(ch, null)
+  await settle()
+  assert.equal(ready(), 0, '还没写完就回话了')
+  finish()
+  await settle()
+  assert.equal(ready(), 1)
+  off()
+  const offFailing = b.app.onClose(() => Promise.reject(new Error('写不了')))
+  s.send(ch, null)
+  await settle()
+  assert.equal(ready(), 2)
+  offFailing()
+  s.send(ch, null)
+  await settle()
+  assert.equal(ready(), 3)
+})
+
+test('改完设置马上关窗口：设置在回话之前已经写了', async () => {
+  const saved = []
+  const s = shell({ settings_save: ({ value }) => void saved.push(value), engine_info: () => ({ backend: 'cpu' }), project_cards: () => [] })
+  const app = new AppModel(new TauriBackend(texts))
+  await app.init()
+  app.backend.app.onClose(() => app.flush())
+  app.updateSettings({ language: 'en' })
+  s.send(s.channelOf('close_subscribe'), null)
+  for (let i = 0; i < 20 && !s.calls.some(([c]) => c === 'close_ready'); i++) await settle()
+  const order = s.calls.map(([c]) => c)
+  assert.ok(order.includes('close_ready'))
+  assert.ok(order.indexOf('settings_save') >= 0 && order.indexOf('settings_save') < order.indexOf('close_ready'))
+  assert.equal(saved.at(-1).language, 'en')
+  app.dispose()
+})

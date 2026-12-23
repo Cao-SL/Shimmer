@@ -8,6 +8,7 @@
 //! - `--bench-drag <结果.json> [--repeats N] [--seconds S]`：只在用 `bench` 功能编译时有效，测完拖动延迟后退出；
 //! - `--open <照片路径>`：**只在调试构建里有效**（CORE-20261216-02），界面就绪后直接打开这张照片，不弹对话框，
 //!   给自动冒烟和实机验收用；发布构建里不认这个参数（当作不认识的参数记一条警告）。
+mod close; // UI-20261216-02：关窗口
 mod edit; // CORE-20261216-01：通用操作接口
 mod engine;
 mod local; // UI-20261216-02：本机设置和打开过的项目
@@ -71,7 +72,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> (Args, Vec<String>) {
             "--bench-drag" => bench_out = value().map(PathBuf::from),
             "--repeats" => repeats = value().and_then(|v| v.parse().ok()).unwrap_or(repeats),
             "--seconds" => seconds = value().and_then(|v| v.parse().ok()).unwrap_or(seconds),
-            // 发布构建里也要把路径吃掉：不认识的参数会写进日志，路径里可能有用户名
+            // 发布构建里也要把路径吃掉，不然它会被当成另一个不认识的参数
             "--open" => {
                 let path = value().map(PathBuf::from);
                 #[cfg(debug_assertions)]
@@ -93,6 +94,11 @@ fn parse_args(args: impl Iterator<Item = String>) -> (Args, Vec<String>) {
         unknown.push("--bench-drag（这个版本没有编译测量功能）".into());
     }
     (a, unknown)
+}
+
+/// 不认识的参数只记个数，不记内容：把照片拖到程序图标上时，参数就是照片的完整路径（含用户名和文件名）。
+fn unknown_args_message(count: usize) -> String {
+    format!("忽略 {count} 个不认识的启动参数")
 }
 
 struct Shell {
@@ -221,6 +227,8 @@ fn main() {
         project_cmd::projects_location,
         project_cmd::projects_location_set,
         window_ready,
+        close::close_subscribe, // UI-20261216-02：关窗口前请界面写完
+        close::close_ready,
         log_error,
         // IO-20261216-02：项目与照片（编辑走上面的 edit_command）
         project_cmd::project_pick_folder,
@@ -269,6 +277,8 @@ fn main() {
         project_cmd::projects_location,
         project_cmd::projects_location_set,
         window_ready,
+        close::close_subscribe, // UI-20261216-02：关窗口前请界面写完
+        close::close_ready,
         // IO-20261216-02：项目与照片（编辑走上面的 edit_command）
         project_cmd::project_pick_folder,
         project_cmd::project_pick_photos,
@@ -295,7 +305,10 @@ fn main() {
     ]);
 
     // 系统文件对话框：只在 Rust 里调用（选文件夹、选照片），不给网页开权限
-    let builder = builder.plugin(tauri_plugin_dialog::init()).on_window_event(project_cmd::on_window_event);
+    let builder = builder
+        .plugin(tauri_plugin_dialog::init())
+        .manage(close::Closing::default())
+        .on_window_event(close::on_window_event);
     let result = builder
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -306,8 +319,8 @@ fn main() {
             }
             std::panic::set_hook(Box::new(|info| log::error!("程序内部错误：{info}")));
             log::info!("浮光 {VERSION} 启动，{}，逻辑核 {}", shimmer_platform::os_version(), cpus());
-            for arg in &unknown {
-                log::warn!("忽略不认识的参数：{arg}");
+            if !unknown.is_empty() {
+                log::warn!("{}", unknown_args_message(unknown.len()));
             }
 
             let (window, webview) = window::create_main_window(
@@ -377,6 +390,15 @@ mod tests {
         assert_eq!(a.lang.as_deref(), Some("en"));
         assert_eq!(a.renderer.as_deref(), Some("cpu"));
         assert_eq!(unknown, ["-psn_0_1"]);
+    }
+
+    /// 拖照片到程序图标上启动：日志里只有个数，没有路径
+    #[test]
+    fn 不认识的参数_日志只记个数() {
+        let args = [r"D:\照片\IMG_0001.CR3", "/Volumes/card/IMG_0002.CR3"];
+        let (_, unknown) = parse_args(args.iter().map(|s| s.to_string()));
+        assert_eq!(unknown.len(), 2);
+        assert_eq!(unknown_args_message(unknown.len()), "忽略 2 个不认识的启动参数");
     }
 
     /// CORE-20261216-02：`--open` 只在调试构建里认（测试按调试构建编译）

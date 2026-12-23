@@ -2,6 +2,7 @@
 // 视频、不支持的文件、打不开的照片显示图标；加载中显示底色。
 import { useEffect, useRef, useState } from 'react'
 import type { PhotoItem } from '../contract/project.ts'
+import { loadThumb } from '../model/thumbs.ts'
 import { cx } from './controls.tsx'
 import { useApp, useServices } from './context.tsx'
 import { Icon } from './icons.tsx'
@@ -42,7 +43,7 @@ export function Thumb({
       return
     }
     setState('loading')
-    const job = thumbs.load(req)
+    const job = loadThumb(thumbs, req)
     let live = true
     job.promise.then(
       (f) => {

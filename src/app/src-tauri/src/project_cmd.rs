@@ -39,7 +39,7 @@ use std::{
     time::Duration,
 };
 use tauri::{
-    App, AppHandle, Manager, Runtime, State, WebviewWindow, Window, WindowEvent,
+    App, AppHandle, Manager, Runtime, State, WebviewWindow,
     ipc::{Channel, Response},
 };
 use tauri_plugin_dialog::DialogExt;
@@ -697,15 +697,6 @@ pub fn manage<R: Runtime>(
     app.manage(Views::new(opener, fs, cache, registry, renderer));
     log::info!("项目库已建立，edit_command 已接上项目里的文档");
     Ok(())
-}
-
-/// 窗口关闭时写完所有项目的改动、释放项目锁。
-pub fn on_window_event<R: Runtime>(window: &Window<R>, event: &WindowEvent) {
-    if matches!(event, WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed)
-        && let Some(p) = window.try_state::<Projects>()
-    {
-        p.close_all();
-    }
 }
 
 // ---------------------------------------------------------------- 选择与打开

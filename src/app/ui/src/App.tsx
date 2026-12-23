@@ -114,6 +114,7 @@ function Shell({ info }: { info: AppInfo | null }) {
       if (routeToHash(r) !== routeToHash(app.state.route)) app.navigate(r)
     }
     window.addEventListener('hashchange', onHash)
+    const offClose = app.backend.app.onClose(() => app.flush())
     const unsub = app.store.subscribe(() => {
       const h = routeToHash(app.state.route)
       if (location.hash !== h && !(h === '#/' && location.hash === '')) history.pushState(null, '', h)
@@ -121,6 +122,7 @@ function Shell({ info }: { info: AppInfo | null }) {
     return () => {
       window.removeEventListener('hashchange', onHash)
       unsub()
+      offClose()
       app.dispose()
     }
   }, [app])

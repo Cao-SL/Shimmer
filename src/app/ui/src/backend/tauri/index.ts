@@ -48,6 +48,7 @@ export class TauriBackend implements Backend {
   private readonly statusListeners = new Set<(e: PhotoStatusEvent) => void>()
   private readonly saveListeners = new Set<(e: SaveStateEvent) => void>()
   private readonly engineListeners = new Set<(e: EngineInfo) => void>()
+  private readonly closeListeners = new Set<() => Promise<void>>()
   /** 项目里登记过的照片编号：文件夹连不上时扫描不会列出它们，要另外取 */
   private readonly photoIds = new Map<string, readonly string[]>()
 
@@ -78,6 +79,12 @@ export class TauriBackend implements Backend {
       for (const l of this.engineListeners) l(e)
     }
     void invoke('engine_subscribe', { events: engine }).catch(() => {})
+    const close = new Channel<null>()
+    close.onmessage = () => {
+      // 没有人监听（比如界面出错了）也要回一声，不让外壳白等
+      void Promise.allSettled([...this.closeListeners].map((l) => l())).then(() => invoke('close_ready')).catch(() => {})
+    }
+    void invoke('close_subscribe', { events: close }).catch(() => {})
   }
 
   private saveState(projectId: string, error: ShimmerError | null) {
@@ -145,6 +152,7 @@ export class TauriBackend implements Backend {
     engineInfo: () => call<EngineInfo>('engine_info'),
     onEngineInfo: (l: (e: EngineInfo) => void) => this.listen(this.engineListeners, l),
     startupPhotos: () => call<string[]>('startup_photos'),
+    onClose: (l: () => Promise<void>) => this.listen(this.closeListeners, l),
   }
 
   private async opened(s: RawSummary): Promise<OpenedProject> {

@@ -115,6 +115,8 @@ export interface AppApi {
   onEngineInfo(listener: (e: EngineInfo) => void): () => void
   /** 启动参数指定要打开的照片（只在调试构建里有）；没有时为空 */
   startupPhotos(): Promise<readonly string[]>
+  /** 用户要关窗口：等 listener 写完还没写的东西再关（外壳最多等 2 秒） */
+  onClose(listener: () => Promise<void>): () => void
 }
 
 export interface Backend {
