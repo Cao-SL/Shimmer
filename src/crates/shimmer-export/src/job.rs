@@ -134,8 +134,8 @@ pub fn export(
 fn fixed_date(mut icc: Vec<u8>) -> Vec<u8> {
     const DATE: [u16; 6] = [2026, 1, 1, 0, 0, 0];
     if icc.len() >= 128 {
-        for (to, v) in icc[24..36].chunks_exact_mut(2).zip(DATE) {
-            to.copy_from_slice(&v.to_be_bytes());
+        for (to, v) in icc[24..36].as_chunks_mut::<2>().0.iter_mut().zip(DATE) {
+            *to = v.to_be_bytes();
         }
         icc[84..100].fill(0);
     }
