@@ -4,6 +4,8 @@
 mod common;
 
 mod boundaries;
+mod command_objects;
+mod samples;
 mod v10_dependencies;
 mod v2_roundtrip;
 mod v3_every_object;

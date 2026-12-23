@@ -781,7 +781,10 @@ export interface RadialGradient {
 /** 只读的原因。 */
 export type ReadOnlyReason = "newerVersion" | "invalidDocument";
 
-/** 原图坐标里的矩形（左上角 + 宽高），用作命令的参数。存进文档的画布范围用 [`CanvasRect`]。 */
+/**
+ * 原图坐标里的矩形（左上角 + 宽高），只用作命令的参数，和命令一样拒绝多余的字段。
+ * 存进文档的画布范围用 [`CanvasRect`]，那里不认识的字段要保留。
+ */
 export interface Rect {
   height: number;
   width: number;

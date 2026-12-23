@@ -130,9 +130,10 @@ impl Default for EditDocument {
     }
 }
 
-/// 原图坐标里的矩形（左上角 + 宽高），用作命令的参数。存进文档的画布范围用 [`CanvasRect`]。
+/// 原图坐标里的矩形（左上角 + 宽高），只用作命令的参数，和命令一样拒绝多余的字段。
+/// 存进文档的画布范围用 [`CanvasRect`]，那里不认识的字段要保留。
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Rect {
     pub x: f64,
     pub y: f64,

@@ -2627,7 +2627,8 @@
       ]
     },
     "Rect": {
-      "description": "原图坐标里的矩形（左上角 + 宽高），用作命令的参数。存进文档的画布范围用 [`CanvasRect`]。",
+      "additionalProperties": false,
+      "description": "原图坐标里的矩形（左上角 + 宽高），只用作命令的参数，和命令一样拒绝多余的字段。\n存进文档的画布范围用 [`CanvasRect`]，那里不认识的字段要保留。",
       "properties": {
         "height": {
           "format": "double",
