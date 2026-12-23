@@ -305,6 +305,7 @@ function DevelopStep({ readOnly }: { readOnly: boolean }) {
   })
   return (
     <li className="item">
+      <Icon.adjust />
       <span className="item-text">
         <b>{title}</b>
         <small>{parts.join(' · ')}</small>
@@ -446,6 +447,7 @@ function Step({ layerId, op, spec, unknown, readOnly }: { layerId: string; op: O
     : t('record.unknownOpHint', { type: op.type })
   return (
     <li className={cx('item', !enabled && 'is-off')}>
+      <Icon.adjust />
       <span className="item-text">
         <b>
           {title}

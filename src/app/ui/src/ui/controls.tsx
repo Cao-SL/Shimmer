@@ -11,6 +11,7 @@ import {
   useState,
 } from 'react'
 import type { PhotoFlag } from '../contract/project.ts'
+import { clickFlag } from '../model/grid.ts'
 import { Icon } from './icons.tsx'
 import { useT } from './context.tsx'
 
@@ -291,6 +292,17 @@ export function FlagView({ flag }: { flag: PhotoFlag }) {
     <span className="flag is-reject" role="img" aria-label={t('flag.reject')} title={t('flag.reject')}>
       <Icon.reject />
     </span>
+  )
+}
+
+/** 网格格子里的旗标：显示和 FlagView 一样，点一下标为留用，标过的去掉。不进 Tab 顺序，键盘用 P、X、U */
+export function FlagToggle({ flag, onChange }: { flag: PhotoFlag; onChange: (f: PhotoFlag) => void }) {
+  const t = useT()
+  const label = flag === 'none' ? t('shortcut.flagPick') : `${t(flag === 'pick' ? 'flag.pick' : 'flag.reject')} · ${t('shortcut.flagNone')}`
+  return (
+    <button type="button" tabIndex={-1} className={cx('flag', 'flag-toggle', flag !== 'none' && `is-${flag}`)} aria-label={label} title={label} onClick={() => onChange(clickFlag(flag))}>
+      {flag === 'reject' ? <Icon.reject /> : <Icon.flag />}
+    </button>
   )
 }
 

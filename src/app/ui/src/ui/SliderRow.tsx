@@ -140,7 +140,7 @@ export function SliderRow({ label, spec, value, disabled, onChange, onGesture, w
         <input
           type="text"
           inputMode="decimal"
-          className={cx('slider-value', invalid && 'is-invalid')}
+          className={cx('slider-value', shown !== spec.default && 'is-set', invalid && 'is-invalid')}
           aria-label={t('adjust.valueOf', { name: label })}
           aria-invalid={invalid || undefined}
           title={invalid ? t('adjust.invalidValue', { min: formatParam(spec.hard[0], spec), max: formatParam(spec.hard[1], spec) }) : undefined}

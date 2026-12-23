@@ -1,5 +1,5 @@
 // 照片网格的筛选、排序和虚拟滚动的计算。纯函数，node --test 直接测。
-import type { FolderItem, PhotoItem } from '../contract/project.ts'
+import type { FolderItem, PhotoFlag, PhotoItem } from '../contract/project.ts'
 import type { GridPrefs } from './settings.ts'
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
@@ -81,6 +81,9 @@ export function visibleRows(scrollTop: number, viewport: number, rowHeight: numb
   const last = Math.min(rows - 1, Math.floor((scrollTop + viewport) / rowHeight) + overscan)
   return { first, last }
 }
+
+/** 点一下格子里的旗标：没标过的标为留用，标过的（留用、排除）去掉。标排除用 X 键或编辑页的按钮 */
+export const clickFlag = (flag: PhotoFlag): PhotoFlag => (flag === 'none' ? 'pick' : 'none')
 
 /** 方向键在网格里移动后的下标 */
 export function moveIndex(index: number, key: string, columns: number, count: number, pageRows: number): number {

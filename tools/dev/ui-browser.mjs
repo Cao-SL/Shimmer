@@ -514,6 +514,22 @@ async function taskKeyboard(page, report) {
       if (r[0] !== 4 || r[1] !== 'pick') throw new Error(`星级、旗标是 ${r}`)
       return r
     })
+    await step('鼠标点格子里的旗标：标为留用、再点去掉；连点不会打开照片', async () => {
+      const cell = '.cell[aria-selected=true]'
+      const flag = () => state('app.project.photos.find((p) => p.id === app.project.selected).flag')
+      const click = async (clickCount) => {
+        const p = await page.at(`${cell} .flag-toggle`)
+        for (const type of ['mousePressed', 'mouseReleased']) await page.cdp.send('Input.dispatchMouseEvent', { type, ...p, button: 'left', clickCount })
+        await sleep(200)
+        return flag()
+      }
+      const got = [await flag(), await click(1), await click(2), await click(1)]
+      const want = ['pick', 'none', 'pick', 'none']
+      if (String(got) !== String(want)) throw new Error(`旗标依次是 ${got}`)
+      if ((await state('app.route.name')) !== 'grid') throw new Error('连点旗标打开了照片')
+      await page.eval(`document.querySelector('[role=listbox]').focus(), true`)
+      return got
+    })
     await step('回车进入编辑页', async () => {
       await page.key('Enter')
       await page.waitFor(`window.__shimmer.app.state.route.name === 'editor'`)
@@ -551,7 +567,7 @@ async function taskKeyboard(page, report) {
     /* 失败的步骤已经记下 */
   }
   const invisible = focusLog.filter((f) => !f.visible)
-  report.keyboard = { steps, focusStops: focusLog.length, invisibleFocus: invisible, pass: steps.every((s) => s.pass) && invisible.length === 0 && steps.length === 10 }
+  report.keyboard = { steps, focusStops: focusLog.length, invisibleFocus: invisible, pass: steps.every((s) => s.pass) && invisible.length === 0 && steps.length === 11 }
 }
 
 /** 只用键盘在子文件夹里进两层、逐层回来。每一步焦点都要在网格上、看得见，选中的那一格在视野里 */

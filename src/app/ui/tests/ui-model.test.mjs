@@ -6,7 +6,7 @@ import { FakeBackend, FAULT_TARGETS } from '../src/backend/fake/index.ts'
 import { ALL_ERROR_CODES, BackendError } from '../src/contract/errors.ts'
 import { AppModel } from '../src/model/app.ts'
 import { EditorModel } from '../src/model/editor.ts'
-import { filterSort, gridLayout, moveIndex, sortFolders, visibleRows } from '../src/model/grid.ts'
+import { clickFlag, filterSort, gridLayout, moveIndex, sortFolders, visibleRows } from '../src/model/grid.ts'
 import { clampParam, formatParam, isEdited, parseParam, panelSpecs } from '../src/model/params.ts'
 import { DEFAULT_SETTINGS, RECENT_LIMIT, parseSettings, serializeSettings, touchRecent } from '../src/model/settings.ts'
 import { ThumbLoader } from '../src/model/thumbs.ts'
@@ -634,6 +634,18 @@ test('移除时最近项目正在刷新：刷新的结果不会让它又冒出�
   await refreshing
   assert.equal(app.state.recent.status, 'ready')
   assert.deepEqual(app.state.recent.items.map((r) => r.id), ids.filter((_, i) => i !== 1))
+  app.dispose()
+})
+
+test('点格子里的旗标：没标过的标为留用，留用和排除都去掉；写进后端', async () => {
+  assert.deepEqual(['none', 'pick', 'reject'].map(clickFlag), ['pick', 'none', 'none'])
+  const { app } = await setup()
+  await openWeekend(app)
+  await app.setFlag('w1', 'none')
+  for (const want of ['pick', 'none']) {
+    await app.setFlag('w1', clickFlag(app.photo('w1').flag))
+    assert.equal(app.photo('w1').flag, want)
+  }
   app.dispose()
 })
 

@@ -6,7 +6,6 @@ import type { AppInfo } from '../platform.ts'
 import { SHORTCUTS, shortcutText } from '../shortcuts.ts'
 import { Banner, Button, Dialog, Segmented, Select } from '../ui/controls.tsx'
 import { useApp, useServices } from '../ui/context.tsx'
-import { Icon } from '../ui/icons.tsx'
 
 export function formatBytes(bytes: number, locale: string): string {
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -62,9 +61,9 @@ export function SettingsScreen({ info }: { info: AppInfo | null }) {
                   value={settings.appearance}
                   onChange={(appearance) => app.updateSettings({ appearance })}
                   options={[
-                    { value: 'system', label: t('settings.theme.system'), icon: <Icon.system /> },
-                    { value: 'light', label: t('settings.theme.light'), icon: <Icon.light /> },
-                    { value: 'dark', label: t('settings.theme.dark'), icon: <Icon.dark /> },
+                    { value: 'system', label: t('settings.theme.system') },
+                    { value: 'light', label: t('settings.theme.light') },
+                    { value: 'dark', label: t('settings.theme.dark') },
                   ]}
                 />
               </div>
