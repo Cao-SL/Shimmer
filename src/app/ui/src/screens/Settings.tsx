@@ -4,20 +4,10 @@ import { useState } from 'react'
 import type { Appearance, LanguagePref } from '../model/settings.ts'
 import type { AppInfo } from '../platform.ts'
 import { SHORTCUTS, shortcutText } from '../shortcuts.ts'
+import { formatBytes } from '../ui/bytes.ts'
 import { Banner, Button, Dialog, Segmented, Select } from '../ui/controls.tsx'
 import { useApp, useServices } from '../ui/context.tsx'
 import { Icon } from '../ui/icons.tsx'
-
-export function formatBytes(bytes: number, locale: string): string {
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  let v = bytes
-  let i = 0
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024
-    i++
-  }
-  return `${v.toLocaleString(locale, { maximumFractionDigits: i === 0 ? 0 : 1 })} ${units[i]}`
-}
 
 export function SettingsScreen({ info }: { info: AppInfo | null }) {
   const { app, t, mac, locale } = useServices()

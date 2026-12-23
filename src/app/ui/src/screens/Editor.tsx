@@ -9,12 +9,13 @@ import { Banner, Button, EmptyState, FlagButtons, IconButton, MenuButton, Spinne
 import { useApp, useEditor, useServices } from '../ui/context.tsx'
 import { useShortcuts } from '../ui/hooks.ts'
 import { CompareIcon, Icon } from '../ui/icons.tsx'
+import { ExportButton } from './Export.tsx'
 import { Canvas, type CompareMode } from './editor/Canvas.tsx'
 import { Filmstrip } from './editor/Filmstrip.tsx'
 import { Inspector, type InspectorTab } from './editor/Inspector.tsx'
 
 export function EditorScreen({ projectId, photoId }: { projectId: string; photoId: string }) {
-  const { app, editor, t, mac, locale } = useServices()
+  const { app, editor, exports, t, mac, locale } = useServices()
   const project = useApp((s) => (s.project?.summary.id === projectId && !s.project.closed ? s.project : null))
   const prefs = useApp((s) => s.settings.grid)
   const inspectorOpen = useApp((s) => s.settings.inspectorOpen)
@@ -73,6 +74,10 @@ export function EditorScreen({ projectId, photoId }: { projectId: string; photoI
     const next = now ? nextStep(now, d) : null
     if (next !== null) setZoom(next)
   }
+  // 导出现在看着的这一种修法
+  const exportThis = () => {
+    if (photo?.kind === 'photo') void exports.open(projectId, [{ photoId: photo.id, variantId: photo.activeVariant }])
+  }
   const setFlag = (flag: PhotoFlag) => photo && void app.setFlag(photo.id, flag)
 
   useShortcuts('editor', (id, e) => {
@@ -118,6 +123,9 @@ export function EditorScreen({ projectId, photoId }: { projectId: string; photoI
         break
       case 'toggleInspector':
         app.updateSettings({ inspectorOpen: !inspectorOpen })
+        break
+      case 'export':
+        exportThis()
         break
       case 'flagPick':
         setFlag('pick')
@@ -261,6 +269,7 @@ export function EditorScreen({ projectId, photoId }: { projectId: string; photoI
         >
           {inspectorOpen ? <Icon.panelClose /> : <Icon.panelOpen />}
         </IconButton>
+        <ExportButton count={photo.kind === 'photo' ? 1 : 0} shortcut={sc('export')} onClick={exportThis} />
       </header>
       <div className="editor-stage">
         {engine.renderer === 'cpu' && (

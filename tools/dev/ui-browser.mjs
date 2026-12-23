@@ -7,10 +7,11 @@
 //             首页从最近项目里移除：鼠标点移除不打开项目、双击只移除一张，键盘移除后焦点不丢（V15 的浏览器部分）
 //   editor    编辑页的细节：数值框 Esc 放弃、五位数色温不截断、直方图看得清、筛选后换照片、按住看原图、缩放；
 //             再让页面出一次渲染错误，核对出错页和日志内容
+//   export    导出：窗口各种样子的截图和文字检查；只用键盘全选 → 导出 → 看结果 → 收起；Ctrl 点、Shift 点多选（IO-20261216-03）
 //   perf      一万张照片的网格滚动：单元格数量、帧时间、内存（V8）
 //   mock      样稿 prototypes/ui-mock/index.html 的同尺寸截图，和正式界面并排的对照页 compare.html
 // 不下载浏览器，也不访问网络：页面由本脚本在 127.0.0.1 上提供，找不到浏览器就报错退出。
-// 用法：node tools/dev/ui-browser.mjs --out .tmp/<ChangeId>/<RunId> [--tasks shots,text,keyboard,editor,perf,mock] [--rounds 3] [--browser <exe>]
+// 用法：node tools/dev/ui-browser.mjs --out .tmp/<ChangeId>/<RunId> [--tasks shots,text,keyboard,editor,export,perf,mock] [--rounds 3] [--browser <exe>]
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -21,7 +22,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const DIST = path.join(ROOT, 'src', 'app', 'ui', 'dist')
 const MOCK = path.join(ROOT, 'prototypes', 'ui-mock', 'index.html')
-const ALL_TASKS = ['shots', 'text', 'keyboard', 'editor', 'perf', 'mock']
+const ALL_TASKS = ['shots', 'text', 'keyboard', 'editor', 'export', 'perf', 'mock']
 
 // ---------- 参数 ----------
 const args = process.argv.slice(2)
@@ -809,6 +810,136 @@ async function taskEditor(page, report, errors) {
   report.editor = { steps, pass: steps.length === 10 && steps.every((s) => s.pass) }
 }
 
+async function taskExport(page, report) {
+  const dir = path.join(OUT, 'export')
+  await mkdir(dir, { recursive: true })
+  const steps = []
+  const audits = []
+  const focusLog = []
+  const ex = (expr) => page.eval(`(() => { const { app, exports, backend } = window.__shimmer; const d = exports.state.dialog, jobs = exports.state.jobs; return ${expr} })()`)
+  const ready = () => page.waitFor('!!window.__shimmer.exports.state.dialog?.estimate', 5000, '导出窗口的估算')
+  const step = async (name, f) => {
+    try {
+      steps.push({ name, pass: true, detail: (await f()) ?? null })
+    } catch (e) {
+      steps.push({ name, pass: false, detail: String(e.message ?? e) })
+      throw e
+    }
+  }
+  const look = async (name, lang, theme, width) => {
+    await sleep(250)
+    await page.shot(path.join(dir, `${name}-${lang}-${theme}-${width}.png`))
+    const a = await page.eval(TEXT_AUDIT)
+    audits.push(...(lang === 'en' ? a.cjk : []).map((x) => ({ name, lang, width, ...x })), ...a.overflow.map((x) => ({ name, lang, width, ...x })))
+  }
+  try {
+    // 各种样子
+    for (const [width, height, theme, lang] of [
+      [1280, 800, 'light', 'zh-CN'],
+      [1280, 800, 'dark', 'en'],
+      [900, 700, 'light', 'en'],
+    ]) {
+      await step(`截图和文字检查 ${width} ${lang}`, async () => {
+        await page.viewport(width, height)
+        await page.fresh('#/edit/p-weekend/w2', { lang, theme })
+        await page.key('e', { ctrl: true })
+        await ready()
+        await look('dialog', lang, theme, width)
+        await page.eval(`window.__shimmer.backend.exportFreeBytes = 1e6, window.__shimmer.exports.update({ format: 'tiff', bitDepth: 16, colorSpace: 'proPhotoRgb', metadata: 'all', size: { mode: 'percent', value: 150, enlarge: false }, nameTemplate: '{date}-{name}-{seq}' }), true`)
+        await page.waitFor('window.__shimmer.exports.state.dialog.estimate.freeBytes === 1e6')
+        await look('dialog-all', lang, theme, width)
+        await page.key('Escape')
+        await page.waitFor('!window.__shimmer.exports.state.dialog')
+        const item = { projectId: 'p-weekend', photoId: 'w1', fileName: 'DSC_0001_很长的文件名_a_very_long_file_name_for_checking.NEF' }
+        const job = { total: 24, succeeded: 7, failures: [], current: item, progress: 0.31, unrecorded: 0 }
+        const reasons = ['cancelled', 'originalMissing', 'cannotOpen', 'editsUnreadable', 'noSpace', 'permissionDenied', 'offline', 'timeout', 'folderMissing', 'badPath', 'tooLarge', 'formatUnavailable', 'outOfMemory', 'other', 'someFutureReason']
+        const send = (s) => page.eval(`window.__shimmer.backend.setExportStatus(${JSON.stringify(s)}), true`)
+        await send({ ...job, id: 101, phase: 'running' })
+        await send({ ...job, id: 102, phase: 'waiting', succeeded: 0, progress: 0, current: null })
+        await look('bar-running', lang, theme, width)
+        await send({ ...job, id: 101, phase: 'finished', current: null, progress: 1, unrecorded: 2, succeeded: 9, failures: reasons.map((reason) => ({ ...item, reason })) })
+        await send({ ...job, id: 102, phase: 'cancelled', current: null })
+        await look('bar-finished', lang, theme, width)
+        await page.eval(`document.querySelector('.export-row .btn').click(), true`)
+        await look('failures', lang, theme, width)
+      })
+    }
+    // 只用键盘走一遍
+    await page.viewport(1280, 800)
+    await page.fresh('#/grid/p-weekend', { lang: 'zh-CN', theme: 'light' })
+    await step('Ctrl+A 全选，Ctrl+E 打开导出窗口', async () => {
+      await page.eval(`document.querySelector('.grid').focus(), true`)
+      await page.key('a', { ctrl: true })
+      await page.key('e', { ctrl: true })
+      await ready()
+      const n = await ex('d.photos.length')
+      if (n < 5) throw new Error(`只有 ${n} 张`)
+      return n
+    })
+    await step('Tab 走完窗口里的每一项，焦点都看得见；方向键换格式', async () => {
+      const first = await page.eval(FOCUS_INFO)
+      const seen = new Set()
+      for (let i = 0; i < 24; i++) {
+        const f = await page.eval(FOCUS_INFO)
+        focusLog.push(f)
+        const inside = await page.eval(`!!document.activeElement.closest('dialog')`)
+        if (f.tag !== 'body' && !inside) throw new Error(`焦点跑到窗口外：${f.label}`)
+        seen.add(f.label)
+        if (f.label === 'PNG') await page.key('ArrowRight')
+        if (f.label === '开始导出') break
+        await page.key('Tab')
+      }
+      if ((await ex('d.settings.format')) !== 'tiff') throw new Error('方向键没有换格式')
+      if (!seen.has('开始导出')) throw new Error(`走不到“开始导出”：${[...seen]}`)
+      return { first: first.label, stops: [...seen] }
+    })
+    await step('回车开始；导出时还能打星；做完看到结果', async () => {
+      await page.eval('window.__shimmer.backend.latency = 0.2, true')
+      await page.key('Enter')
+      await page.waitFor('window.__shimmer.exports.state.jobs.length === 1')
+      await page.waitFor(`!document.querySelector('dialog[open]')`)
+      focusLog.push(await page.eval(FOCUS_INFO))
+      await page.key('4')
+      const rated = await ex('[app.photo(app.state.project.selected).rating, jobs[0].phase]')
+      if (rated[0] !== 4 || !['waiting', 'running'].includes(rated[1])) throw new Error(`${rated}`)
+      await page.waitFor(`window.__shimmer.exports.state.jobs[0].phase === 'finished'`, 20000)
+      return ex('[jobs[0].succeeded, jobs[0].failures.length]')
+    })
+    await step('Tab 到进度条，收起结果', async () => {
+      for (let i = 0; i < 40; i++) {
+        await page.key('Tab')
+        focusLog.push(await page.eval(FOCUS_INFO))
+        if (await page.eval(`!!document.activeElement.closest('.export-bar') && document.activeElement.matches('.icon-btn')`)) break
+      }
+      await page.key('Enter')
+      if ((await ex('jobs.length')) !== 0) throw new Error('没有收起')
+    })
+    await step('Ctrl 点、Shift 点多选，Esc 先取消多选', async () => {
+      const ids = await page.eval(`[...document.querySelectorAll('.cell[data-photo]:not(.is-other)')].slice(0, 4).map((c) => c.dataset.photo)`)
+      const click = async (id, modifiers) => {
+        const p = await page.at(`[data-photo="${id}"] .thumb`)
+        await page.mouse('mousePressed', p, { modifiers })
+        await page.mouse('mouseReleased', p, { modifiers })
+      }
+      await click(ids[0], 0)
+      await click(ids[2], 2)
+      const two = await ex('app.state.project.multi.length')
+      await click(ids[3], 8)
+      const range = await ex('[...app.state.project.multi]')
+      const label = await page.eval(`document.querySelector('.export-button').textContent`)
+      await page.shot(path.join(dir, 'multi-zh-CN-light-1280.png'))
+      await page.key('Escape')
+      const after = await ex('[app.state.project.multi.length, app.state.route.name]')
+      if (two !== 2 || range.length !== 2 || label !== '导出 2 张' || after[0] !== 0 || after[1] !== 'grid') throw new Error(JSON.stringify({ two, range, label, after }))
+      return label
+    })
+  } catch {
+    /* 失败的步骤已经记下 */
+  }
+  const invisible = focusLog.filter((f) => !f.visible)
+  report.export = { steps, audits, invisibleFocus: invisible, pass: steps.length === 8 && steps.every((s) => s.pass) && audits.length === 0 && invisible.length === 0 }
+}
+
 async function taskPerf(page, report) {
   await page.viewport(1600, 1000)
   await page.fresh('#/grid/p-family', { lang: 'zh-CN', theme: 'dark' })
@@ -959,6 +1090,7 @@ try {
   if (tasks.includes('keyboard')) await taskFolders(page, report)
   if (tasks.includes('keyboard')) await taskHome(page, report)
   if (tasks.includes('editor')) await taskEditor(page, report, errors)
+  if (tasks.includes('export')) await taskExport(page, report)
   if (tasks.includes('perf')) await taskPerf(page, report)
   if (tasks.includes('mock')) await taskMock(page, report)
 } finally {
@@ -971,6 +1103,6 @@ try {
   await sleep(500)
   await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }).catch(() => {})
 }
-const failed = [report.text && !report.text.pass && 'text', report.keyboard && !report.keyboard.pass && 'keyboard', report.folders && !report.folders.pass && 'folders', report.home && !report.home.pass && 'home', report.editor && !report.editor.pass && 'editor', errors.length && 'page-errors'].filter(Boolean)
-console.log(JSON.stringify({ out: OUT, text: report.text?.pass, cjk: report.text?.cjkResidue.length, overflow: report.text?.overflow.length, keyboard: report.keyboard?.pass, folders: report.folders?.pass, home: report.home?.pass, editor: report.editor?.pass, idle: report.perf?.idle, perf: report.perf?.passes?.map((p) => ({ p95: p.p95, cells: p.maxCells, heap: p.after.heapMB })), uiOnly: report.perf?.uiOnly?.map((p) => ({ p50: p.p50, p95: p.p95, worst: p.worst })), pageErrors: errors.length }, null, 1))
+const failed = [report.text && !report.text.pass && 'text', report.keyboard && !report.keyboard.pass && 'keyboard', report.folders && !report.folders.pass && 'folders', report.home && !report.home.pass && 'home', report.editor && !report.editor.pass && 'editor', report.export && !report.export.pass && 'export', errors.length && 'page-errors'].filter(Boolean)
+console.log(JSON.stringify({ out: OUT, text: report.text?.pass, cjk: report.text?.cjkResidue.length, overflow: report.text?.overflow.length, keyboard: report.keyboard?.pass, folders: report.folders?.pass, home: report.home?.pass, editor: report.editor?.pass, export: report.export?.pass, idle: report.perf?.idle, perf: report.perf?.passes?.map((p) => ({ p95: p.p95, cells: p.maxCells, heap: p.after.heapMB })), uiOnly: report.perf?.uiOnly?.map((p) => ({ p50: p.p50, p95: p.p95, worst: p.worst })), pageErrors: errors.length }, null, 1))
 process.exit(failed.length ? 1 : 0)

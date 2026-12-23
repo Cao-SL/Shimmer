@@ -4,6 +4,7 @@
 //   （contract/shimmer-contract.ts，生成的，不手改）。外壳入口是 Tauri 命令 edit_command。
 // - view：实时预览（N06 的平台层预览显示，不走通用操作接口，见 CORE-契约与通用接口 3.3）。
 // - project：N07 提供的项目命令和事件（打开文件夹、扫描、星级旗标、修法、缩略图）。
+// - export：导出（IO-20261216-03）：默认位置、估算、排队、进展。
 // - app：本机设置的读写、项目存放位置、缓存、渲染器状态。设置的格式由界面定（src/model/settings.ts）。
 //
 // 两个实现：tauri/ 调用外壳命令（应用里用），fake/ 是假数据（浏览器里开发、自动测试和截图用）。
@@ -20,6 +21,7 @@ import type {
   SaveStateEvent,
   ScanEvent,
 } from '../contract/project.ts'
+import type { ExportEstimate, ExportInfo, ExportPick, ExportSettings, ExportStatus, ExportTarget } from '../contract/export.ts'
 import type { Command, Rect, Reply } from '../contract/shimmer-contract.ts'
 
 /** 一份编辑文档：哪张照片的哪种修法 */
@@ -103,6 +105,24 @@ export interface ProjectApi {
   onSaveState(listener: (e: SaveStateEvent) => void): () => void
 }
 
+export interface ExportApi {
+  /** 打开导出窗口时要的：上一次导出到的位置（第一次是默认位置），现在能用的格式 */
+  info(): Promise<ExportInfo>
+  /** 选导出到哪个文件夹；用户取消时为 null */
+  pickFolder(from: string): Promise<ExportTarget | null>
+  /** 估算一共多大、放不放得下 */
+  estimate(projectId: string, photoIds: readonly string[], settings: ExportSettings, target: string): Promise<ExportEstimate>
+  /** 加进导出队列。today 是本地日期 YYYYMMDD */
+  start(projectId: string, photos: readonly ExportPick[], settings: ExportSettings, target: string, today: string): Promise<ExportStatus>
+  cancel(id: number): Promise<void>
+  /** 界面收起了这一批的结果 */
+  dismiss(id: number): Promise<void>
+  /** 在资源管理器或访达里显示最后导出的文件 */
+  reveal(id: number): Promise<void>
+  /** 进展；开始监听时，已经在队列里的各通知一次 */
+  onStatus(listener: (s: ExportStatus) => void): () => void
+}
+
 export interface AppApi {
   /** 本机设置；还没有设置文件时为 null */
   loadSettings(): Promise<unknown>
@@ -124,5 +144,6 @@ export interface Backend {
   readonly core: CoreApi
   readonly view: ViewApi
   readonly project: ProjectApi
+  readonly export: ExportApi
   readonly app: AppApi
 }

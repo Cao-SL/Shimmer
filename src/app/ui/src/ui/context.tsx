@@ -4,12 +4,14 @@ import type { Translate } from '../i18n.ts'
 import type { Locale } from '../locale.ts'
 import type { AppModel, AppState } from '../model/app.ts'
 import type { EditorModel, EditorState } from '../model/editor.ts'
+import type { ExportModel, ExportState } from '../model/export.ts'
 import type { Store } from '../model/store.ts'
 import type { ThumbLoader } from '../model/thumbs.ts'
 
 export interface Services {
   readonly app: AppModel
   readonly editor: EditorModel
+  readonly exports: ExportModel
   readonly thumbs: ThumbLoader
   readonly t: Translate
   readonly locale: Locale
@@ -37,4 +39,8 @@ export function useApp<T>(select: (s: AppState) => T): T {
 
 export function useEditor<T>(select: (s: EditorState) => T): T {
   return useSlice(useServices().editor.store, select)
+}
+
+export function useExport<T>(select: (s: ExportState) => T): T {
+  return useSlice(useServices().exports.store, select)
 }

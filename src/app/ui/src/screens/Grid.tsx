@@ -2,22 +2,25 @@
 // 视频和不支持的文件只显示文件名，可以隐藏；离线、打不开、内容被替换的照片有标记。
 // 子文件夹排在照片前面，双击或回车进入；从上一层来的可以用工具栏的返回按钮或 Esc 回去（变更单 1）。
 // 自己做虚拟滚动：只画看得见的几行，一万张也只有几十个单元格（V8）。
-// 键盘：方向键、Home/End、PageUp/PageDown 移动，回车打开，0～5 打星，P/X/U 旗标，Esc 回上一层（讨论稿 UI-01 5.7）。
-import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react'
+// 多选只用来导出：Ctrl（⌘）点、Shift 点、Shift+方向键、Ctrl+A；打星和旗标仍只对当前这一张（IO-20261216-03）。
+// 键盘：方向键、Home/End、PageUp/PageDown 移动，回车打开，0～5 打星，P/X/U 旗标，Esc 先取消多选、再回上一层（讨论稿 UI-01 5.7）。
+import { type CSSProperties, type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from 'react'
 import type { FolderItem, PhotoItem, PhotoFlag } from '../contract/project.ts'
 import { filterSort, gridLayout, moveIndex, sortFolders, visibleRows } from '../model/grid.ts'
 import { type FlagFilter, type SortKey, THUMB_SIZES } from '../model/settings.ts'
+import { shortcutById, shortcutText } from '../shortcuts.ts'
 import { Banner, Button, EmptyState, FlagView, IconButton, Select, Spinner, Stars, cx } from '../ui/controls.tsx'
 import { useApp, useServices } from '../ui/context.tsx'
 import { tokenPx, useElementSize, useShortcuts } from '../ui/hooks.ts'
 import { Icon } from '../ui/icons.tsx'
 import { errorText } from '../ui/notices.tsx'
+import { ExportButton } from './Export.tsx'
 import { Thumb } from '../ui/Thumb.tsx'
 
 type GridItem = FolderItem | PhotoItem
 
 export function GridScreen({ projectId }: { projectId: string }) {
-  const { app, t, locale } = useServices()
+  const { app, exports, t, mac, locale } = useServices()
   const project = useApp((s) => (s.project?.summary.id === projectId && !s.project.closed ? s.project : null))
   const opening = useApp((s) => s.opening)
   const prefs = useApp((s) => s.settings.grid)
@@ -27,9 +30,16 @@ export function GridScreen({ projectId }: { projectId: string }) {
   const total = project?.photos.length ?? 0
   const parent = project?.parent ?? null
 
+  // 筛掉的不导出：只算现在看得见的
+  const picks = useMemo(() => app.exportPicks(photos), [app, photos, project?.selected, project?.multi])
+  const doExport = () => void exports.open(projectId, picks)
+
   useShortcuts('grid', (id) => {
-    if (id !== 'upFolder' || !parent) return false
-    void app.openParent()
+    if (id === 'export') doExport()
+    else if (id === 'selectAll') app.selectAll(photos.filter((p) => p.kind === 'photo').map((p) => p.id))
+    else if (id === 'upFolder' && project?.multi.length) app.select(project.selected)
+    else if (id === 'upFolder' && parent) void app.openParent()
+    else return false
   })
 
   if (!project) {
@@ -110,6 +120,7 @@ export function GridScreen({ projectId }: { projectId: string }) {
           style={{ '--fill-from': '0%', '--fill-to': `${((prefs.thumbSize - THUMB_SIZES.min) / (THUMB_SIZES.max - THUMB_SIZES.min)) * 100}%` } as CSSProperties}
           onChange={(e) => app.updateGrid({ thumbSize: Number(e.currentTarget.value) })}
         />
+        <ExportButton count={picks.length} shortcut={shortcutText(shortcutById('export'), mac)} onClick={doExport} />
       </header>
       {project.readOnly && (
         <Banner tone="warning" icon={<Icon.lock />}>
@@ -177,7 +188,7 @@ export function GridScreen({ projectId }: { projectId: string }) {
           />
         </div>
       ) : (
-        <PhotoGrid projectId={projectId} items={items} selected={project.selected} readOnly={!!project.readOnly} onOpen={open} />
+        <PhotoGrid projectId={projectId} items={items} selected={project.selected} multi={project.multi} readOnly={!!project.readOnly} onOpen={open} />
       )}
     </section>
   )
@@ -190,16 +201,18 @@ function PhotoGrid({
   projectId,
   items,
   selected,
+  multi,
   readOnly,
   onOpen,
 }: {
   projectId: string
   items: readonly GridItem[]
   selected: string | null
+  multi: readonly string[]
   readOnly: boolean
   onOpen: (item: GridItem) => void
 }) {
-  const { app, t } = useServices()
+  const { app, t, mac } = useServices()
   const thumbSize = useApp((s) => s.settings.grid.thumbSize)
   const scroller = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLDivElement>(null)
@@ -245,6 +258,15 @@ function PhotoGrid({
   }, [app, projectId, empty])
 
   const current = index >= 0 ? items[index] : undefined
+  const chosen = useMemo(() => new Set(multi), [multi])
+  const order = useMemo(() => items.filter((p) => p.kind === 'photo').map((p) => p.id), [items])
+  /** 点一格：带 Ctrl（⌘）加减，带 Shift 选一段；文件夹只能单选 */
+  const pick = (p: GridItem, e: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => {
+    if (p.kind !== 'photo') app.select(p.id)
+    else if (e.shiftKey) app.selectTo(p.id, order)
+    else if (mac ? e.metaKey : e.ctrlKey) app.toggleSelected(p.id)
+    else app.select(p.id)
+  }
   const mark = (p: GridItem | undefined, f: (p: PhotoItem) => void) => {
     if (p && p.kind === 'photo') f(p)
   }
@@ -271,7 +293,7 @@ function PhotoGrid({
         ref={list}
         role="listbox"
         aria-label={t('grid.label')}
-        aria-multiselectable="false"
+        aria-multiselectable="true"
         aria-activedescendant={current ? cellId(current.id) : undefined}
         tabIndex={0}
         className="grid"
@@ -287,7 +309,7 @@ function PhotoGrid({
           if (next !== index || ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(e.key)) {
             if (next === index && index >= 0) return
             e.preventDefault()
-            if (next >= 0) app.select(items[next]!.id)
+            if (next >= 0) pick(items[next]!, { ctrlKey: false, metaKey: false, shiftKey: e.shiftKey })
           }
         }}
         onFocus={() => {
@@ -297,12 +319,13 @@ function PhotoGrid({
         {Array.from({ length: Math.max(0, last - first + 1) }, (_, r) => first + r).flatMap((row) =>
           items.slice(row * layout.columns, (row + 1) * layout.columns).map((p, c) => {
             const common = {
-              selected: p.id === selected,
+              selected: chosen.size ? chosen.has(p.id) : p.id === selected,
+              current: p.id === selected,
               style: {
                 transform: `translate(${c * (layout.cellWidth + metrics.gap)}px, ${row * layout.rowHeight}px)`,
                 width: layout.cellWidth,
               },
-              onSelect: () => app.select(p.id),
+              onSelect: (e: ReactPointerEvent) => pick(p, e),
               onOpen: () => onOpen(p),
             }
             return p.kind === 'folder' ? (
@@ -317,7 +340,7 @@ function PhotoGrid({
   )
 }
 
-function FolderCell({ folder, selected, style, onSelect, onOpen }: { folder: FolderItem; selected: boolean; style: CSSProperties; onSelect: () => void; onOpen: () => void }) {
+function FolderCell({ folder, selected, current, style, onSelect, onOpen }: { folder: FolderItem; selected: boolean; current: boolean; style: CSSProperties; onSelect: (e: ReactPointerEvent) => void; onOpen: () => void }) {
   const { t } = useServices()
   return (
     <div
@@ -325,7 +348,7 @@ function FolderCell({ folder, selected, style, onSelect, onOpen }: { folder: Fol
       role="option"
       aria-selected={selected}
       aria-label={`${folder.name}, ${t('grid.folder')}`}
-      className={cx('cell', 'is-folder', selected && 'is-selected')}
+      className={cx('cell', 'is-folder', selected && 'is-selected', current && 'is-current')}
       style={style}
       data-user-attr=""
       onPointerDown={onSelect}
@@ -352,6 +375,7 @@ function Cell({
   photo,
   edge,
   selected,
+  current,
   readOnly,
   style,
   onSelect,
@@ -361,9 +385,10 @@ function Cell({
   photo: PhotoItem
   edge: number
   selected: boolean
+  current: boolean
   readOnly: boolean
   style: CSSProperties
-  onSelect: () => void
+  onSelect: (e: ReactPointerEvent) => void
   onOpen: () => void
 }) {
   const { app, t } = useServices()
@@ -383,7 +408,7 @@ function Cell({
       role="option"
       aria-selected={selected}
       aria-label={[photo.fileName, kindLabel, status?.text].filter(Boolean).join(', ')}
-      className={cx('cell', selected && 'is-selected', !isPhoto && 'is-other')}
+      className={cx('cell', selected && 'is-selected', current && 'is-current', !isPhoto && 'is-other')}
       style={style}
       data-photo={photo.id}
       data-user-attr=""

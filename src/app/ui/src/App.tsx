@@ -10,9 +10,11 @@ import { type Translate, translator } from './i18n.ts'
 import { pickLocale } from './locale.ts'
 import { AppModel, type Route } from './model/app.ts'
 import { EditorModel } from './model/editor.ts'
+import { ExportModel } from './model/export.ts'
 import { ThumbLoader } from './model/thumbs.ts'
 import { type AppInfo, appInfo, inShell, isMac, logError, windowReady } from './platform.ts'
 import { EditorScreen } from './screens/Editor.tsx'
+import { ExportBar, ExportDialog } from './screens/Export.tsx'
 import { GridScreen } from './screens/Grid.tsx'
 import { HomeScreen } from './screens/Home.tsx'
 import { SettingsScreen } from './screens/Settings.tsx'
@@ -69,7 +71,7 @@ export function hashToRoute(hash: string): Route {
 declare global {
   interface Window {
     /** 给自动测试用（截图、键盘、错误注入），只在假后端时存在 */
-    __shimmer?: { backend: Backend; app: AppModel; editor: EditorModel; thumbs: ThumbLoader }
+    __shimmer?: { backend: Backend; app: AppModel; editor: EditorModel; exports: ExportModel; thumbs: ThumbLoader }
   }
 }
 
@@ -79,6 +81,7 @@ const dialogTexts = (t: Translate): DialogTexts => ({
   pickPhotos: t('dialog.pickPhotos'),
   photoFilter: t('open.filterName'),
   pickProjectsLocation: t('dialog.pickProjectsLocation'),
+  pickExportFolder: t('dialog.pickExportFolder'),
 })
 
 function Shell({ info }: { info: AppInfo | null }) {
@@ -88,9 +91,10 @@ function Shell({ info }: { info: AppInfo | null }) {
     const backend: Backend = inShell ? new TauriBackend(() => texts.current) : new FakeBackend({ storage: window.localStorage })
     const app = new AppModel(backend)
     const editor = new EditorModel(app)
+    const exports = new ExportModel(app)
     const thumbs = new ThumbLoader(backend.project)
-    if (backend.kind === 'fake') window.__shimmer = { backend, app, editor, thumbs }
-    return { app, editor, thumbs }
+    if (backend.kind === 'fake') window.__shimmer = { backend, app, editor, exports, thumbs }
+    return { app, editor, exports, thumbs }
   })
   const { app } = models
   const ready = useApp2(app, (s) => s.ready)
@@ -123,9 +127,10 @@ function Shell({ info }: { info: AppInfo | null }) {
       window.removeEventListener('hashchange', onHash)
       unsub()
       offClose()
+      models.exports.dispose()
       app.dispose()
     }
-  }, [app])
+  }, [app, models])
 
   useLayoutEffect(() => {
     texts.current = dialogTexts(services.t)
@@ -161,7 +166,15 @@ function Shell({ info }: { info: AppInfo | null }) {
 
   return (
     <ServicesContext.Provider value={services}>
-      {ready ? <Routes info={info} /> : null}
+      {ready ? (
+        <div className="frame">
+          <div className="frame-page">
+            <Routes info={info} />
+          </div>
+          <ExportBar />
+          <ExportDialog />
+        </div>
+      ) : null}
       <Notices />
     </ServicesContext.Provider>
   )

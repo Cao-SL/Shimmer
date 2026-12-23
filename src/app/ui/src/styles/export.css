@@ -1,0 +1,182 @@
+/* 导出：导出窗口、窗口底部的进度条（IO-20261216-03）。只用设计 token */
+
+/* 整个窗口：页面在上，进度条占下面一行 */
+.frame {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.frame-page {
+  flex: 1;
+  min-height: 0;
+}
+
+.export-button {
+  flex: none;
+}
+
+/* ---------- 导出窗口 ---------- */
+.export-dialog {
+  width: min(calc(var(--size-modal) * 1.25), calc(100vw - var(--space-6)));
+  max-height: calc(100vh - var(--space-6));
+}
+
+.export-dialog .dialog-body {
+  overflow: auto;
+  min-height: 0;
+  margin: 0 calc(var(--space-2) * -1);
+  padding: var(--space-1) var(--space-2);
+  color: var(--color-text-primary);
+}
+
+.export-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.export-dialog .banner {
+  flex: 1 0 100%;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: var(--radius-md);
+}
+
+.xrow {
+  display: grid;
+  grid-template-columns: var(--size-label-wide) minmax(0, 1fr);
+  gap: var(--space-2);
+}
+
+.xrow-label {
+  color: var(--color-text-secondary);
+  line-height: var(--size-control);
+}
+
+.xrow-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.xrow-control {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--size-control);
+  min-width: 0;
+}
+
+.xrow-control > .field {
+  flex: 1 1 var(--size-card-min);
+  width: auto;
+}
+
+.xrow-control > .srow-value {
+  flex: 1;
+}
+
+.xrow-control > .export-number {
+  flex: none;
+  width: calc(var(--size-value) + var(--space-4));
+}
+
+.export-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.export-form .is-invalid {
+  color: var(--color-danger);
+}
+
+.export-form .field[aria-invalid='true'] {
+  border-color: var(--color-danger);
+}
+
+.export-dialog .dialog-actions {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.export-estimate {
+  flex: 1;
+  min-width: 0;
+}
+
+/* ---------- 进度条 ---------- */
+.export-bar {
+  flex: none;
+  max-height: calc((var(--size-control) + var(--space-2)) * 4);
+  overflow: auto;
+  border-top: var(--border-width) solid var(--color-border-subtle);
+  background: var(--color-surface-panel);
+}
+
+.export-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: calc(var(--size-control) + var(--space-2));
+  padding: 0 var(--space-4);
+}
+
+.export-row > .icon {
+  color: var(--color-text-secondary);
+}
+
+.export-row-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.export-row-name {
+  flex: 0 1 var(--size-modal);
+}
+
+.progress {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: 1;
+  min-width: var(--size-value);
+  height: var(--space-1);
+  margin-left: auto;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: var(--color-track);
+  overflow: hidden;
+}
+
+.progress::-webkit-progress-bar {
+  background: var(--color-track);
+}
+
+.progress::-webkit-progress-value {
+  background: var(--color-accent);
+}
+
+/* 提示条让开进度条 */
+.frame:has(.export-bar) ~ .toasts {
+  bottom: calc(var(--space-6) + var(--size-control) + var(--space-2));
+}
+
+.export-failures {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: calc(var(--size-card-min) * 2);
+  overflow: auto;
+}
+
+.export-failures li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: var(--space-3);
+  padding: var(--space-1) 0;
+  border-top: var(--border-width) solid var(--color-border-subtle);
+}

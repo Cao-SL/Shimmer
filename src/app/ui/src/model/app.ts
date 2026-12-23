@@ -2,6 +2,7 @@
 // 只通过 Backend 接口取数据和改数据（V7）；不引用 React 和文字资源，方便 node --test 测"出错后界面还能用"（V10）。
 import { type EngineInfo, type FolderItem, folderId, type OpenedProject, type PhotoFlag, type PhotoItem, type ProjectSummary } from '../contract/project.ts'
 import { type ShimmerError, toShimmerError } from '../contract/errors.ts'
+import type { ExportPick, ExportSettings } from '../contract/export.ts'
 import type { Backend, ScanHandle } from '../backend/api.ts'
 import type { MessageKey } from '../i18n.ts'
 import {
@@ -56,6 +57,8 @@ export interface ProjectView {
   readonly parent: string | null
   /** 网格里当前选中的照片或子文件夹 */
   readonly selected: string | null
+  /** 网格里多选的照片；只选了一张（selected）时是空的 */
+  readonly multi: readonly string[]
   /** 回了首页：后端已经关掉它（放掉项目锁），这里只留着给侧栏显示；再进去时重新打开 */
   readonly closed: boolean
 }
@@ -90,7 +93,7 @@ interface Unwritten {
 
 export class AppModel {
   readonly store: Store<AppState>
-  private loaded: Pick<LoadedSettings, 'raw' | 'keepRaw'> = { raw: {}, keepRaw: [] }
+  private loaded: Pick<LoadedSettings, 'raw' | 'keepRaw' | 'locked'> = { raw: {}, keepRaw: [], locked: [] }
   private scanHandle: ScanHandle | null = null
   /** 第几次扫描；重新扫描后，上一次迟到的结果作废 */
   private scanSeq = 0
@@ -111,6 +114,8 @@ export class AppModel {
   private readonly writes = new Map<string, Promise<void>>()
   private readonly unwritten = new Map<string, Unwritten>()
   private gridFocus = false
+  /** Shift 选一段时的起点 */
+  private anchor: string | null = null
   private readonly unsubscribe: (() => void)[] = []
 
   readonly backend: Backend
@@ -234,12 +239,22 @@ export class AppModel {
 
   /** 设置文件坏了或来自新版本时，用户明确要求恢复默认后才写 */
   resetSettings() {
-    this.loaded = { raw: {}, keepRaw: [] }
+    this.loaded = { raw: {}, keepRaw: [], locked: [] }
     this.store.set({ settings: DEFAULT_SETTINGS, settingsReadOnly: false, settingsProblem: null })
     this.store.set((s) => ({ notices: s.notices.filter((n) => !n.key.startsWith('notice.settings')) }))
     this.scheduleSave()
     // 最近项目也回到空的，首页和侧栏跟着清掉
     void this.refreshRecent()
+  }
+
+  /** 存着的导出设置来自更新的版本：不写回，这次改的只在内存里 */
+  get exportSettingsNewer(): boolean {
+    return this.loaded.locked.includes('export')
+  }
+
+  /** 记住这一次的导出设置，下次从它开始 */
+  rememberExport(settings: ExportSettings) {
+    this.updateSettings({ export: settings })
   }
 
   private scheduleSave() {
@@ -464,7 +479,7 @@ export class AppModel {
     if (previous && !previous.closed && previous.summary.id !== summary.id) void this.release(previous.summary.id)
     // 回了首页又进来：接着选中原来那一张
     const keep = previous?.closed && previous.summary.id === summary.id ? previous.selected : null
-    this.store.set({ project: { summary, readOnly, photos: [], folders: [], parent, scan: 'scanning', scanError: null, selected: selected ?? keep, closed: false } })
+    this.store.set({ project: { summary, readOnly, photos: [], folders: [], parent, scan: 'scanning', scanError: null, selected: selected ?? keep, multi: [], closed: false } })
     if (readOnly === 'locked') this.notify('warning', 'notice.projectLocked')
     if (readOnly === 'newer-version') this.notify('warning', 'notice.projectNewer')
     this.scan(summary.id)
@@ -473,7 +488,7 @@ export class AppModel {
   rescan() {
     const p = this.state.project
     if (!p || p.closed) return
-    this.store.set({ project: { ...p, photos: [], folders: [], scan: 'scanning', scanError: null } })
+    this.store.set({ project: { ...p, photos: [], folders: [], multi: [], scan: 'scanning', scanError: null } })
     this.scan(p.summary.id)
   }
 
@@ -532,10 +547,50 @@ export class AppModel {
 
   // ---------- 照片 ----------
 
-  /** 选中网格里的一张照片或一个子文件夹 */
+  /** 选中网格里的一张照片或一个子文件夹，原来的多选取消 */
   select(id: string | null) {
     const p = this.state.project
-    if (p && p.selected !== id) this.store.set({ project: { ...p, selected: id } })
+    this.anchor = id
+    if (p && (p.selected !== id || p.multi.length)) this.store.set({ project: { ...p, selected: id, multi: [] } })
+  }
+
+  /** Ctrl（⌘）点一张：加进多选，已经在里面的去掉 */
+  toggleSelected(id: string) {
+    const p = this.state.project
+    if (!p) return
+    const now = p.multi.length ? p.multi : p.selected && this.photo(p.selected)?.kind === 'photo' ? [p.selected] : []
+    const multi = now.includes(id) ? now.filter((x) => x !== id) : [...now, id]
+    this.anchor = id
+    this.store.set({ project: { ...p, selected: id, multi } })
+  }
+
+  /** Shift：从起点选到这一张。`order` 是网格里照片的先后，只含照片 */
+  selectTo(id: string, order: readonly string[]) {
+    const p = this.state.project
+    if (!p) return
+    const to = order.indexOf(id)
+    const from = this.anchor === null ? to : order.indexOf(this.anchor)
+    if (to < 0 || from < 0) {
+      this.select(id)
+      return
+    }
+    this.store.set({ project: { ...p, selected: id, multi: order.slice(Math.min(from, to), Math.max(from, to) + 1) } })
+  }
+
+  selectAll(order: readonly string[]) {
+    const p = this.state.project
+    if (!p || !order.length) return
+    const selected = p.selected && order.includes(p.selected) ? p.selected : order[0]!
+    this.anchor = selected
+    this.store.set({ project: { ...p, selected, multi: order } })
+  }
+
+  /** 要导出的：多选的，没有多选就是当前这一张；`shown` 是网格现在显示的照片，筛掉的不算 */
+  exportPicks(shown: readonly PhotoItem[]): ExportPick[] {
+    const p = this.state.project
+    if (!p) return []
+    const want = new Set(p.multi.length ? p.multi : p.selected ? [p.selected] : [])
+    return shown.filter((x) => x.kind === 'photo' && want.has(x.id)).map((x) => ({ photoId: x.id, variantId: x.activeVariant }))
   }
 
   photo(photoId: string): PhotoItem | undefined {

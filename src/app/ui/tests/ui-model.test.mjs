@@ -6,6 +6,7 @@ import { FakeBackend, FAULT_TARGETS } from '../src/backend/fake/index.ts'
 import { ALL_ERROR_CODES, BackendError } from '../src/contract/errors.ts'
 import { AppModel } from '../src/model/app.ts'
 import { EditorModel } from '../src/model/editor.ts'
+import { ExportModel } from '../src/model/export.ts'
 import { filterSort, gridLayout, moveIndex, sortFolders, visibleRows } from '../src/model/grid.ts'
 import { clampParam, formatParam, isEdited, parseParam, panelSpecs } from '../src/model/params.ts'
 import { DEFAULT_SETTINGS, RECENT_LIMIT, parseSettings, serializeSettings, touchRecent } from '../src/model/settings.ts'
@@ -827,6 +828,55 @@ const FLOWS = {
     async recover(ctx) {
       const f = await ctx.loader.load({ projectId: 'p-weekend', photoId: 'w1', variantId: null, edge: 64, version: 0 }).promise
       assert.ok(f.width > 0)
+    },
+  },
+  'export.info': {
+    async before(ctx) {
+      await openWeekend(ctx.app)
+      ctx.ex = new ExportModel(ctx.app)
+    },
+    async run({ ex }) {
+      await ex.open('p-weekend', [{ photoId: 'w1', variantId: 'v1' }])
+    },
+    // 错误写在导出窗口里，窗口不消失；关掉重开再试
+    seen: ({ ex }, code) => ex.state.dialog?.error?.code === code,
+    async recover({ ex }) {
+      ex.close()
+      await ex.open('p-weekend', [{ photoId: 'w1', variantId: 'v1' }])
+      assert.ok(ex.state.dialog.info && !ex.state.dialog.error)
+      ex.dispose()
+    },
+  },
+  'export.pick': {
+    async before(ctx) {
+      await FLOWS['export.start'].before(ctx)
+    },
+    async run({ ex }) {
+      await ex.pickFolder()
+    },
+    seen: ({ ex }, code) => ex.state.dialog?.error?.code === code,
+    async recover({ ex }) {
+      await ex.pickFolder()
+      assert.equal(ex.state.dialog.info.target.token, 'fake-export:2')
+      assert.equal(ex.state.dialog.error, null)
+      ex.dispose()
+    },
+  },
+  'export.start': {
+    async before(ctx) {
+      await openWeekend(ctx.app)
+      ctx.ex = new ExportModel(ctx.app)
+      await ctx.ex.open('p-weekend', [{ photoId: 'w1', variantId: 'v1' }])
+    },
+    async run({ ex }) {
+      await ex.start()
+    },
+    seen: ({ ex }, code) => ex.state.dialog?.error?.code === code && !ex.state.dialog.starting && !ex.state.jobs.length,
+    async recover({ ex }) {
+      assert.ok(await ex.start())
+      await waitFor(() => ex.state.jobs[0]?.phase === 'finished', '导出完成')
+      assert.equal(ex.state.jobs[0].succeeded, 1)
+      ex.dispose()
     },
   },
   'app.settings': {
