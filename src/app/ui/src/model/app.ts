@@ -78,8 +78,11 @@ export interface UnsavedPrompt {
   readonly again: boolean
 }
 
-/** 整批重新关联：正在核对（total 为 0 时还在列文件），或者给用户看结果 */
-export type RelinkView = { readonly phase: 'running'; readonly done: number; readonly total: number } | { readonly phase: 'done'; readonly report: RelinkReport }
+/** 整批重新关联：正在核对（total 为 0 时还在列文件）；核对好了、等用户确认（applying：确认了，正在改）；给用户看结果 */
+export type RelinkView =
+  | { readonly phase: 'running'; readonly done: number; readonly total: number }
+  | { readonly phase: 'confirm'; readonly projectId: string; readonly report: RelinkReport; readonly applying: boolean }
+  | { readonly phase: 'done'; readonly report: RelinkReport }
 
 export interface AppState {
   readonly ready: boolean
@@ -131,6 +134,8 @@ export class AppModel {
   private scanHandle: ScanHandle | null = null
   /** 第几次扫描；重新扫描后，上一次迟到的结果作废 */
   private scanSeq = 0
+  /** 核对时用户点了取消 */
+  private relinkStopped = false
   private saveTimer: ReturnType<typeof setTimeout> | null = null
   /** 正在写的设置 */
   private saving: Promise<void> = Promise.resolve()
@@ -707,12 +712,12 @@ export class AppModel {
 
   // ---------- 整批重新关联 ----------
 
-  /** 照片文件夹改了名、挪了地方、盘符变了：选新位置，按内容自动配对。配对时能取消，取消了什么都不改 */
+  /** 照片文件夹改了名、挪了地方、盘符变了：选新位置，按内容自动配对。只核对，用户看过结果、确认了才改（confirmRelink） */
   async relinkFolder() {
     const p = this.state.project
     if (!p || p.closed || p.readOnly || this.state.relink?.phase === 'running') return
     const id = p.summary.id
-    this.store.set({ relink: null })
+    this.dismissRelink()
     let token: string | null
     try {
       token = await this.backend.project.pickFolder()
@@ -722,12 +727,28 @@ export class AppModel {
     }
     if (token === null || !this.isOpen(id) || this.state.relink) return
     this.store.set({ relink: { phase: 'running', done: 0, total: 0 } })
+    this.relinkStopped = false
     try {
-      const report = await this.backend.project.relinkFolder(id, token, (done, total) => {
+      const report = await this.backend.project.checkRelink(id, token, (done, total) => {
         if (this.state.relink?.phase === 'running') this.store.set({ relink: { phase: 'running', done, total } })
       })
+      // 点取消的时候正好核对完：照样算取消
+      if (this.relinkStopped) this.dismissRelink()
+      else this.store.set({ relink: report.matched > 0 ? { phase: 'confirm', projectId: id, report, applying: false } : { phase: 'done', report } })
+    } catch (e) {
+      this.relinkFailed(e)
+    }
+  }
+
+  /** 用户看过核对的结果，确认了：照着改，再重新扫描 */
+  async confirmRelink() {
+    const r = this.state.relink
+    if (r?.phase !== 'confirm' || r.applying) return
+    const id = r.projectId
+    this.store.set({ relink: { ...r, applying: true } })
+    try {
+      const report = await this.backend.project.applyRelink(id)
       this.store.set({ relink: { phase: 'done', report } })
-      if (!report.applied) return
       // 位置说明、名字、是不是共享目录都可能变了
       const [summary] = await this.backend.project.describe([id]).catch(() => [])
       const now = this.state.project
@@ -735,17 +756,29 @@ export class AppModel {
       if (this.isOpen(id)) this.rescan()
       void this.refreshRecent()
     } catch (e) {
-      const error = toShimmerError(e)
-      this.store.set({ relink: null })
-      if (error.code !== 'cancelled') this.notify('error', 'notice.relinkFailed', { error })
+      this.relinkFailed(e)
     }
   }
 
+  private relinkFailed(e: unknown) {
+    const error = toShimmerError(e)
+    this.store.set({ relink: null })
+    if (error.code !== 'cancelled') this.notify('error', 'notice.relinkFailed', { error })
+  }
+
+  /** 不核对了。等后端停下来，对话框才收起 */
   cancelRelink() {
+    this.relinkStopped = true
     void this.backend.project.cancelRelink().catch(() => {})
   }
 
+  /** 收起对话框；等着确认的就是不改了 */
   dismissRelink() {
+    const r = this.state.relink
+    if (r?.phase === 'confirm') {
+      if (r.applying) return
+      void this.backend.project.cancelRelink().catch(() => {})
+    }
     this.store.set({ relink: null })
   }
 

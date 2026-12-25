@@ -230,6 +230,8 @@ export class FakeBackend implements Backend {
 
   private readonly locations = new Map<string, LocationState>()
   private relinkCancelled = false
+  /** 核对好了、等着确认的 */
+  relinkReady: RelinkReport | null = null
   /** 测试用：重新关联的结果（没给的都算配上了）；停在中途直到取消 */
   relinkResult: Partial<RelinkReport> = {}
   holdRelink = false
@@ -388,7 +390,7 @@ export class FakeBackend implements Backend {
       // 只读文档、不建引擎：浏览一万张照片不能留下一万个引擎（UI-20261216-02 r12：堆内存随滚动轮数上涨的原因）
       return this.render(p, this.peekDocument(ref), FULL, w, h, 'all', false)
     },
-    relinkFolder: async (projectId: string, _token: string, onProgress: (done: number, total: number) => void): Promise<RelinkReport> => {
+    checkRelink: async (projectId: string, _token: string, onProgress: (done: number, total: number) => void): Promise<RelinkReport> => {
       await this.gate('project.open', 60)
       this.relinkCancelled = false
       const total = this.loadPhotos(this.projects.get(projectId)!).filter((p) => p.kind === 'photo').length
@@ -398,11 +400,21 @@ export class FakeBackend implements Backend {
         while (this.holdRelink && i === 1 && !this.relinkCancelled) await new Promise((r) => setTimeout(r, 5))
         if (this.relinkCancelled) throw new BackendError({ code: 'cancelled' })
       }
-      const report = { total, matched: total, changed: [], missing: [], unreadable: [], applied: true, ...this.relinkResult }
-      if (report.applied) this.setLocation(projectId, 'online')
+      const report = { total, matched: total, changed: [], missing: [], unreadable: [], ...this.relinkResult, applied: false }
+      this.relinkReady = report.matched > 0 ? report : null
       return report
     },
-    cancelRelink: async () => void (this.relinkCancelled = true),
+    applyRelink: async (projectId: string): Promise<RelinkReport> => {
+      const ready = this.relinkReady
+      if (!ready) throw new BackendError({ code: 'other' })
+      this.relinkReady = null
+      this.setLocation(projectId, 'online')
+      return { ...ready, applied: true }
+    },
+    cancelRelink: async () => {
+      this.relinkCancelled = true
+      this.relinkReady = null
+    },
     onPairs: (listener: (e: PairsEvent) => void) => {
       this.pairListeners.add(listener)
       return () => void this.pairListeners.delete(listener)

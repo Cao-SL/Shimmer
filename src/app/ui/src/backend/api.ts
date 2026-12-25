@@ -112,10 +112,13 @@ export interface ProjectApi {
   /** 缩略图：长边 edge 像素，反映这种修法当前的样子 */
   thumbnail(projectId: string, photoId: string, variantId: string | null, edge: number): Promise<PreviewFrame>
   /**
-   * 照片文件夹改了名、挪了地方或盘符变了：重新关联到 token 指的文件夹。一张都配不上、取消（抛 cancelled）时什么都不改；
-   * 改了的话要重新扫描
+   * 照片文件夹改了名、挪了地方或盘符变了：核对能不能重新关联到 token 指的文件夹。什么都不改；取消时抛 cancelled。
+   * 配上了的等用户确认，再调 applyRelink
    */
-  relinkFolder(projectId: string, token: string, onProgress: (done: number, total: number) => void): Promise<RelinkReport>
+  checkRelink(projectId: string, token: string, onProgress: (done: number, total: number) => void): Promise<RelinkReport>
+  /** 照刚才核对好的改。之后要重新扫描 */
+  applyRelink(projectId: string): Promise<RelinkReport>
+  /** 停掉正在进行的核对，或丢掉等着确认的结果 */
   cancelRelink(): Promise<void>
   /** 照片所在的位置断开、不见了或恢复了；恢复后照片的状态由 onPhotoStatus 送来 */
   onLocation(listener: (e: LocationEvent) => void): () => void

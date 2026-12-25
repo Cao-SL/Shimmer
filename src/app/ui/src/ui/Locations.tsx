@@ -59,18 +59,35 @@ function Names({ title, names }: { title: string; names: readonly string[] }) {
 export function RelinkDialog() {
   const { app, t, locale } = useServices()
   const relink = useApp((s) => s.relink)
-  const report = relink?.phase === 'done' ? relink.report : null
+  const report = relink && relink.phase !== 'running' ? relink.report : null
+  const confirm = relink?.phase === 'confirm' ? relink : null
+  const busy = !!confirm?.applying
   const n = (x: number) => x.toLocaleString(locale)
   const close = () => (report ? app.dismissRelink() : app.cancelRelink())
+  const again = (
+    <Button disabled={busy} onClick={() => void app.relinkFolder()}>
+      {t('relink.again')}
+    </Button>
+  )
   return (
     <Dialog
       open={relink !== null}
-      title={t(!report ? 'relink.running' : report.applied ? 'relink.done' : 'relink.none')}
+      title={t(!report ? 'relink.running' : confirm ? 'relink.confirm' : report.applied ? 'relink.done' : 'relink.none')}
       onClose={close}
       actions={
-        report ? (
+        confirm ? (
           <>
-            {!report.applied && <Button onClick={() => void app.relinkFolder()}>{t('relink.again')}</Button>}
+            <Button disabled={busy} onClick={close}>
+              {t('action.cancel')}
+            </Button>
+            {again}
+            <Button variant="primary" disabled={busy} onClick={() => void app.confirmRelink()}>
+              {t('relink.apply')}
+            </Button>
+          </>
+        ) : report ? (
+          <>
+            {!report.applied && again}
             <Button variant="primary" onClick={close}>
               {t('action.dismiss')}
             </Button>
@@ -88,7 +105,8 @@ export function RelinkDialog() {
       )}
       {report && (
         <div className="unsaved" data-testid="relink-report">
-          <p>{report.applied ? t('relink.matched', { n: n(report.matched), total: n(report.total) }) : t('relink.noneBody')}</p>
+          <p>{report.matched ? t(confirm ? 'relink.found' : 'relink.matched', { n: n(report.matched), total: n(report.total) }) : t('relink.noneBody')}</p>
+          {confirm && report.matched * 2 < report.total && <p>{t('relink.few')}</p>}
           <ul>
             <Names title={t('relink.changed', { n: n(report.changed.length) })} names={report.changed} />
             <Names title={t('relink.missing', { n: n(report.missing.length) })} names={report.missing} />

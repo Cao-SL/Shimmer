@@ -3,13 +3,13 @@
 #[cfg(test)]
 mod tests {
     use crate::{
-        io_cmd::Watch,
+        io_cmd::{Relinking, Watch},
         photo::{FLAT_MIDDLE, Progress, flat_tiff},
         view_cmd::tests::{TempDir, World, active, doc, expose, world_on, write_png},
     };
     use shimmer_decode::reason;
     use shimmer_io::{
-        CancelToken, Fs, FsConfig, LocationKind, LocationState, PhotoStatus,
+        Fs, FsConfig, LocationKind, LocationState, PhotoStatus,
         backend::fault::{BackendOp, Fault, FaultBackend, Rule},
         fingerprint::is_pending,
     };
@@ -358,8 +358,19 @@ mod tests {
         let to = b.w.dir.0.join("NAS").join("云南");
         std::fs::rename(b.w.dir.0.join("NAS").join("旅行"), &to).unwrap();
         let token = b.w.hub.issue_token(to.clone());
-        let r = b.w.hub.relink_folder(&b.project, &token, &CancelToken::new(), &mut |_, _| {}).unwrap();
-        assert_eq!((r.matched, r.total, r.applied), (3, 3, true));
+        let relinking = Relinking::default();
+        let paths = || b.w.hub.project(&b.project).unwrap().project_file().photos;
+        let before = paths();
+        let r = relinking.check(&b.w.hub, &b.project, &token, &mut |_, _| {}).unwrap();
+        assert_eq!((r.matched, r.total, r.applied), (3, 3, false));
+        // 不确认就是不改；别的项目拿不走
+        relinking.cancel();
+        assert!(relinking.apply(&b.w.hub, &b.project).is_err());
+        relinking.check(&b.w.hub, &b.project, &token, &mut |_, _| {}).unwrap();
+        assert!(relinking.apply(&b.w.hub, "别的项目").is_err());
+        assert!(paths() == before, "确认之前什么都不改");
+        assert!(relinking.apply(&b.w.hub, &b.project).unwrap().applied);
+        assert!(relinking.apply(&b.w.hub, &b.project).is_err(), "只改一次");
         b.w.hub.close(&b.project, false).unwrap();
         let again = serde_json::to_value(b.w.hub.open_folder(&b.w.hub.issue_token(to)).unwrap()).unwrap();
         assert_eq!(again["id"], b.project.as_str());

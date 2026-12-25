@@ -125,7 +125,7 @@ test('位置断开和恢复：一条提示、照片一起标记；恢复后自�
   assert.equal(app.state.project.location, 'online')
 })
 
-test('整批重新关联：进度、结果、重新扫描；配不上、取消、出错时都说没有改', async () => {
+test('整批重新关联：先看核对结果，确认了才改；配不上、取消、出错时都没有改', async () => {
   const { backend, app } = await setup('p-weekend')
   backend.setLocation('p-weekend', 'missing')
   const seen = []
@@ -136,7 +136,19 @@ test('整批重新关联：进度、结果、重新扫描；配不上、取消�
   backend.relinkResult = { matched: 12, changed: ['IMG_0001.CR3'], missing: ['IMG_0002.CR3'] }
   await app.relinkFolder()
   stop()
-  assert.deepEqual([app.state.relink.phase, app.state.relink.report.matched, app.state.relink.report.changed.length], ['done', 12, 1])
+  const { phase, report } = app.state.relink
+  assert.deepEqual([phase, report.matched, report.changed.length, report.applied], ['confirm', 12, 1, false])
+  assert.equal(app.state.project.location, 'missing', '还没有改')
+  app.dismissRelink()
+  assert.equal(app.state.relink, null)
+  await tick()
+  assert.equal(backend.relinkReady, null, '不确认就丢掉')
+  await app.confirmRelink()
+  assert.equal(app.state.project.location, 'missing')
+
+  await app.relinkFolder()
+  await app.confirmRelink()
+  assert.deepEqual([app.state.relink.phase, app.state.relink.report.applied], ['done', true])
   assert.ok(seen.length > 2 && seen.every((n, i) => i === 0 || n >= seen[i - 1]))
   await waitFor(() => app.state.project.scan === 'done' && app.state.project.photos.length > 0)
   assert.equal(app.state.project.location, 'online')
@@ -144,8 +156,9 @@ test('整批重新关联：进度、结果、重新扫描；配不上、取消�
   assert.equal(app.state.relink, null)
 
   backend.setLocation('p-weekend', 'missing')
-  backend.relinkResult = { matched: 0, applied: false }
+  backend.relinkResult = { matched: 0 }
   await app.relinkFolder()
+  assert.equal(app.state.relink.phase, 'done', '没有可确认的')
   assert.equal(app.state.relink.report.applied, false)
   assert.equal(app.state.project.location, 'missing')
   app.dismissRelink()
@@ -158,6 +171,17 @@ test('整批重新关联：进度、结果、重新扫描；配不上、取消�
   assert.equal(app.state.relink, null)
   assert.ok(!app.state.notices.some((n) => n.key === 'notice.relinkFailed'), '自己取消的不算出错')
   backend.holdRelink = false
+  // 点取消的时候后端正好核对完：不再问
+  backend.relinkResult = {}
+  const check = backend.project.checkRelink
+  backend.project.checkRelink = async (...args) => {
+    const r = await check(...args)
+    app.cancelRelink()
+    return r
+  }
+  await app.relinkFolder()
+  assert.deepEqual([app.state.relink, backend.relinkReady], [null, null])
+  backend.project.checkRelink = check
   backend.injectFault('project.open', 'offline')
   await app.relinkFolder()
   assert.ok(app.state.notices.some((n) => n.key === 'notice.relinkFailed' && n.error.code === 'offline'))

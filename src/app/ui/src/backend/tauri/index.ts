@@ -186,11 +186,12 @@ export class TauriBackend implements Backend {
     },
     thumbnail: async (projectId: string, photoId: string, variantId: string | null, edge: number) =>
       parseFrame(await call('view_thumbnail', { projectId, photoId, variantId, longEdge: edge })),
-    relinkFolder: (projectId: string, token: string, onProgress: (done: number, total: number) => void) => {
+    checkRelink: (projectId: string, token: string, onProgress: (done: number, total: number) => void) => {
       const progress = new Channel<{ readonly done: number; readonly total: number }>()
       progress.onmessage = (p) => onProgress(p.done, p.total)
       return call<RelinkReport>('project_relink_folder', { projectId, token, progress })
     },
+    applyRelink: (projectId: string) => call<RelinkReport>('project_relink_apply', { projectId }),
     cancelRelink: () => call<void>('project_relink_cancel'),
     onPairs: (l: (e: PairsEvent) => void) => this.listen(this.pairListeners, l),
     onLocation: (l: (e: LocationEvent) => void) => this.listen(this.locationListeners, l),

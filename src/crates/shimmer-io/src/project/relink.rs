@@ -8,7 +8,8 @@
 //! 3. 有同名的但内容变了 → **不套用原来的修改**：新文件以后作为新照片出现，原来那一条留着，修改还在；
 //! 4. 都没有 → 没找到，修改还在；路径改到新文件夹下，以后补进来能接上。
 //!
-//! 一张都配不上时什么都不改（多半是选错了文件夹）。中途连不上、取消时也什么都不改。只读新文件夹，不写。
+//! 分两步：[`Project::plan_relink`] 只核对、给出报告，什么都不改；用户看过、确认了，才由 [`Project::apply_relink`] 改。
+//! 一张都配不上时没有可改的（多半是选错了文件夹）。只读新文件夹，不写。
 use super::{
     PhotoEntry, PhotoStatus, Project, ProjectError, ProjectErrorCode, is_package, merge_fingerprint, path_key,
 };
@@ -24,7 +25,7 @@ use std::{
     time::Duration,
 };
 
-/// 重新关联的结果。名字给界面列出来，不写日志。
+/// 重新关联的核对结果。名字给界面列出来，不写日志。
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RelinkReport {
@@ -37,8 +38,23 @@ pub struct RelinkReport {
     pub missing: Vec<String>,
     /// 有同名的文件，但现在读不了（没有权限、被占用），没法核对
     pub unreadable: Vec<String>,
-    /// 改了没有（一张都没配上时没有改）
+    /// 已经照着改了。只是核对过、还没确认时为 false
     pub applied: bool,
+}
+
+/// 核对好了、等用户确认的一次重新关联。丢掉它就是不改。
+pub struct RelinkPlan {
+    folder: SourcePath,
+    /// 被换掉的文件夹（[`path_key`]）
+    from: String,
+    items: Vec<(PhotoEntry, Outcome)>,
+    report: RelinkReport,
+}
+
+impl RelinkPlan {
+    pub fn report(&self) -> &RelinkReport {
+        &self.report
+    }
 }
 
 /// 原来在同一个文件夹里、参加配对的照片。
@@ -207,14 +223,13 @@ impl Project {
         })
     }
 
-    /// 整批重新关联到 `folder`，见模块说明（阻塞，在后台线程里调）。改完之后请重新扫描一遍：
-    /// 新文件夹里多出来的照片由扫描加进来。
-    pub fn relink_folder(
+    /// 整批重新关联到 `folder` 的第一步：核对，什么都不改。见模块说明（阻塞，在后台线程里调）。
+    pub fn plan_relink(
         &self,
         folder: &SourcePath,
         cancel: &CancelToken,
         progress: &mut dyn FnMut(usize, usize),
-    ) -> Result<RelinkReport, ProjectError> {
+    ) -> Result<RelinkPlan, ProjectError> {
         self.check_project_writable()?;
         let sh = &self.shared;
         let fs = &sh.lib.fs;
@@ -240,12 +255,12 @@ impl Project {
             }
         }
         progress(all, all);
-        let Some((_, Group { folder: from, photos, .. }, outcomes)) = best else {
-            return Ok(RelinkReport::default());
+        let (from, items) = match best {
+            Some((_, g, outcomes)) => (g.folder, g.photos.into_iter().zip(outcomes).collect()),
+            None => (String::new(), Vec::new()),
         };
-
-        let mut report = RelinkReport { total: photos.len(), ..RelinkReport::default() };
-        for (p, o) in photos.iter().zip(&outcomes) {
+        let mut report = RelinkReport { total: items.len(), ..RelinkReport::default() };
+        for (p, o) in &items {
             let name = || Path::new(&p.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             match o {
                 Outcome::Matched { .. } => report.matched += 1,
@@ -254,44 +269,40 @@ impl Project {
                 Outcome::Missing => report.missing.push(name()),
             }
         }
-        if report.matched == 0 {
-            return Ok(report);
-        }
-        self.apply(folder, &from, &photos, outcomes)?;
-        report.applied = true;
         log::info!(
-            "重新关联：{} 张里配上 {}，内容变了 {}，没找到 {}，读不了 {}",
+            "重新关联，核对完：{} 张里配上 {}，内容变了 {}，没找到 {}，读不了 {}",
             report.total,
             report.matched,
             report.changed.len(),
             report.missing.len(),
             report.unreadable.len()
         );
-        Ok(report)
+        Ok(RelinkPlan { folder: folder.clone(), from, items, report })
     }
 
-    fn apply(
-        &self,
-        folder: &SourcePath,
-        from: &str,
-        photos: &[PhotoEntry],
-        outcomes: Vec<Outcome>,
-    ) -> Result<(), ProjectError> {
+    /// 第二步：照核对好的改。一张都没配上时不改。核对之后路径又变了的照片不动。
+    /// 改完之后请重新扫描一遍：新文件夹里多出来的照片由扫描加进来。
+    pub fn apply_relink(&self, plan: RelinkPlan) -> Result<RelinkReport, ProjectError> {
+        let RelinkPlan { folder, from, mut items, mut report } = plan;
+        if report.matched == 0 {
+            return Ok(report);
+        }
         let sh = &self.shared;
         let text = |p: &Path| p.to_string_lossy().into_owned();
         self.change_project(|st| {
+            items.retain(|(p, _)| st.photo(&p.id).is_some_and(|now| now.path == p.path));
             // 参加配对的照片都要挪走，它们原来的位置不算被占着；别的照片占着的位置不能抢
-            let moving: HashSet<&str> = photos.iter().map(|p| p.id.as_str()).collect();
+            let moving: HashSet<&str> = items.iter().map(|(p, _)| p.id.as_str()).collect();
             let mut taken: HashSet<String> =
                 st.paths.iter().filter(|(_, id)| !moving.contains(id.as_str())).map(|(k, _)| k.clone()).collect();
             let companions: Vec<(String, String)> =
-                photos.iter().filter_map(|p| Some((p.id.clone(), st.companion_id(&p.id)?.to_owned()))).collect();
+                items.iter().filter_map(|(p, _)| Some((p.id.clone(), st.companion_id(&p.id)?.to_owned()))).collect();
             let mut ok = Vec::new();
             let mut gone = Vec::new();
             let mut renamed: HashMap<String, String> = HashMap::new();
-            for (old, outcome) in photos.iter().zip(outcomes) {
+            for (old, outcome) in &items {
                 let (to, now, matched) = match outcome {
-                    Outcome::Matched { path, now } => (path, now, true),
+                    Outcome::Matched { path, now } => (path.clone(), now.clone(), true),
                     // 新文件夹里的同名文件是另一张照片：原来那一条留在原来的位置
                     Outcome::Changed => {
                         gone.push(old.id.clone());
@@ -338,7 +349,9 @@ impl Project {
             sh.set_statuses(st, gone, PhotoStatus::Offline, Some(ErrorKind::NotFound));
             Ok(())
         })?;
-        sh.moved(from, folder.as_path());
-        Ok(())
+        sh.moved(&from, folder.as_path());
+        report.applied = true;
+        log::info!("重新关联，已确认：改了 {} 张", items.len());
+        Ok(report)
     }
 }

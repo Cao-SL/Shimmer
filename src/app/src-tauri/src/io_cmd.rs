@@ -7,7 +7,7 @@ use crate::{
     view_cmd::{Views, blocking},
 };
 use serde::{Deserialize, Serialize};
-use shimmer_io::{CancelToken, RelinkReport};
+use shimmer_io::{CancelToken, RelinkPlan, RelinkReport};
 use std::{
     sync::{Arc, Condvar, Mutex, MutexGuard, Weak},
     time::Duration,
@@ -163,9 +163,72 @@ pub async fn originals_clear(app: AppHandle) -> R<CacheInfo> {
     .await
 }
 
-/// 正在进行的整批重新关联（同一时间只有一个）。
+/// 整批重新关联做到哪一步（同一时间只有一个）。
 #[derive(Default)]
-pub struct Relinking(Mutex<Option<CancelToken>>);
+pub struct Relinking(Mutex<Relink>);
+
+#[derive(Default)]
+enum Relink {
+    #[default]
+    Idle,
+    /// 正在核对
+    Checking(CancelToken),
+    /// 核对好了，等用户确认：项目编号和要改的内容
+    Ready(String, RelinkPlan),
+}
+
+impl Relinking {
+    /// 核对，什么都不改；配上了的留着等 [`Relinking::apply`]。上一次没确认的作废。
+    pub(crate) fn check(
+        &self,
+        hub: &Hub,
+        project_id: &str,
+        token: &str,
+        progress: &mut dyn FnMut(usize, usize),
+    ) -> R<RelinkReport> {
+        let cancel = CancelToken::new();
+        {
+            let mut now = lock(&self.0);
+            if matches!(*now, Relink::Checking(_)) {
+                return Err(CmdError::new("busy", "上一次重新关联还没有结束"));
+            }
+            *now = Relink::Checking(cancel.clone());
+        }
+        let result = hub.plan_relink(project_id, token, &cancel, progress);
+        let mut now = lock(&self.0);
+        *now = Relink::Idle;
+        let plan = result?;
+        let report = plan.report().clone();
+        if report.matched > 0 && !cancel.is_cancelled() {
+            *now = Relink::Ready(project_id.into(), plan);
+        }
+        Ok(report)
+    }
+
+    /// 用户确认了：照刚才核对好的改。
+    pub(crate) fn apply(&self, hub: &Hub, project_id: &str) -> R<RelinkReport> {
+        let plan = {
+            let mut now = lock(&self.0);
+            match std::mem::take(&mut *now) {
+                Relink::Ready(id, plan) if id == project_id => plan,
+                other => {
+                    *now = other;
+                    return Err(CmdError::new("invalidValue", "没有核对好、等着确认的重新关联"));
+                }
+            }
+        };
+        hub.apply_relink(project_id, plan)
+    }
+
+    /// 不要了：正在核对的停下来，等着确认的丢掉。什么都不改。
+    pub(crate) fn cancel(&self) {
+        let mut now = lock(&self.0);
+        match &*now {
+            Relink::Checking(c) => c.cancel(),
+            _ => *now = Relink::Idle,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct RelinkProgress {
@@ -173,8 +236,8 @@ pub struct RelinkProgress {
     total: usize,
 }
 
-/// 照片文件夹改了名、挪了地方或盘符变了：重新关联到 `token` 指的文件夹（见 `shimmer_io` 的 `Project::relink_folder`）。
-/// 改了的话界面接着重新扫描一遍。
+/// 照片文件夹改了名、挪了地方或盘符变了：核对能不能重新关联到 `token` 指的文件夹（见 `shimmer_io` 的
+/// `Project::plan_relink`）。什么都不改，配上了的等 [`project_relink_apply`]。
 #[tauri::command(async)]
 pub fn project_relink_folder(
     projects: State<'_, Projects>,
@@ -183,28 +246,26 @@ pub fn project_relink_folder(
     token: String,
     progress: Channel<RelinkProgress>,
 ) -> R<RelinkReport> {
-    let cancel = CancelToken::new();
-    {
-        let mut now = lock(&relinking.0);
-        if now.is_some() {
-            return Err(CmdError::new("busy", "上一次重新关联还没有结束"));
-        }
-        *now = Some(cancel.clone());
-    }
-    let result = projects.relink_folder(&project_id, &token, &cancel, &mut |done, total| {
+    relinking.check(&projects, &project_id, &token, &mut |done, total| {
         // 上万张时不用每张都说
         if done % 16 == 0 || done == total {
             let _ = progress.send(RelinkProgress { done, total });
         }
-    });
-    *lock(&relinking.0) = None;
-    result
+    })
 }
 
-/// 不等了：停掉正在进行的重新关联，什么都不改。
+/// 用户看过核对的结果、确认了：照着改。之后界面重新扫描一遍。
+#[tauri::command(async)]
+pub fn project_relink_apply(
+    projects: State<'_, Projects>,
+    relinking: State<'_, Relinking>,
+    project_id: String,
+) -> R<RelinkReport> {
+    relinking.apply(&projects, &project_id)
+}
+
+/// 不重新关联了：停掉正在进行的核对，或丢掉等着确认的结果。什么都不改。
 #[tauri::command]
 pub fn project_relink_cancel(relinking: State<'_, Relinking>) {
-    if let Some(c) = &*lock(&relinking.0) {
-        c.cancel();
-    }
+    relinking.cancel();
 }

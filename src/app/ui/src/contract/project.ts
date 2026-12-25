@@ -167,7 +167,7 @@ export interface LocationEvent {
   readonly state: LocationState
 }
 
-/** 整批重新关联的结果（shimmer_io::RelinkReport） */
+/** 整批重新关联的核对结果（shimmer_io::RelinkReport） */
 export interface RelinkReport {
   readonly total: number
   readonly matched: number
@@ -177,7 +177,7 @@ export interface RelinkReport {
   readonly missing: readonly string[]
   /** 有同名的文件，但现在读不了，没法核对 */
   readonly unreadable: readonly string[]
-  /** 改了没有；一张都没配上时没有改 */
+  /** 已经照着改了；只是核对过、还没确认时为 false */
   readonly applied: boolean
 }
 

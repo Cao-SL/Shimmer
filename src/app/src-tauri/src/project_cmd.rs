@@ -26,8 +26,8 @@ use shimmer_core::AdapterChoice;
 use shimmer_decode::DecodeCache;
 use shimmer_io::{
     CancelToken, CloseError, ErrorKind, Fs, FsConfig, IoError, Library, LibraryConfig, LocationKind, Opts, Originals,
-    PhotoView, Project, ProjectEvent, ProjectSummary, RelinkReport, ScanControl, ScanOptions, SourcePath, ThumbCache,
-    Thumbnail, ThumbnailDecoder, WritableRoot,
+    PhotoView, Project, ProjectEvent, ProjectSummary, RelinkPlan, RelinkReport, ScanControl,
+    ScanOptions, SourcePath, ThumbCache, Thumbnail, ThumbnailDecoder, WritableRoot,
     fingerprint::is_pending,
     originals,
     project::{OpenError, PhotoTarget, PhotoVariants, ProjectError, ProjectErrorCode, VariantView},
@@ -294,17 +294,22 @@ impl Hub {
         }
     }
 
-    /// 把项目的照片整批重新关联到令牌指的文件夹，并记下新的位置：以后打开那个文件夹得到的还是这个项目。
-    pub(crate) fn relink_folder(
+    /// 核对项目的照片能不能整批重新关联到令牌指的文件夹，什么都不改。
+    pub(crate) fn plan_relink(
         &self,
         project_id: &str,
         token: &str,
         cancel: &CancelToken,
         progress: &mut dyn FnMut(usize, usize),
-    ) -> R<RelinkReport> {
+    ) -> R<RelinkPlan> {
         let folder = self.token_path(token)?;
+        Ok(self.project(project_id)?.plan_relink(&folder, cancel, progress)?)
+    }
+
+    /// 用户确认了：照核对好的改，并记下新的位置，以后打开那个文件夹得到的还是这个项目。
+    pub(crate) fn apply_relink(&self, project_id: &str, plan: RelinkPlan) -> R<RelinkReport> {
         let p = self.project(project_id)?;
-        let report = p.relink_folder(&folder, cancel, progress)?;
+        let report = p.apply_relink(plan)?;
         if report.applied {
             self.remember(&p);
         }

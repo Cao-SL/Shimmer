@@ -20,7 +20,7 @@ mod sync;
 pub use edits::{PhotoVariants, SharedEngine, VariantView};
 pub use locations::LocationState;
 pub use pairs::{PairChange, shown_count};
-pub use relink::RelinkReport;
+pub use relink::{RelinkPlan, RelinkReport};
 pub use sync::{FolderItem, OtherItem, ProjectScanEvent};
 
 use crate::{

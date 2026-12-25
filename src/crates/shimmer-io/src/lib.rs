@@ -46,7 +46,7 @@ pub use originals::{Lease, Originals, OriginalsUsage};
 pub use pathtag::PathTag;
 pub use project::{
     CloseError, Library, LibraryConfig, LocationState, PairChange, PhotoStatus, PhotoView, Project, ProjectEvent,
-    ProjectScanEvent, ProjectSummary, RelinkReport,
+    ProjectScanEvent, ProjectSummary, RelinkPlan, RelinkReport,
 };
 pub use scan::{EntryKind, Scan, ScanControl, ScanEntry, ScanEvent, ScanOptions};
 pub use stream::ReadStream;

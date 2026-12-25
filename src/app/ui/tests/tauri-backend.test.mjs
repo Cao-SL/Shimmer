@@ -282,11 +282,11 @@ test('项目事件：整个位置断开一次说完、位置的状态、配对',
 })
 
 test('重新关联、打开照片的进展、设置：参数照外壳的命令传', async () => {
-  const report = { total: 3, matched: 2, changed: ['a.ARW'], missing: [], unreadable: [], applied: true }
-  const s = shell({ project_relink_folder: () => report, view_open: () => ({ width: 1, height: 1, raw: null, warnings: [] }) })
+  const report = { total: 3, matched: 2, changed: ['a.ARW'], missing: [], unreadable: [], applied: false }
+  const s = shell({ project_relink_folder: () => report, project_relink_apply: () => ({ ...report, applied: true }), view_open: () => ({ width: 1, height: 1, raw: null, warnings: [] }) })
   const b = new TauriBackend(texts)
   const seen = []
-  assert.deepEqual(await b.project.relinkFolder('p', 't', (done, total) => seen.push([done, total])), report)
+  assert.deepEqual(await b.project.checkRelink('p', 't', (done, total) => seen.push([done, total])), report)
   const [, args] = s.calls.find(([c]) => c === 'project_relink_folder')
   assert.deepEqual([args.projectId, args.token], ['p', 't'])
   s.send(args.progress, { done: 1, total: 3 })
@@ -295,10 +295,12 @@ test('重新关联、打开照片的进展、设置：参数照外壳的命令�
   s.send(s.calls.find(([c]) => c === 'view_open')[1].progress, { phase: 'copying', done: 1, total: 2 })
   assert.deepEqual(seen.at(-1), { phase: 'copying', done: 1, total: 2 })
   await b.view.cancelOpen('a')
+  assert.equal((await b.project.applyRelink('p')).applied, true)
   await b.project.cancelRelink()
   await b.app.configureIo({ originalsMaxBytes: 5, watchSeconds: 0 })
-  assert.deepEqual(s.calls.slice(-3), [
+  assert.deepEqual(s.calls.slice(-4), [
     ['view_open_cancel', { photoId: 'a' }],
+    ['project_relink_apply', { projectId: 'p' }],
     ['project_relink_cancel', {}],
     ['io_configure', { config: { originalsMaxBytes: 5, watchSeconds: 0 } }],
   ])

@@ -396,7 +396,9 @@ async function taskShots(page, report, withText) {
       }
     }
   // 共享目录（IO-20261216-01）：RAW + JPEG 占一格、位置断开和文件夹不见了的横幅、重新关联的结果、编辑页的一对切换
-  const relinked = { matched: 6, changed: ['DSC_0101.NEF'], missing: ['DSC_0102.NEF', 'DSC_0102.JPG'], unreadable: [], applied: true }
+  const relinked = { matched: 6, changed: ['DSC_0101.NEF'], missing: ['DSC_0102.NEF', 'DSC_0102.JPG'], unreadable: [] }
+  const few = { matched: 1, changed: [], missing: ['DSC_0101.NEF', 'DSC_0102.NEF', 'DSC_0102.JPG', 'DSC_0103.NEF'], unreadable: [] }
+  const relink = (result, then = '') => `s.backend.setLocation('p-pairs', 'missing'); s.backend.relinkResult = ${JSON.stringify(result)}; void s.app.relinkFolder()${then}`
   const LOCATION = [
     ['pairs', '#/grid/p-pairs', ''],
     ['pairs-editor', '#/edit/p-pairs/d2', ''],
@@ -404,9 +406,11 @@ async function taskShots(page, report, withText) {
     ['location-missing', '#/grid/p-pairs', `s.backend.setLocation('p-pairs', 'missing')`],
     ['location-editor', '#/edit/p-pairs/d2', `s.backend.setLocation('p-pairs', 'offline')`],
     ['location-network', '#/grid/p-travel', ''],
-    ['relink-done', '#/grid/p-pairs', `s.backend.setLocation('p-pairs', 'missing'); s.backend.relinkResult = ${JSON.stringify(relinked)}; void s.app.relinkFolder()`],
+    ['relink-done', '#/grid/p-pairs', relink(relinked, '.then(() => s.app.confirmRelink())')],
+    ['relink-confirm', '#/grid/p-pairs', relink(relinked)],
+    ['relink-few', '#/grid/p-pairs', relink(few)],
     ['relink-running', '#/grid/p-pairs', `s.backend.setLocation('p-pairs', 'missing'); s.backend.holdRelink = true; void s.app.relinkFolder()`],
-    ['relink-none', '#/grid/p-pairs', `s.backend.setLocation('p-pairs', 'missing'); s.backend.relinkResult = { matched: 0, applied: false }; void s.app.relinkFolder()`],
+    ['relink-none', '#/grid/p-pairs', relink({ matched: 0 })],
   ]
   for (const w of [1280, 900])
     for (const lang of ['zh-CN', 'en'])
@@ -416,7 +420,7 @@ async function taskShots(page, report, withText) {
           await page.fresh(hash, { lang, theme })
           if (act) {
             await page.eval(`(() => { const s = window.__shimmer; ${act}; return true })()`)
-            if (name === 'relink-done' || name === 'relink-none') await page.waitFor(`!!document.querySelector('[data-testid=relink-report]')`)
+            if (/^relink-(done|confirm|few|none)$/.test(name)) await page.waitFor(`!!document.querySelector('[data-testid=relink-report]')`)
             await sleep(500)
           }
           await shot(`${name}-${lang}-${theme}-${w}.png`)

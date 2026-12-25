@@ -162,8 +162,12 @@ fn 位置没有回应时每次检查最多几秒_文件夹不见了说的是不�
 
 fn relink(p: &Project, to: &Path) -> RelinkReport {
     let mut last = (0, 0);
-    let r = p.relink_folder(&SourcePath::new(to), &CancelToken::new(), &mut |done, total| last = (done, total));
-    let r = r.unwrap();
+    let before = p.project_file();
+    let plan = p.plan_relink(&SourcePath::new(to), &CancelToken::new(), &mut |done, total| last = (done, total));
+    let plan = plan.unwrap();
+    assert!(!plan.report().applied && p.project_file() == before, "没有确认之前什么都不改");
+    let r = p.apply_relink(plan).unwrap();
+    assert_eq!(r.applied, r.matched > 0);
     assert!(last.0 == last.1 && last.1 >= r.total, "进度走到头：{last:?}");
     r
 }
@@ -304,19 +308,19 @@ fn 重新关联选错文件夹_中途取消_连不上时什么都不改() {
         std::fs::copy(old.join(format!("IMG_{i}.JPG")), nas.join(format!("IMG_{i}.JPG"))).unwrap();
     }
     let cancel = CancelToken::new();
-    let r = p.relink_folder(&SourcePath::new(&nas), &cancel, &mut |done, _| {
+    let r = p.plan_relink(&SourcePath::new(&nas), &cancel, &mut |done, _| {
         if done == 2 {
             cancel.cancel();
         }
     });
-    assert_eq!(r.unwrap_err().io.unwrap().kind, ErrorKind::Cancelled);
+    assert_eq!(r.err().unwrap().io.unwrap().kind, ErrorKind::Cancelled);
     b.faults.add_rule(offline().after(8));
-    let e = p.relink_folder(&SourcePath::new(&nas), &CancelToken::new(), &mut |_, _| {}).unwrap_err();
+    let e = p.plan_relink(&SourcePath::new(&nas), &CancelToken::new(), &mut |_, _| {}).err().unwrap();
     assert_eq!(e.io.unwrap().kind, ErrorKind::Offline);
     b.faults.clear_rules();
     // 浮光自己的文件夹、不是文件夹的，不能当照片文件夹
     let own = b.dir.path().join("projects");
-    assert!(p.relink_folder(&SourcePath::new(own), &CancelToken::new(), &mut |_, _| {}).is_err());
+    assert!(p.plan_relink(&SourcePath::new(own), &CancelToken::new(), &mut |_, _| {}).is_err());
     assert_eq!(p.project_file(), file, "没有改");
     assert_eq!(relink(&p, &nas).matched, 5, "之后照样能关联");
 }
