@@ -63,6 +63,12 @@ impl Bed {
         let lib = Library::new(fs, LibraryConfig::new(dir.path().join("projects"), "test"));
         Self { dir, faults, lib, _turn: turn }
     }
+    /// 再来一份独立的访问层和项目库，没有注入故障，项目放在另一个目录
+    fn another_library(&self, projects: &str) -> Library {
+        let cfg = FsConfig { location_classifier: Some(kind), ..FsConfig::default() };
+        let fs = Fs::with_backend(Arc::new(FaultBackend::default()), cfg);
+        Library::new(fs, LibraryConfig::new(self.dir.path().join(projects), "test"))
+    }
     fn folder(&self, rel: &str) -> PathBuf {
         let p = self.dir.path().join(rel);
         std::fs::create_dir_all(&p).unwrap();
@@ -356,8 +362,8 @@ fn many(dir: &Path, n: usize) {
 }
 
 /// 打开一个大文件夹：（第一批、列完、核对完）各用多久。
-fn time_open(b: &Bed, folder: &Path, n: usize) -> (Duration, Duration, Duration) {
-    let (p, _) = b.open(folder);
+fn time_open(lib: &Library, folder: &Path, n: usize) -> (Duration, Duration, Duration) {
+    let p = lib.open_folder(&SourcePath::new(folder)).unwrap();
     let (tx, rx) = mpsc::channel();
     let t = Instant::now();
     p.scan(ScanOptions::default(), move |e| _ = tx.send((t.elapsed(), e)));
@@ -385,8 +391,17 @@ fn 一万和两万个文件_用时不是平方级() {
     let (small, big) = (b.folder("一万"), b.folder("两万"));
     many(&small, 10_000);
     many(&big, 20_000);
-    let one = time_open(&b, &small, 10_000);
-    let two = time_open(&b, &big, 20_000);
+    // 各量两次、次序对称（一万、两万、两万、一万），各取快的：只量一次的话，机器中途忙起来就不可比了。
+    // 第二次用另一份项目库，一样是第一次打开
+    let again = b.another_library("projects-again");
+    let fastest = |a: (Duration, Duration, Duration), b: (Duration, Duration, Duration)| {
+        println!("两次各自的（第一批、列完、核对完）：{a:?}，{b:?}");
+        (a.0.min(b.0), a.1.min(b.1), a.2.min(b.2))
+    };
+    let one = time_open(&b.lib, &small, 10_000);
+    let two = time_open(&b.lib, &big, 20_000);
+    let two = fastest(two, time_open(&again, &big, 20_000));
+    let one = fastest(one, time_open(&again, &small, 10_000));
     println!("一万个：第一批 {:?}，列完 {:?}，核对完 {:?}", one.0, one.1, one.2);
     println!("两万个：第一批 {:?}，列完 {:?}，核对完 {:?}", two.0, two.1, two.2);
     assert!(one.0 < Duration::from_secs(1), "一秒内出现第一批：{:?}", one.0);
@@ -398,9 +413,11 @@ fn 一万和两万个文件_用时不是平方级() {
 
 #[test]
 fn 卡住的位置不拖慢另一个文件夹() {
-    let first_batch = |p: &Project| {
+    // 从打开文件夹算起：打开要经过按卷分开的线程，隔离坏了先堵在这里；列目录是扫描自己的线程做的，只量它看不出来
+    let first_batch = |lib: &Library, src: &SourcePath| {
         let (tx, rx) = mpsc::channel();
         let t = Instant::now();
+        let p = lib.open_folder(src).unwrap();
         let ctl = p.scan(ScanOptions::default(), move |e| _ = tx.send((t.elapsed(), e)));
         loop {
             let (at, e) = rx.recv_timeout(Duration::from_secs(60)).expect("没有第一批");
@@ -410,13 +427,10 @@ fn 卡住的位置不拖慢另一个文件夹() {
             }
         }
     };
-    let b = Bed::with_timeout("stuck", SHORT, Turn::alone());
-    let mut plain = Vec::new();
-    for i in 0..3 {
-        let local = b.folder(&format!("本机{i}"));
-        many(&local, 2000);
-        plain.push(first_batch(&b.open(&local).0));
-    }
+    // 正常的和有位置卡着的各用一份访问层：线程、排队都是每份各有一套，卡住的那份影响不到正常的那份。
+    // 两边挨着量、每轮对调先后：分成前后两段量的话，中间机器忙起来，比出来的是机器的忙闲
+    let b = Bed::with_timeout("stuck", FsConfig::default().default_timeout, Turn::alone());
+    let normal = b.another_library("projects-normal");
     // 卷是按路径的写法分的：测试里没有第二个盘，用一个没有的盘符，访问先在注入的那一层卡住
     b.faults.add_rule(Rule::new(Fault::Delay(Duration::from_secs(10))).path("NAS-stuck"));
     let nas = if std::env::consts::OS == "windows" {
@@ -425,25 +439,33 @@ fn 卡住的位置不拖慢另一个文件夹() {
     } else {
         PathBuf::from("/Volumes/NAS-stuck")
     };
-    let fs = b.lib.fs().clone();
-    let waiting: Vec<_> = (0..64)
-        .map(|i| {
-            let p = SourcePath::new(nas.join(format!("IMG_{i}.JPG")));
-            fs.metadata(&p, shimmer_io::Opts::default())
-        })
-        .collect();
-    std::thread::sleep(Duration::from_millis(200));
-    let mut busy = Vec::new();
-    for i in 3..6 {
-        let local = b.folder(&format!("本机{i}"));
-        many(&local, 2000);
-        busy.push(first_batch(&b.open(&local).0));
+    let folders: Vec<_> = (0..10).map(|i| b.folder(&format!("本机{i}"))).collect();
+    folders.iter().for_each(|f| many(f, 2000));
+    let (mut plain, mut busy, mut waiting) = (Vec::new(), Vec::new(), Vec::new());
+    for (round, local) in folders.iter().enumerate() {
+        let src = SourcePath::new(local);
+        for stuck in [round % 2 == 1, round % 2 == 0] {
+            let lib = if stuck { &b.lib } else { &normal };
+            if stuck {
+                // 前几轮发出的可能已经放弃，每次都重新发，量的时候一定有访问卡着。短的期限只给它们：
+                // 本机的访问用平常的期限，机器忙时打开一个文件夹自己就可能超过一秒半
+                waiting.extend((0..64).map(|i| {
+                    let p = SourcePath::new(nas.join(format!("IMG_{round}_{i}.JPG")));
+                    b.lib.fs().metadata(&p, shimmer_io::Opts::default().timeout(SHORT))
+                }));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            let took = first_batch(lib, &src);
+            if stuck { &mut busy } else { &mut plain }.push(took);
+        }
     }
     let (p, q) = (*plain.iter().min().unwrap(), *busy.iter().min().unwrap());
     println!("第一批：没有故障 {plain:?}，另一个位置卡住 {busy:?}");
     assert!(q <= p * 2 + Duration::from_millis(50), "{p:?} → {q:?}");
     assert!(b.faults.accesses().iter().any(|a| a.op == BackendOp::Metadata), "确实有访问卡着");
-    drop(waiting);
+    for w in waiting {
+        assert_eq!(w.wait().unwrap_err().kind(), ErrorKind::Timeout, "发给那个位置的访问全都卡到了期限");
+    }
 }
 
 /// 每张照片：文件名 → 配对的另一张的文件名
