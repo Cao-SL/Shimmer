@@ -21,6 +21,9 @@ fn kind(p: &Path) -> LocationKind {
     if p.to_string_lossy().contains("NAS") { LocationKind::Network } else { LocationKind::Local }
 }
 
+/// "卡住"的测试用的期限
+const SHORT: Duration = Duration::from_millis(1500);
+
 struct Bed {
     dir: TempDir,
     faults: Arc<FaultBackend>,
@@ -29,13 +32,13 @@ struct Bed {
 
 impl Bed {
     fn new(name: &str) -> Self {
+        Self::with_timeout(name, FsConfig::default().default_timeout)
+    }
+    /// 单次访问的期限。只有"卡住"的测试要短的；别的测试和生成几万个文件的那条同时跑，期限短了，机器忙时会误报超时
+    fn with_timeout(name: &str, default_timeout: Duration) -> Self {
         let dir = TempDir::new(name);
         let faults = Arc::new(FaultBackend::default());
-        let cfg = FsConfig {
-            default_timeout: Duration::from_millis(1500),
-            location_classifier: Some(kind),
-            ..FsConfig::default()
-        };
+        let cfg = FsConfig { default_timeout, location_classifier: Some(kind), ..FsConfig::default() };
         let fs = Fs::with_backend(faults.clone(), cfg);
         let lib = Library::new(fs, LibraryConfig::new(dir.path().join("projects"), "test"));
         Self { dir, faults, lib }
@@ -139,7 +142,7 @@ fn 位置断开和恢复_照片状态一起变_修改照常() {
 
 #[test]
 fn 位置没有回应时每次检查最多几秒_文件夹不见了说的是不见了() {
-    let b = Bed::new("location-stuck");
+    let b = Bed::with_timeout("location-stuck", SHORT);
     let nas = b.folder("NAS/旅行");
     std::fs::write(nas.join("a.JPG"), bytes(1, 3000)).unwrap();
     let (p, events) = b.open(&nas);
@@ -387,7 +390,7 @@ fn 卡住的位置不拖慢另一个文件夹() {
             }
         }
     };
-    let b = Bed::new("stuck");
+    let b = Bed::with_timeout("stuck", SHORT);
     let mut plain = Vec::new();
     for i in 0..3 {
         let local = b.folder(&format!("本机{i}"));
