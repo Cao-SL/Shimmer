@@ -62,6 +62,10 @@ impl Bed {
     }
 }
 
+fn set_modified(p: &Path, t: SystemTime) {
+    std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+}
+
 fn stamp(p: &SourcePath) -> (Vec<u8>, SystemTime) {
     (std::fs::read(p.as_path()).unwrap(), std::fs::metadata(p.as_path()).unwrap().modified().unwrap())
 }
@@ -284,4 +288,23 @@ fn 同一张同时要_只复制一份() {
     });
     let created = b.faults.accesses().iter().filter(|a| a.op == BackendOp::CreateWrite).count();
     assert_eq!(created, 1);
+}
+
+/// 大小、头尾都一样，只改了中间：修改时间变了就不给旧的副本
+#[test]
+fn 原图改过之后不给旧副本() {
+    let b = Bed::new("originals-middle");
+    let photo = b.photo("a.arw", 1, MB);
+    let o = b.originals(100 * MB as u64);
+    let old = b.fingerprint(&photo);
+    drop(b.fetch(&o, &photo).unwrap().unwrap());
+    let mut data = stamp(&photo).0;
+    data[MB / 2] ^= 0xff;
+    std::fs::write(photo.as_path(), &data).unwrap();
+    set_modified(photo.as_path(), SystemTime::now() + Duration::from_secs(60));
+    let new = b.fingerprint(&photo);
+    assert_eq!((&old.quick_hash, old.size), (&new.quick_hash, new.size), "快速指纹看不出来");
+    assert!(o.get(&new).is_none());
+    let copy = b.fetch(&o, &photo).unwrap().unwrap();
+    assert!(std::fs::read(copy.path().as_path()).unwrap() == data);
 }

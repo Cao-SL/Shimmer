@@ -42,6 +42,7 @@ use shimmer_io::{
     CancelToken, ErrorKind, Fingerprint, Fs, IoError, Lease, Opts, Originals, Readable, SourcePath,
     fingerprint::{is_pending, quick_hash_of},
     project::PhotoTarget,
+    time::rfc3339,
 };
 
 /// 启动时、还没打开照片时画的测试图（程序生成）。长边取预览的清晰尺寸，拖动和松手的出图成本与照片相同。
@@ -274,16 +275,21 @@ impl Located {
     }
 }
 
-/// 按指纹在本机找：解码缓存、原图副本。
+/// 按指纹在本机找：解码缓存、原图副本。`fp` 是刚看到的（`fresh`）时，解码、复制那时原图的修改时间也要和它相同，
+/// 不同就当没有：快速哈希看不出只改了中间的。原图够不着、`fp` 是项目里记着的时不比，有几个版本就用修改时间最晚的。
 fn find_local(
     originals: Option<&Originals>,
     cache: Option<&DecodeCache>,
     options: &Options,
     fp: &Fingerprint,
+    fresh: bool,
     at: &mut Located,
 ) -> bool {
-    at.copy = originals.and_then(|o| o.get(fp));
-    at.cached = cache.and_then(|c| match c.load(&Key::new(fp.size, &fp.quick_hash, options)) {
+    at.copy = originals.and_then(|o| if fresh { o.get(fp) } else { o.get_any(fp) });
+    let key = Key::new(fp.size, &fp.quick_hash, options);
+    at.cached = cache.and_then(|c| match c.load(&key, fresh.then_some(fp.modified_at.as_str())) {
+        // 导出过改了之后的照片：副本是新的，解码缓存还是旧的
+        Ok(Some(cached)) if at.copy.as_ref().is_some_and(|c| c.modified() > cached.modified.as_str()) => None,
         Ok(Some(cached)) => {
             let photo = Photo::from_pyramid(cached.pyramid, false);
             let (width, height) = photo.size();
@@ -309,9 +315,9 @@ fn find_local(
 
 /// 打开照片的第一步：弄清楚从哪里读，在网络位置或移动盘上的先复制到本机。不占解码器，可以取消。
 ///
-/// 1. 看一眼原图，算出它现在的指纹；
+/// 1. 看一眼原图，算出它现在的指纹（含修改时间）；
 /// 2. 看不到（断开、没有回应、盘拔了）而项目里记着指纹时，用本机的解码缓存或副本；都没有就报告原因；
-/// 3. 解码缓存里有就用它；没有、又在可能断开的位置上，就复制一份到本机。
+/// 3. 解码缓存里有、解码之后原图没有改过，就用它；没有、又在可能断开的位置上，就复制一份到本机。
 pub fn locate(
     fs: &Fs,
     originals: Option<&Originals>,
@@ -331,7 +337,7 @@ pub fn locate(
     let known = req.known.filter(|f| !is_pending(f));
     if req.offline
         && let Some(known) = known
-        && find_local(originals, cache, options, known, &mut at)
+        && find_local(originals, cache, options, known, false, &mut at)
     {
         log::info!("打开照片：{}，原来的位置连不上，用本机的缓存", at.ext);
         return Ok(at);
@@ -350,7 +356,7 @@ pub fn locate(
         && (at.remote || e.kind() == ErrorKind::Offline)
     {
         if let Some(known) = known
-            && find_local(originals, cache, options, known, &mut at)
+            && find_local(originals, cache, options, known, false, &mut at)
         {
             log::info!("打开照片：{}，原来的位置读不了（{}），用本机的缓存", at.ext, e.kind().label());
             return Ok(at);
@@ -369,7 +375,7 @@ pub fn locate(
     let fp = first.map_err(|e| fail(e, at.start, &at.ext))?;
     at.seen = Some(fp.clone());
     // 本机硬盘上的照片不找副本
-    find_local(originals.filter(|_| at.remote), cache, options, &fp, &mut at);
+    find_local(originals.filter(|_| at.remote), cache, options, &fp, true, &mut at);
     if at.cached.is_none()
         && at.copy.is_none()
         && let Some(originals) = originals.filter(|o| o.wants(req.src))
@@ -392,16 +398,18 @@ pub fn locate(
     Ok(at)
 }
 
-/// 把照片读进和解码子进程共用的内存，一块一块地读：停住超过期限才算超时，随时能取消。
-fn read_input(fs: &Fs, from: &impl Readable, cancel: &CancelToken) -> Result<Input, OpenError> {
+/// 把照片读进和解码子进程共用的内存，一块一块地读：停住超过期限才算超时，随时能取消。第二个值是文件的修改时间。
+fn read_input(fs: &Fs, from: &impl Readable, cancel: &CancelToken) -> Result<(Input, String), OpenError> {
     let mut stream = fs.open_stream(from, Opts::default().cancel(cancel))?;
-    Input::filled(stream.size(), |buf| {
+    let modified = stream.modified().map(rfc3339).unwrap_or_default();
+    let input = Input::filled(stream.size(), |buf| {
         stream.read_to(&mut |at, data| {
             buf[at as usize..at as usize + data.len()].copy_from_slice(data);
             Ok(())
         })?;
         Ok::<(), OpenError>(())
-    })
+    })?;
+    Ok((input, modified))
 }
 
 /// 打开照片的第二步：读进内存、解码、建好缩小图（解码缓存里有时直接给）。失败时返回"打不开"的原因，不影响已经打开的照片。
@@ -427,7 +435,7 @@ pub fn decode_located(
     let mut input = None;
     if let Some(copy) = &at.copy {
         match read_input(fs, copy.path(), cancel) {
-            Ok(i) if copy.holds(i.bytes()) => input = Some(i),
+            Ok((i, _)) if copy.holds(i.bytes()) => input = Some((i, copy.modified().to_owned())),
             Err(e) if e.code == "cancelled" => return Err(fail(e)),
             r => {
                 log::warn!(
@@ -440,11 +448,11 @@ pub fn decode_located(
             }
         }
     }
-    let input = match input {
+    let (input, modified) = match input {
         Some(i) => i,
         None => read_input(fs, &SourcePath::new(&at.src), cancel).map_err(&fail)?,
     };
-    // 键按真正读到的内容算：读之前刚好被换掉的照片不会存错
+    // 键和修改时间都按真正读到的那一份算：读之前刚好被换掉的照片不会存错
     let key =
         cache.map(|_| Key::new(input.bytes().len() as u64, &quick_hash_of(input.bytes()), &decoder.config.options));
     let decode_start = Instant::now();
@@ -470,7 +478,7 @@ pub fn decode_located(
         (Some(cache), Some(key)) => {
             // 照片在别的位置上时不用比较是不是同一个目录，也免得去问断开的共享
             let photo_dir = at.src.parent().filter(|_| !at.remote).map(Path::to_path_buf);
-            cache.prepare(key, photo_dir, &decoded.meta, photo.pyramid.clone())
+            cache.prepare(key, modified, photo_dir, &decoded.meta, photo.pyramid.clone())
         }
         _ => None,
     };
@@ -626,6 +634,44 @@ pub(crate) fn test_config() -> Config {
     config.startup_timeout = std::time::Duration::from_secs(60);
     config
 }
+
+/// 不压缩、没有校验和的 400×400 TIFF：中间一段（离头尾都超过 64 KiB）填 `middle`。
+/// 只改这一段时，文件大小和快速哈希都不变。
+#[cfg(test)]
+pub(crate) fn flat_tiff(middle: u8) -> Vec<u8> {
+    let (edge, data_at) = (400u32, 128u32);
+    let len = edge * edge * 3;
+    // 标签、类型（3 = 16 位，4 = 32 位）、个数、值
+    let tags: [(u16, u16, u32, u32); 9] = [
+        (256, 4, 1, edge),
+        (257, 4, 1, edge),
+        (258, 3, 3, 122),
+        (259, 3, 1, 1),
+        (262, 3, 1, 2),
+        (273, 4, 1, data_at),
+        (277, 3, 1, 3),
+        (278, 4, 1, edge),
+        (279, 4, 1, len),
+    ];
+    let mut b = b"II*\0\x08\0\0\0".to_vec();
+    b.extend((tags.len() as u16).to_le_bytes());
+    for (tag, kind, count, value) in tags {
+        b.extend(tag.to_le_bytes());
+        b.extend(kind.to_le_bytes());
+        b.extend(count.to_le_bytes());
+        b.extend(value.to_le_bytes());
+    }
+    b.extend([0; 4]);
+    b.extend([8, 0, 8, 0, 8, 0]);
+    assert_eq!(b.len() as u32, data_at);
+    b.resize((data_at + len) as usize, 100);
+    b[160_000..320_000].fill(middle);
+    b
+}
+
+/// [`flat_tiff`] 解码后（每像素 16 字节），中间那一段里的几个像素
+#[cfg(test)]
+pub(crate) const FLAT_MIDDLE: std::ops::Range<usize> = 200 * 400 * 16..200 * 400 * 16 + 64;
 
 #[cfg(test)]
 mod tests {
@@ -943,6 +989,68 @@ mod tests {
         assert!(open_path(&mut d, Some(&cache), &photo, &CancelToken::new()).unwrap().from_cache, "重建之后命中");
         cache.clear();
         remove(&photo);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn set_modified(path: &Path, secs: u64) {
+        let t = std::time::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + secs);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(t).unwrap();
+    }
+
+    /// 大小、头尾都没变，只改了中间：修改时间变了就不信缓存，重新解码
+    #[test]
+    fn 只改了中间_不用旧的缓存() {
+        let dir = temp_dir("cache-middle");
+        let photo = dir.join("a.tif");
+        let cache = DecodeCache::new(dir.join("cache"));
+        let mut d = decoder();
+        let mut open = || {
+            let mut o = open_path(&mut d, Some(&cache), &photo, &CancelToken::new()).unwrap();
+            if let Some(p) = o.pending.take() {
+                write_cache_sync(p);
+            }
+            (o.from_cache, o.photo.pyramid.source.bytes()[FLAT_MIDDLE].to_vec())
+        };
+        std::fs::write(&photo, flat_tiff(50)).unwrap();
+        set_modified(&photo, 0);
+        let (hit, old) = open();
+        assert!(!hit);
+        assert_eq!(open(), (true, old.clone()));
+        std::fs::write(&photo, flat_tiff(200)).unwrap();
+        assert_eq!(quick_hash_of(&flat_tiff(50)), quick_hash_of(&flat_tiff(200)), "快速指纹看不出来");
+        set_modified(&photo, 60);
+        let (hit, new) = open();
+        assert!(!hit && new != old, "看到的是新的内容");
+        assert_eq!(open(), (true, new.clone()));
+        set_modified(&photo, 120);
+        assert_eq!(open(), (false, new.clone()), "只是时间变了也看不出来，重新解码一次");
+        assert_eq!(open(), (true, new.clone()));
+        cache.clear();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 看过指纹之后、读之前照片被换掉：缓存的键按真正读到的内容算，不会把新照片的结果存在旧照片名下
+    #[test]
+    fn 看过之后照片被换掉_键按真正读到的内容算() {
+        let dir = temp_dir("cache-swapped");
+        let photo = dir.join("a.tif");
+        let cache = DecodeCache::new(dir.join("cache"));
+        let mut d = decoder();
+        let old = flat_tiff(50);
+        let mut new = flat_tiff(50);
+        new[200] = 9;
+        std::fs::write(&photo, &old).unwrap();
+        let (fs, cancel) = (Fs::new(FsConfig::default()), CancelToken::new());
+        let src = SourcePath::new(&photo);
+        let options = d.config.options;
+        let at = locate(&fs, None, Some(&cache), &options, &Request::new(&src, &cancel)).unwrap();
+        std::fs::write(&photo, &new).unwrap();
+        let mut opened = decode_located(&mut d, None, Some(&cache), &fs, at, &cancel).unwrap();
+        write_cache_sync(opened.pending.take().unwrap());
+        let find =
+            |b: &[u8]| cache.load(&Key::new(b.len() as u64, &quick_hash_of(b), &options), None).unwrap().is_some();
+        assert_eq!((find(&old), find(&new)), (false, true));
+        cache.clear();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

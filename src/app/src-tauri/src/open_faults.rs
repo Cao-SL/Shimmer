@@ -4,7 +4,7 @@
 mod tests {
     use crate::{
         io_cmd::Watch,
-        photo::Progress,
+        photo::{FLAT_MIDDLE, Progress, flat_tiff},
         view_cmd::tests::{TempDir, World, active, doc, expose, world_on, write_png},
     };
     use shimmer_decode::reason;
@@ -238,6 +238,47 @@ mod tests {
         assert!(serde_json::to_string(&document).unwrap().contains("\"exposure\":1"), "{document:?}");
         assert_eq!(b.open(a).0, Ok(()));
         assert_eq!(b.originals(), before, "原图不变");
+        b.w.hub.close_all();
+    }
+
+    /// 大小、头尾都没变，只改了中间（修改时间变了）：连得上时不用旧的副本和解码缓存；连不上时用本机最新的
+    #[test]
+    fn 只改了中间的照片_连得上时看新的_连不上时用本机的() {
+        let b = bed("open-middle");
+        let path = b.w.dir.0.join("NAS/旅行/z.tif");
+        let put = |middle: u8, secs: u64| {
+            std::fs::write(&path, flat_tiff(middle)).unwrap();
+            let t = std::time::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + secs);
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(t).unwrap();
+        };
+        put(50, 0);
+        b.w.hub.scan_blocking(&b.project);
+        let z = b.w.hub.photo_ids_by_name(&b.project).pop().unwrap();
+        wait_for("记下指纹", Duration::from_secs(20), || !is_pending(&b.target(&z).fingerprint));
+        let export = || {
+            let r = b.w.views.photo_for_export(&z, &b.target(&z), &shimmer_io::CancelToken::new()).unwrap();
+            (r.pyramid.source.bytes()[FLAT_MIDDLE].to_vec(), std::fs::read(r.read_from.as_path()).unwrap())
+        };
+        let open = || {
+            assert_eq!(b.open(&z).0, Ok(()));
+            b.close_photo();
+            b.w.views.wait_decoded();
+        };
+        open();
+        let (old, file) = export();
+        assert!(file == flat_tiff(50));
+        put(200, 60);
+        let (new, file) = export();
+        assert!(new != old && file == flat_tiff(200), "导出的是新内容");
+        open();
+        b.cut(Fault::Fail(io::ErrorKind::NetworkUnreachable));
+        for decoded in [true, false] {
+            if !decoded {
+                b.w.views.clear_decoded();
+            }
+            let (seen, file) = export();
+            assert!(seen == new && file == flat_tiff(200), "解码缓存在不在：{decoded}");
+        }
         b.w.hub.close_all();
     }
 

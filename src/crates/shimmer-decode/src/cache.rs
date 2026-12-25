@@ -5,6 +5,8 @@
 //! - **键**：照片的指纹（文件大小、开头和末尾各 64 KiB 的哈希）和解码选项，一起算 SHA-256（`IO-20261216-01`：
 //!   不含路径，所以照片挪了位置照样命中，共享目录断开时不用碰原图就知道有没有）；
 //!   文件名是这个哈希（64 位十六进制），缓存文件和目录里没有照片的路径和文件名。
+//! - **原图的修改时间**：键看不出"大小和头尾都没变、只改了中间"，所以条目里另外记着解码时原图的修改时间。
+//!   原图够得着时把它现在的修改时间交给 [`DecodeCache::load`]，不同就不给；够不着时不比，照旧给。
 //! - **版本**：文件头里有缓存格式版本，以及由 [`DECODE_VERSION`](crate::DECODE_VERSION)、协议版本、应用版本号、
 //!   缩小图的级数和算法（用一张程序生成的小图实算一次缩小图取指纹）算出的指纹；不符就删掉重建。
 //! - **内容**：解码后的整图（只读映射给内核，不占私有内存）、各级缩小图、色彩信息（二进制，逐位保存）、
@@ -26,6 +28,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use shimmer_core::source::{PYRAMID_LEVELS, PixelBytes, Plane, Pyramid, SourceColor, SourceImage, SourceLayout};
 
@@ -33,7 +36,7 @@ use crate::files::{self, Mapping};
 use crate::proto::{Format, Meta, Options, RawColor};
 
 /// 缓存文件格式的版本。文件布局变化时加一。
-pub const CACHE_FORMAT: u32 = 2;
+pub const CACHE_FORMAT: u32 = 3;
 /// 默认上限 2 GiB（开发机磁盘紧张，不定大；以后在设置里可调，N08）
 pub const DEFAULT_MAX_BYTES: u64 = 2 << 30;
 
@@ -172,6 +175,8 @@ fn pyramid_probe() -> [u8; 32] {
 /// 读出的缓存：照片（整图是只读映射）和缩小图，加上解码说明
 pub struct Cached {
     pub meta: Meta,
+    /// 解码时原图的修改时间（写入时给的那段文字）
+    pub modified: String,
     pub pyramid: Pyramid,
     /// 缓存文件的字节数
     pub bytes: u64,
@@ -251,7 +256,9 @@ impl DecodeCache {
     }
 
     /// 查缓存。没有这一条时是 `Ok(None)`；缓存文件坏了、版本不符时删掉它并返回错误（调用方改为直接解码）。
-    pub fn load(&self, key: &Key) -> Result<Option<Cached>, CacheError> {
+    /// `modified` 是原图现在的修改时间：和条目里记的不同也算没有（条目留着，重新解码后会被换掉）。
+    /// 原图够不着时给 None，不比较。
+    pub fn load(&self, key: &Key, modified: Option<&str>) -> Result<Option<Cached>, CacheError> {
         let path = self.entry_path(key);
         let result = match files::map(&path) {
             Ok(Some(map)) => parse(map, key),
@@ -260,6 +267,7 @@ impl DecodeCache {
             Err(e) => return Err(CacheError::io("open")(e)),
         };
         match result {
+            Ok(cached) if modified.is_some_and(|m| m != cached.modified) => Ok(None),
             Ok(cached) => {
                 // 命中时把修改时间当作"最近使用时间"更新，删旧条目时按它排序
                 files::touch(&path);
@@ -274,11 +282,12 @@ impl DecodeCache {
     }
 
     /// 解码之后要写缓存时，先把要写的东西备好；这种格式不进缓存时为 None。真正的写入在 [`PendingWrite::write`]，
-    /// 可以放到后台线程。`photo_dir` 是照片所在的目录：缓存目录就是它时不写；照片在网络位置上时给 None
+    /// 可以放到后台线程。`modified` 是解码的那份内容在原图上的修改时间；`photo_dir` 是照片所在的目录：缓存目录就是它时不写；照片在网络位置上时给 None
     /// （缓存在本机，不会是同一个；也免得去问断开的共享）。
     pub fn prepare(
         &self,
         key: Key,
+        modified: String,
         photo_dir: Option<PathBuf>,
         meta: &Meta,
         pyramid: Arc<Pyramid>,
@@ -286,6 +295,7 @@ impl DecodeCache {
         self.wants(meta.format).then(|| PendingWrite {
             cache: self.clone(),
             key,
+            modified,
             photo_dir,
             meta: meta.clone(),
             pyramid,
@@ -296,6 +306,7 @@ impl DecodeCache {
     pub fn store(
         &self,
         key: &Key,
+        modified: &str,
         photo_dir: Option<&Path>,
         meta: &Meta,
         pyramid: &Pyramid,
@@ -304,7 +315,7 @@ impl DecodeCache {
         if !self.wants(meta.format) {
             return Ok(Stored::Skipped("format"));
         }
-        let plan = Plan::new(key, meta, pyramid)?;
+        let plan = Plan::new(key, modified, meta, pyramid)?;
         if plan.file_len > self.inner.max_bytes {
             return Ok(Stored::Skipped("tooLarge"));
         }
@@ -412,10 +423,11 @@ fn tmp_owner(name: &OsStr) -> Option<u32> {
     pid.parse().ok()
 }
 
-/// 要写的一条缓存：键、照片所在目录（只在内存里）、解码说明、照片和缩小图。
+/// 要写的一条缓存：键、原图的修改时间、照片所在目录（只在内存里）、解码说明、照片和缩小图。
 pub struct PendingWrite {
     cache: DecodeCache,
     key: Key,
+    modified: String,
     photo_dir: Option<PathBuf>,
     meta: Meta,
     pyramid: Arc<Pyramid>,
@@ -423,8 +435,16 @@ pub struct PendingWrite {
 
 impl PendingWrite {
     pub fn write(self) -> Result<Stored, CacheError> {
-        self.cache.store(&self.key, self.photo_dir.as_deref(), &self.meta, &self.pyramid)
+        self.cache.store(&self.key, &self.modified, self.photo_dir.as_deref(), &self.meta, &self.pyramid)
     }
+}
+
+/// 文件头末尾的那段 JSON
+#[derive(Serialize, Deserialize)]
+struct Notes<M> {
+    /// 解码时原图的修改时间
+    modified: String,
+    meta: M,
 }
 
 fn layout_code(layout: SourceLayout) -> u32 {
@@ -477,7 +497,7 @@ fn checksum(bytes: &[u8]) -> u64 {
 /// | 96 | 宽 u32、高 u32、像素排列 u32（1 = 16 位 RGB，2 = 浮点 RGBA）、缩小图级数 u32、说明长度 u32 |
 /// | 116 | 有无 RAW 色彩 u32、拍摄白平衡 3×f32、相机→工作空间 9×f32、有无 XYZ→相机 u32、XYZ→相机 9×f32、单色 u32 |
 /// | 212 | 每级缩小图：宽 u32、高 u32、位置 u64、校验和 u64 |
-/// | … | 解码说明（JSON），到文件头长度为止；然后是文件头的 SHA-256 |
+/// | … | 原图的修改时间和解码说明（JSON，见 [`Notes`]），到文件头长度为止；然后是文件头的 SHA-256 |
 /// | 按 4096 对齐 | 整图像素（与内存里的排列相同）；之后各级缩小图（按 16 字节对齐） |
 struct Plan {
     header: Vec<u8>,
@@ -487,9 +507,10 @@ struct Plan {
 }
 
 impl Plan {
-    fn new(key: &Key, meta: &Meta, pyramid: &Pyramid) -> Result<Self, CacheError> {
+    fn new(key: &Key, modified: &str, meta: &Meta, pyramid: &Pyramid) -> Result<Self, CacheError> {
         let s = &pyramid.source;
-        let json = serde_json::to_vec(meta).map_err(|_| CacheError::new("meta"))?;
+        let json =
+            serde_json::to_vec(&Notes { modified: modified.to_owned(), meta }).map_err(|_| CacheError::new("meta"))?;
         let levels = &pyramid.levels;
         if levels.len() > MAX_LEVELS {
             return Err(CacheError::new("levels"));
@@ -685,7 +706,8 @@ fn parse(map: Mapping, key: &Key) -> Result<Cached, CacheError> {
         }
         level_specs.push((w, h, offset, sum));
     }
-    let mut meta: Meta = serde_json::from_slice(r.take(meta_len)?).map_err(|_| bad("badMeta"))?;
+    let notes: Notes<Meta> = serde_json::from_slice(r.take(meta_len)?).map_err(|_| bad("badMeta"))?;
+    let Notes { modified, mut meta } = notes;
     // 色彩信息用二进制里逐位保存的值（JSON 里的浮点数读回来不保证逐位相同）
     meta.raw = raw;
     // 和解码结果一样截短（写进去的本来就截短过，这里防的是被改过的文件）
@@ -720,7 +742,7 @@ fn parse(map: Mapping, key: &Key) -> Result<Cached, CacheError> {
     let pixels: Arc<dyn PixelBytes> = Arc::new(Mapped { start: source_range.start, end: source_range.end, map });
     let source =
         SourceImage::new(width, height, layout, crate::source_color(&meta), pixels).map_err(|_| bad("badSource"))?;
-    Ok(Cached { meta, pyramid: Pyramid { source: Arc::new(source), levels }, bytes: file_len })
+    Ok(Cached { meta, modified, pyramid: Pyramid { source: Arc::new(source), levels }, bytes: file_len })
 }
 
 /// 缓存文件里整图像素那一段（只读映射）

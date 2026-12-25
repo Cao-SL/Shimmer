@@ -1,7 +1,10 @@
 //! 原图的本机副本（`IO-20261216-01` 第二段）：照片在网络位置或移动盘上时，打开之前先整个复制到本机缓存，
 //! 之后解码、出图、导出都用副本，那个位置断了也不影响。
 //!
-//! - 放在缓存目录的 `originals/v1/` 下，文件名是照片的快速哈希加大小，不带原来的名字和路径；随时可以整个删掉重来。
+//! - 放在缓存目录的 `originals/v1/` 下，文件名是 `<快速哈希>-<大小>-<原图的修改时间>-<随机编号>.orig`，
+//!   不带原来的名字和路径；随时可以整个删掉重来。每次复制都是一个新名字，所以晚到的删除不会删错。
+//! - 快速哈希只看头尾，看不出"大小没变、只改了中间"：原图够得着时修改时间也要相同才用（[`Originals::get`]），
+//!   不同就重新复制；够不着时用修改时间最晚的一份（[`Originals::get_any`]）。
 //! - 复制：边读边算完整哈希，写进临时文件、落盘，再把副本读一遍核对完整哈希，最后改名换上。
 //!   原图在复制期间被改（大小或修改时间变了）时丢掉重来一次；中途断开、取消不留半截文件。
 //! - 上限：超过时删最久没用的（副本自己的修改时间就是最近使用时间，所以没有单独的索引文件，
@@ -17,6 +20,7 @@ use crate::{
     ids,
     location::{RootKind, SourcePath, WritablePath, WritableRoot},
     task::CancelToken,
+    time::rfc3339,
 };
 use std::{
     collections::HashMap,
@@ -80,6 +84,7 @@ pub struct Lease {
     name: String,
     path: WritablePath,
     size: u64,
+    modified: String,
 }
 
 impl Lease {
@@ -89,6 +94,10 @@ impl Lease {
     }
     pub fn size(&self) -> u64 {
         self.size
+    }
+    /// 复制时原图的修改时间（和指纹里的写法一样）。
+    pub fn modified(&self) -> &str {
+        &self.modified
     }
     /// 读到的内容是不是这份副本该有的（比较大小和头尾的快速哈希；整个文件的哈希在复制时核对过）。
     pub fn holds(&self, data: &[u8]) -> bool {
@@ -100,7 +109,13 @@ impl Lease {
 impl Clone for Lease {
     fn clone(&self) -> Self {
         *lock(&self.owner.state).in_use.entry(self.name.clone()).or_default() += 1;
-        Self { owner: self.owner.clone(), name: self.name.clone(), path: self.path.clone(), size: self.size }
+        Self {
+            owner: self.owner.clone(),
+            name: self.name.clone(),
+            path: self.path.clone(),
+            size: self.size,
+            modified: self.modified.clone(),
+        }
     }
 }
 
@@ -132,15 +147,39 @@ enum Fail {
     Cache(IoError),
 }
 
-fn name_of(fp: &Fingerprint) -> String {
-    format!("{}-{:x}.{EXT}", fp.quick_hash, fp.size)
+/// 文件名里修改时间之前的部分：同样大小、同样头尾的副本都一样。
+fn prefix_of(quick_hash: &str, size: u64) -> String {
+    format!("{quick_hash}-{size:x}-")
 }
 
-fn is_entry(name: &str) -> bool {
+fn new_name(quick_hash: &str, size: u64, modified: &str) -> String {
+    let digits: String = modified.chars().filter(char::is_ascii_digit).collect();
+    format!("{}{digits}-{}.{EXT}", prefix_of(quick_hash, size), ids::short_random_id())
+}
+
+/// 从文件名取出原图的修改时间，还原成指纹里的写法；不是副本的文件名时为 None。
+fn modified_of(name: &str) -> Option<String> {
+    let parts: Vec<&str> = name.strip_suffix(&format!(".{EXT}"))?.split('-').collect();
+    let [hash, size, t, id] = parts[..] else { return None };
     let hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
-    name.strip_suffix(&format!(".{EXT}"))
-        .and_then(|s| s.split_once('-'))
-        .is_some_and(|(hash, size)| hash.len() == 32 && hex(hash) && hex(size))
+    if hash.len() != 32 || !hex(hash) || !hex(size) || id.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match t.len() {
+        // 原图没有修改时间
+        0 => Some(String::new()),
+        17 => Some(format!(
+            "{}-{}-{}T{}:{}:{}.{}Z",
+            &t[..4],
+            &t[4..6],
+            &t[6..8],
+            &t[8..10],
+            &t[10..12],
+            &t[12..14],
+            &t[14..]
+        )),
+        _ => None,
+    }
 }
 
 impl Originals {
@@ -184,7 +223,7 @@ impl Originals {
         {
             for e in items.into_iter().filter(|e| e.kind == RawKind::File) {
                 let name = e.name.to_string_lossy().into_owned();
-                if is_entry(&name) {
+                if modified_of(&name).is_some() {
                     let used = e.modified.unwrap_or(SystemTime::UNIX_EPOCH);
                     found.insert(name, Entry { size: e.size.unwrap_or(0), used });
                 } else if name.starts_with('.')
@@ -198,24 +237,40 @@ impl Originals {
         lock(&self.0.state).entries.get_or_insert(found);
     }
 
-    fn lease(&self, name: String, path: WritablePath, size: u64) -> Lease {
-        *lock(&self.0.state).in_use.entry(name.clone()).or_default() += 1;
-        Lease { owner: self.0.clone(), name, path, size }
+    /// 占住一份副本。要拿着状态的锁，和"查到有这一份"或"登记这一份"在同一次里做：中间放开锁就可能被淘汰。
+    fn lease(&self, st: &mut State, name: String, path: WritablePath, size: u64, modified: String) -> Lease {
+        *st.in_use.entry(name.clone()).or_default() += 1;
+        Lease { owner: self.0.clone(), name, path, size, modified }
     }
 
-    /// 已有的副本。没有时为 None。不碰原图。指纹还没算出快速哈希时也是 None。
+    /// 已有的副本，要求复制时原图的修改时间就是 `fp` 里的。没有时为 None。不碰原图。
+    /// 指纹还没算出快速哈希时也是 None。
     pub fn get(&self, fp: &Fingerprint) -> Option<Lease> {
+        self.find(fp, Some(&fp.modified_at))
+    }
+
+    /// 原图够不着时用：大小和快速哈希相同就给，不看修改时间；有几份时给修改时间最晚的。
+    pub fn get_any(&self, fp: &Fingerprint) -> Option<Lease> {
+        self.find(fp, None)
+    }
+
+    fn find(&self, fp: &Fingerprint, modified: Option<&str>) -> Option<Lease> {
         if crate::fingerprint::is_pending(fp) {
             return None;
         }
         self.ensure_loaded();
-        let name = name_of(fp);
-        if !lock(&self.0.state).entries.as_ref().is_some_and(|e| e.contains_key(&name)) {
-            return None;
-        }
-        // 先占住再看文件，免得刚看完就被淘汰
-        let path = self.dir().and_then(|d| d.join(&name)).ok()?;
-        let lease = self.lease(name, path, fp.size);
+        let dir = self.dir().ok()?;
+        let prefix = prefix_of(&fp.quick_hash, fp.size);
+        let lease = {
+            let mut st = lock(&self.0.state);
+            let same = st.entries.iter().flatten().filter(|(n, _)| n.starts_with(&prefix));
+            let (time, _, name) = same
+                .filter_map(|(n, e)| Some((modified_of(n)?, e.used, n.clone())))
+                .filter(|(t, ..)| modified.is_none_or(|m| m == t))
+                .max()?;
+            let path = dir.join(&name).ok()?;
+            self.lease(&mut st, name, path, fp.size, time)
+        };
         match self.0.fs.metadata(&lease.path, Opts::default()).wait() {
             Ok(m) if m.size == fp.size => {
                 self.touch(&lease);
@@ -352,18 +407,18 @@ impl Originals {
                 let at = Some(tmp.as_path().to_path_buf());
                 return Err(Fail::Cache(IoError::new(ErrorKind::Corrupt, Op::Read, at, "副本和原图不同")));
             }
-            let name = format!("{}-{size:x}.{EXT}", quick.finish());
+            let modified = input.modified().map(rfc3339).unwrap_or_default();
+            let name = new_name(&quick.finish(), size, &modified);
             let path = dir.join(&name).map_err(Fail::Cache)?;
             fs.rename(&tmp, &path, o()).wait().map_err(Fail::Cache)?;
-            Ok((name, path))
+            Ok((name, path, modified))
         })();
         match r {
-            Ok((name, path)) => {
+            Ok((name, path, modified)) => {
                 let entry = Entry { size, used: SystemTime::now() };
-                // 先占住再登记，免得刚登记就被淘汰
-                let lease = self.lease(name.clone(), path, size);
-                lock(&self.0.state).entries.get_or_insert_default().insert(name, entry);
-                Ok(Some(lease))
+                let mut st = lock(&self.0.state);
+                st.entries.get_or_insert_default().insert(name.clone(), entry);
+                Ok(Some(self.lease(&mut st, name, path, size, modified)))
             }
             Err(e) => {
                 out.close();

@@ -496,6 +496,11 @@ impl Views {
         decoded + thumbs
     }
 
+    #[cfg(test)]
+    pub(crate) fn wait_decoded(&self) {
+        self.opener.wait_writer();
+    }
+
     /// 只清解码缓存（测试用）。先等后台写完
     #[cfg(test)]
     pub(crate) fn clear_decoded(&self) {
