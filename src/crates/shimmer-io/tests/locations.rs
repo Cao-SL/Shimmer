@@ -12,7 +12,7 @@ use std::{
     collections::HashMap,
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, mpsc},
     time::{Duration, Instant},
 };
 
@@ -24,24 +24,44 @@ fn kind(p: &Path) -> LocationKind {
 /// "卡住"的测试用的期限
 const SHORT: Duration = Duration::from_millis(1500);
 
+/// 同一个程序里的测试是一起跑的。比较用时的那条要等别的都停下再量，不然量到的是别的测试占了多少磁盘和 CPU
+static TURN: RwLock<()> = RwLock::new(());
+
+enum Turn {
+    Shared(#[allow(dead_code)] RwLockReadGuard<'static, ()>),
+    Alone(#[allow(dead_code)] RwLockWriteGuard<'static, ()>),
+}
+
+impl Turn {
+    // 别的测试失败时锁会标成"坏了"，这里只用它排队，照样能用
+    fn shared() -> Self {
+        Self::Shared(TURN.read().unwrap_or_else(|e| e.into_inner()))
+    }
+    fn alone() -> Self {
+        Self::Alone(TURN.write().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
 struct Bed {
     dir: TempDir,
     faults: Arc<FaultBackend>,
     lib: Library,
+    /// 放在最后：别的都收拾完了才轮到下一条
+    _turn: Turn,
 }
 
 impl Bed {
     fn new(name: &str) -> Self {
-        Self::with_timeout(name, FsConfig::default().default_timeout)
+        Self::with_timeout(name, FsConfig::default().default_timeout, Turn::shared())
     }
     /// 单次访问的期限。只有"卡住"的测试要短的；别的测试和生成几万个文件的那条同时跑，期限短了，机器忙时会误报超时
-    fn with_timeout(name: &str, default_timeout: Duration) -> Self {
+    fn with_timeout(name: &str, default_timeout: Duration, turn: Turn) -> Self {
         let dir = TempDir::new(name);
         let faults = Arc::new(FaultBackend::default());
         let cfg = FsConfig { default_timeout, location_classifier: Some(kind), ..FsConfig::default() };
         let fs = Fs::with_backend(faults.clone(), cfg);
         let lib = Library::new(fs, LibraryConfig::new(dir.path().join("projects"), "test"));
-        Self { dir, faults, lib }
+        Self { dir, faults, lib, _turn: turn }
     }
     fn folder(&self, rel: &str) -> PathBuf {
         let p = self.dir.path().join(rel);
@@ -142,7 +162,7 @@ fn 位置断开和恢复_照片状态一起变_修改照常() {
 
 #[test]
 fn 位置没有回应时每次检查最多几秒_文件夹不见了说的是不见了() {
-    let b = Bed::with_timeout("location-stuck", SHORT);
+    let b = Bed::with_timeout("location-stuck", SHORT, Turn::shared());
     let nas = b.folder("NAS/旅行");
     std::fs::write(nas.join("a.JPG"), bytes(1, 3000)).unwrap();
     let (p, events) = b.open(&nas);
@@ -390,7 +410,7 @@ fn 卡住的位置不拖慢另一个文件夹() {
             }
         }
     };
-    let b = Bed::with_timeout("stuck", SHORT);
+    let b = Bed::with_timeout("stuck", SHORT, Turn::alone());
     let mut plain = Vec::new();
     for i in 0..3 {
         let local = b.folder(&format!("本机{i}"));
