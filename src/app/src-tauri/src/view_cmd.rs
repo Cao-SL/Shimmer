@@ -8,7 +8,7 @@
 //! - 原图只读（铁律 1）；日志只记扩展名、尺寸、耗时、错误种类（铁律 7）。
 use crate::{
     edit::{DocRef, EditSession},
-    photo::{OpenError, Opener, Photo, PhotoInfo, ms},
+    photo::{Located, OpenError, Opener, Photo, PhotoInfo, Progress, Request, ms},
     project_cmd::{CmdError, Hub, Projects, R},
     thumbs::{self, Pixels},
 };
@@ -28,11 +28,13 @@ use shimmer_core::{
     source::{Pyramid, Region},
     viewer::PhotoViewer,
 };
-use shimmer_decode::CancelToken;
-use shimmer_io::{ErrorKind, Fs, Opts, SourcePath, ThumbCache, fingerprint::is_pending};
+use shimmer_io::{
+    CancelToken, ErrorKind, Fs, Lease, Opts, SourcePath, ThumbCache, fingerprint::is_pending, project::PhotoTarget,
+    time,
+};
 use std::{
     sync::{Arc, Mutex, MutexGuard},
-    time::{Instant, SystemTime},
+    time::{Duration, Instant},
 };
 use tauri::{
     AppHandle, Manager, State,
@@ -53,9 +55,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 /// 打开着的照片
 struct Session {
     photo_id: String,
-    /// 打开时文件的大小和修改时间：同一个编号的文件被换掉后要重新解码
-    stamp: Option<(u64, Option<SystemTime>)>,
+    /// 打开时文件的大小和修改时间：同一个编号的文件被换掉后要重新解码。原来的位置读不了、用缓存打开的为 None
+    stamp: Option<(u64, String)>,
     photo: Photo,
+    /// 原图的本机副本：开着期间不会被淘汰
+    copy: Option<Lease>,
     info: PhotoInfo,
     /// 量直方图用，固定走 CPU（同输入同结果）
     viewer: Arc<Mutex<PhotoViewer>>,
@@ -66,6 +70,20 @@ struct Session {
 pub struct EngineInfo {
     renderer: &'static str,
     reason: Option<&'static str>,
+}
+
+/// 导出要用的照片，见 [`Views::photo_for_export`]
+pub struct ForExport {
+    pub pyramid: Arc<Pyramid>,
+    pub assets: Arc<Assets>,
+    /// 拍摄信息从哪里读：有本机副本时是副本
+    pub read_from: SourcePath,
+    /// 用完之前副本不能被淘汰
+    _copy: Option<Lease>,
+}
+
+fn read_from(copy: Option<&Lease>, src: &SourcePath) -> SourcePath {
+    copy.map_or_else(|| src.clone(), |c| SourcePath::new(c.path().as_path()))
 }
 
 type EngineSink = Box<dyn Fn(EngineInfo) + Send>;
@@ -170,7 +188,8 @@ impl Views {
     // ---------------------------------------------------------------- 打开照片
 
     /// 打开一张照片（已经打开着就直接返回）。后来的请求会取消前面还没解完的另一张。
-    pub fn open(&self, photo_id: &str, src: &SourcePath) -> R<PhotoInfo> {
+    /// `progress` 收到打开的进展（只有网络位置、移动盘上的照片才有）。
+    pub fn open(&self, photo_id: &str, target: &PhotoTarget, progress: &(dyn Fn(Progress) + Sync)) -> R<PhotoInfo> {
         let cancel = {
             let mut inflight = lock(&self.inflight);
             let cancel = match inflight.as_ref() {
@@ -190,22 +209,28 @@ impl Views {
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
-        let stamp = self.fs.metadata(src, Opts::default()).wait().ok().map(|m| (m.size, m.modified));
-        if let Some(s) = lock(&self.current).as_ref()
-            && s.photo_id == photo_id
-            && (stamp.is_none() || s.stamp == stamp)
-        {
-            return Ok(s.info.clone());
+        if let Some(s) = self.session(photo_id) {
+            // 看一眼文件换没换；看不到（断开了）就接着用开着的
+            let look = Opts::default().timeout(RECHECK).cancel(&cancel);
+            let stamp = self.fs.metadata(&target.src, look).wait().ok();
+            let stamp = stamp.map(|m| (m.size, m.modified.map(time::rfc3339).unwrap_or_default()));
+            if stamp.is_none() || s.stamp == stamp {
+                return Ok(s.info.clone());
+            }
         }
+        let request = Request { progress, ..Request::of(target, &cancel) };
+        let failed = |e: OpenError| if cancel.is_cancelled() { cancelled() } else { open_failed(&e) };
+        let mut located = self.opener.locate(&request).map_err(failed)?;
+        let stamp = located.seen.take().map(|f| (f.size, f.modified_at));
         // 先放掉上一张，腾出内存；图层缓存按像素的内存地址认照片，换照片必须清掉
         *lock(&self.current) = None;
         if let Some(p) = lock(&self.pipeline).as_mut() {
             p.cpu.cache.clear();
         }
-        let opened = self
-            .opener
-            .open(src.as_path(), &cancel)
-            .map_err(|e| if cancel.is_cancelled() { cancelled() } else { open_failed(&e) })?;
+        if located.is_remote() {
+            progress(Progress::Decoding);
+        }
+        let opened = self.opener.decode(located, &cancel, true).map_err(failed)?;
         let photo = opened.photo;
         let viewer =
             PhotoViewer::with_adapter(photo.pyramid.clone(), photo.assets.clone(), false, AdapterChoice::Hardware);
@@ -214,6 +239,7 @@ impl Views {
             stamp,
             info: opened.info.clone(),
             photo,
+            copy: opened.copy,
             viewer: Arc::new(Mutex::new(viewer)),
         };
         *lock(&self.current) = Some(Arc::new(session));
@@ -222,6 +248,13 @@ impl Views {
 
     fn session(&self, photo_id: &str) -> Option<Arc<Session>> {
         lock(&self.current).as_ref().filter(|s| s.photo_id == photo_id).cloned()
+    }
+
+    /// 用户不等了：停掉正在打开的这张照片（复制到本机、解码）。
+    pub fn cancel_open(&self, photo_id: &str) {
+        if let Some((_, token)) = lock(&self.inflight).as_ref().filter(|(id, _)| id == photo_id) {
+            token.cancel();
+        }
     }
 
     /// 关闭项目时放掉属于它的照片（`mine` 判断照片是不是它的）。界面可能已经打开了别的项目的照片，那张不动。
@@ -363,21 +396,15 @@ impl Views {
                 let t = hub.plain_thumbnail(&target, photo, edge)?;
                 thumbs::decode(&t).ok_or_else(|| CmdError::new("corrupt", "缩略图解不开"))?
             }
-            Some(document) => self.edited_thumbnail(photo, &target.src, target.fingerprint, document, edge)?,
+            Some(document) => self.edited_thumbnail(photo, &target.target, document, edge)?,
         };
         Ok(Frame { pixels, render_ms: ms(start), skipped: 0 })
     }
 
-    fn edited_thumbnail(
-        &self,
-        photo: &str,
-        src: &SourcePath,
-        mut fp: shimmer_io::Fingerprint,
-        document: &EditDocument,
-        edge: u32,
-    ) -> R<Pixels> {
+    fn edited_thumbnail(&self, photo: &str, target: &PhotoTarget, document: &EditDocument, edge: u32) -> R<Pixels> {
+        let mut fp = target.fingerprint.clone();
         if is_pending(&fp) {
-            fp = self.fs.quick_fingerprint(src, Opts::default()).wait().map_err(|e| io_failed(e.kind()))?;
+            fp = self.fs.quick_fingerprint(&target.src, Opts::default()).wait().map_err(|e| io_failed(e.kind()))?;
         }
         let key = ThumbCache::key(&fp, edge, thumbs::edited_version(document));
         if let Ok(Some(t)) = self.thumbs.get(&key, Opts::default()).wait()
@@ -385,16 +412,20 @@ impl Views {
         {
             return Ok(p);
         }
-        let _turn = lock(&self.thumbing);
         // 正开着的照片直接用；否则临时解一次（有解码缓存时很快），用完就放掉
         let session = self.session(photo);
-        let opened;
-        let source = match &session {
-            Some(s) => &s.photo,
-            None => {
-                opened = self.opener.open(src.as_path(), &CancelToken::new()).map_err(|e| open_failed(&e))?;
-                &opened.photo
-            }
+        let cancel = CancelToken::new();
+        // 等网络、复制到本机都在排队之前做：一个卡住的位置不挡住别的照片
+        let located = match &session {
+            Some(_) => None,
+            None => Some(self.opener.locate(&Request::of(target, &cancel)).map_err(|e| open_failed(&e))?),
+        };
+        let _turn = lock(&self.thumbing);
+        let opened = located.map(|l| self.opener.decode(l, &cancel, true)).transpose().map_err(|e| open_failed(&e))?;
+        let source = match (&session, &opened) {
+            (Some(s), _) => &s.photo,
+            (None, Some(o)) => &o.photo,
+            (None, None) => return Err(cancelled()),
         };
         let (w, h) = source.size();
         let pixels = prepare(document, &source.pyramid.source, &source.assets, None)
@@ -427,18 +458,35 @@ impl Views {
     pub fn photo_for_export(
         &self,
         photo_id: &str,
-        src: &SourcePath,
+        target: &PhotoTarget,
         cancel: &CancelToken,
-    ) -> Result<(Arc<Pyramid>, Arc<Assets>), OpenError> {
-        let _turn = lock(&self.thumbing);
-        if let Some(s) = self.session(photo_id) {
-            return Ok((s.photo.pyramid.clone(), s.photo.assets.clone()));
+    ) -> Result<ForExport, OpenError> {
+        let ready = |photo: &Photo, copy: Option<Lease>| ForExport {
+            pyramid: photo.pyramid.clone(),
+            assets: photo.assets.clone(),
+            read_from: read_from(copy.as_ref(), &target.src),
+            _copy: copy,
+        };
+        let opened = || self.session(photo_id).map(|s| ready(&s.photo, s.copy.clone()));
+        if let Some(r) = opened() {
+            return Ok(r);
         }
-        let photo = self.opener.open_once(src.as_path(), cancel)?.photo;
-        Ok((photo.pyramid, photo.assets))
+        let located: Located = self.opener.locate(&Request::of(target, cancel))?;
+        let _turn = lock(&self.thumbing);
+        // 排队期间用户可能刚好打开了它
+        if let Some(r) = opened() {
+            return Ok(r);
+        }
+        let opened = self.opener.decode(located, cancel, false)?;
+        Ok(ready(&opened.photo, opened.copy))
     }
 
     // ---------------------------------------------------------------- 缓存
+
+    /// 原图的本机副本。
+    pub fn originals(&self) -> Option<&shimmer_io::Originals> {
+        self.opener.originals()
+    }
 
     /// 缓存一共多少字节：解码缓存加缩略图缓存。
     pub fn cache_bytes(&self) -> u64 {
@@ -446,6 +494,15 @@ impl Views {
         // 上限给最大值：只数、不删
         let thumbs = self.thumbs.prune(u64::MAX, Opts::default()).wait().map_or(0, |r| r.kept_bytes);
         decoded + thumbs
+    }
+
+    /// 只清解码缓存（测试用）。先等后台写完
+    #[cfg(test)]
+    pub(crate) fn clear_decoded(&self) {
+        self.opener.wait_writer();
+        if let Some(c) = self.opener.cache() {
+            c.clear();
+        }
     }
 
     pub fn clear_cache(&self) -> R<u64> {
@@ -458,6 +515,9 @@ impl Views {
         Ok(self.cache_bytes())
     }
 }
+
+/// 重新打开正开着的照片时，看它换没换最多等多久
+const RECHECK: Duration = Duration::from_secs(3);
 
 fn cancelled() -> CmdError {
     CmdError::new("cancelled", "已经换到别的照片")
@@ -511,9 +571,25 @@ pub async fn blocking<T: Send + 'static>(
 
 /// 打开一张照片：解码（或读解码缓存），返回尺寸、白平衡和解码时的提示。
 /// 打不开时错误是 `{code: "photoUnopenable", reason}`；用户已经换到别的照片时是 `cancelled`。
+/// `progress` 收到打开的进展：照片在网络位置或移动盘上时，先复制到本机（[`Progress`]）。
 #[tauri::command]
-pub async fn view_open(app: AppHandle, project_id: String, photo_id: String) -> R<PhotoInfo> {
-    blocking(app, move |hub, views| views.open(&photo_id, &hub.photo_path(&project_id, &photo_id)?)).await
+pub async fn view_open(
+    app: AppHandle,
+    project_id: String,
+    photo_id: String,
+    progress: Channel<Progress>,
+) -> R<PhotoInfo> {
+    blocking(app, move |hub, views| {
+        let report = |p| _ = progress.send(p);
+        views.open(&photo_id, &hub.photo_target(&project_id, &photo_id)?, &report)
+    })
+    .await
+}
+
+/// 不等了：停掉正在打开的这张照片。那次 [`view_open`] 返回 `cancelled`。
+#[tauri::command]
+pub fn view_open_cancel(views: State<'_, Views>, photo_id: String) {
+    views.cancel_open(&photo_id);
 }
 
 /// 出一帧预览，按二进制返回（布局见模块说明）。
@@ -555,17 +631,6 @@ pub fn engine_subscribe(views: State<'_, Views>, events: Channel<EngineInfo>) {
     }));
 }
 
-/// 解码缓存、缩略图缓存一共多少字节
-#[tauri::command]
-pub async fn cache_info(app: AppHandle) -> R<u64> {
-    blocking(app, |_, views| Ok(views.cache_bytes())).await
-}
-
-#[tauri::command]
-pub async fn cache_clear(app: AppHandle) -> R<u64> {
-    blocking(app, |_, views| views.clear_cache()).await
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     //! 打开照片、预览、缩略图、项目卡片和按编号重开，用程序生成的 PNG，经过真的解码子进程和 CPU 渲染。
@@ -574,7 +639,7 @@ pub(crate) mod tests {
     use crate::thumbs::ThumbDecoder;
     use serde_json::{Value, json};
     use shimmer_decode::DecodeCache;
-    use shimmer_io::{FsConfig, Library, LibraryConfig, WritableRoot};
+    use shimmer_io::{FsConfig, Library, LibraryConfig, Originals, WritableRoot, fingerprint::pending};
     use std::path::{Path, PathBuf};
 
     pub(crate) struct TempDir(pub PathBuf);
@@ -615,8 +680,13 @@ pub(crate) mod tests {
 
     /// 一套和应用里同样接法的后端。同一个目录可以建第二套，相当于关掉重开。
     pub(crate) fn world(dir: TempDir) -> World {
+        world_on(dir, Fs::new(FsConfig::default()))
+    }
+
+    /// 指定文件访问层（注入故障、把照片文件夹当成网络位置）
+    pub(crate) fn world_on(dir: TempDir, fs: Fs) -> World {
+        const ORIGINALS_MAX: u64 = 1 << 30;
         let root = dir.0.clone();
-        let fs = Fs::new(FsConfig::default());
         std::fs::create_dir_all(root.join("data")).unwrap();
         let local = Arc::new(LocalStore::open(Fs::new(FsConfig::default()), &root.join("data")));
         let cache = ThumbCache::new(fs.clone(), WritableRoot::cache(root.join("cache"))).unwrap();
@@ -629,7 +699,9 @@ pub(crate) mod tests {
         let hub = Arc::new(Hub::new(Library::new(fs.clone(), cfg)).with_local(local.clone(), cache.clone(), decoder));
         let edits = EditSession::new();
         edits.set_store(hub.clone());
-        let opener = Opener::with_config(Some(photo_config()), Some(DecodeCache::new(root.join("cache/decoded"))));
+        let originals = Originals::new(fs.clone(), WritableRoot::cache(root.join("cache")), ORIGINALS_MAX).unwrap();
+        let decoded = DecodeCache::new(root.join("cache/decoded"));
+        let opener = Opener::with_config(Some(photo_config()), fs.clone(), Some(originals), Some(decoded));
         let views = Views::new(opener, fs, cache, registry, None);
         World { dir, hub, views, edits, local }
     }
@@ -700,7 +772,7 @@ pub(crate) mod tests {
         };
         assert_eq!(preview(&d, json!("all")).unwrap_err().code(), "cancelled", "还没打开照片");
 
-        let info = w.views.open(a, &w.hub.photo_path(&project, a).unwrap()).unwrap();
+        let info = w.views.open(a, &w.hub.photo_target(&project, a).unwrap(), &|_| {}).unwrap();
         assert_eq!((info.width, info.height), (320, 200));
         let plain = preview(&d, json!("all")).unwrap();
         assert_eq!((plain.pixels.width, plain.pixels.height), (64, 40));
@@ -725,7 +797,7 @@ pub(crate) mod tests {
         assert!(w.views.view_command(&w.edits, &d, r#"{"cmd":"getDocument"}"#).is_none());
 
         // 换一张：旧照片的预览请求作废，尺寸是新照片的
-        let info = w.views.open(b, &w.hub.photo_path(&project, b).unwrap()).unwrap();
+        let info = w.views.open(b, &w.hub.photo_target(&project, b).unwrap(), &|_| {}).unwrap();
         assert_eq!((info.width, info.height), (200, 320));
         assert_eq!(preview(&d, json!("all")).unwrap_err().code(), "cancelled");
         let other = preview(&doc(b, &active(&w, &project, b)), json!("all")).unwrap();
@@ -745,7 +817,7 @@ pub(crate) mod tests {
         let w = world(TempDir::new("view-bad"));
         let (project, ids) = open_folder(&w);
         let a = &ids[0];
-        w.views.open(a, &w.hub.photo_path(&project, a).unwrap()).unwrap();
+        w.views.open(a, &w.hub.photo_target(&project, a).unwrap(), &|_| {}).unwrap();
         let document = EditDocument::new();
         for (width, height) in [(0, 10), (10, MAX_PREVIEW_EDGE + 1)] {
             let request = PreviewRequest { width, height, ..full(json!("all")) };
@@ -753,11 +825,12 @@ pub(crate) mod tests {
         }
         let bad = w.dir.0.join("坏.png");
         std::fs::write(&bad, b"not a picture").unwrap();
-        let e = w.views.open("x", &SourcePath::new(&bad)).unwrap_err();
+        let target = PhotoTarget { src: SourcePath::new(&bad), fingerprint: pending(0, String::new()), offline: false };
+        let e = w.views.open("x", &target, &|_| {}).unwrap_err();
         assert_eq!(e.code(), "photoUnopenable");
         assert!(shimmer_decode::reason::ALL.contains(&e.detail("reason").as_str().unwrap()));
-        assert_eq!(w.hub.photo_path("没有", a).unwrap_err().code(), "unknownProject");
-        assert_eq!(w.hub.photo_path(&project, "没有").unwrap_err().code(), "unknownPhoto");
+        assert_eq!(w.hub.photo_target("没有", a).unwrap_err().code(), "unknownProject");
+        assert_eq!(w.hub.photo_target(&project, "没有").unwrap_err().code(), "unknownPhoto");
     }
 
     #[test]

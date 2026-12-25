@@ -90,7 +90,7 @@ fn 样张解码与默认渲染() {
         assert_eq!(sha256_hex(&file), s.sha256, "{} 校验和不符", s.file);
         drop(file);
         let t = Instant::now();
-        let img = match d.decode_file(&s.path, Want::Image, &CancelToken::new()) {
+        let img = match common::decode_file(&mut d, &s.path, Want::Image) {
             Ok(i) => i,
             Err(e) => panic!("{} 解码失败：{e}", s.id),
         };
@@ -107,7 +107,7 @@ fn 样张解码与默认渲染() {
         let render_ms = t.elapsed().as_secs_f64() * 1000.0;
         let m = &img.meta;
         // 与相机内嵌预览的平均亮度之差（档），只记录（整体亮度按 `默认观感的数字` 的中间调亮度定）
-        let preview = d.decode_file(&s.path, Want::JpegPreview, &CancelToken::new()).ok();
+        let preview = common::decode_file(&mut d, &s.path, Want::JpegPreview).ok();
         let camera_ev = preview
             .as_ref()
             .and_then(|p| jpeg_mean_linear(p.data.bytes()))
@@ -250,7 +250,7 @@ fn 默认观感的数字() {
     let srgb = OutputTransform::builtin(OutputSpace::Srgb);
     let mut rows = Vec::new();
     for s in &list {
-        let img = d.decode_file(&s.path, Want::Image, &CancelToken::new()).unwrap();
+        let img = common::decode_file(&mut d, &s.path, Want::Image).unwrap();
         let source = Arc::new(img.to_source().unwrap());
         let pyramid = Pyramid::build(Arc::clone(&source)).unwrap();
         let prep = prepare(&EditDocument::new(), &source, &Assets::new(), None).unwrap();
@@ -326,10 +326,8 @@ fn 默认观感的数字() {
         fin.sort_by(f64::total_cmp);
         fin_v2.sort_by(f64::total_cmp);
         let ours = Rgb8::from_encoded(view.width, view.height, &last);
-        let camera = d
-            .decode_file(&s.path, Want::JpegPreview, &CancelToken::new())
-            .ok()
-            .and_then(|p| Rgb8::from_jpeg(p.data.bytes()));
+        let camera =
+            common::decode_file(&mut d, &s.path, Want::JpegPreview).ok().and_then(|p| Rgb8::from_jpeg(p.data.bytes()));
         let mid_ours = ours.median_linear();
         // 整体亮度的建议值（档）：场景亮度的中位数 m 经曲线后要等于相机预览的中间调，即 2^ev · m = f⁻¹(相机)。
         // 各张的建议值取中位数，就是"与相机的中间调亮度差的中位数为 0"的整体亮度（f 单调，近似忽略色域压缩）。
@@ -392,7 +390,7 @@ fn 默认观感的数字() {
                     let path = dir.join(format!("{}_{name}.png", s.id));
                     golden::write_png(&path, gv.width, gv.height, &px, golden::Depth::Eight);
                 }
-                if let Ok(p) = d.decode_file(&s.path, Want::JpegPreview, &CancelToken::new()) {
+                if let Ok(p) = common::decode_file(&mut d, &s.path, Want::JpegPreview) {
                     std::fs::write(dir.join(format!("{}_camera.jpg", s.id)), p.data.bytes()).unwrap();
                 }
             }
@@ -478,7 +476,7 @@ fn 拖动与全尺寸出图() {
     let list = listed();
     let s = list.iter().find(|s| s.id == "sony-a7m5").unwrap();
     let mut d = decoder();
-    let img = d.decode_file(&s.path, Want::Image, &CancelToken::new()).unwrap();
+    let img = common::decode_file(&mut d, &s.path, Want::Image).unwrap();
     let worker_peak = img.worker_peak_memory.unwrap_or(0);
     let source = Arc::new(img.to_source().unwrap());
     let pyramid = Pyramid::build(Arc::clone(&source)).unwrap();

@@ -2,13 +2,20 @@
 // 这里只做两件事：把外壳的形状换成界面的形状（convert.ts），把错误换成结构化错误（errors.ts）。
 import { Channel, invoke } from '@tauri-apps/api/core'
 import type {
+  CacheInfo,
   EngineInfo,
+  LocationEvent,
+  LocationState,
   OpenedProject,
+  OpenProgress,
+  PairChange,
+  PairsEvent,
   PhotoInfo,
   PhotoItem,
   PhotoStatus,
   PhotoStatusEvent,
   ProjectSummary,
+  RelinkReport,
   SaveStateEvent,
   ScanEvent,
   Unsaved,
@@ -16,10 +23,10 @@ import type {
 import type { ExportEstimate, ExportInfo, ExportPick, ExportSettings, ExportStatus, ExportTarget } from '../../contract/export.ts'
 import { folderItem } from '../../contract/project.ts'
 import type { ShimmerError } from '../../contract/errors.ts'
-import type { Backend, DocRef, PreviewRequest, ScanHandle } from '../api.ts'
+import type { Backend, DocRef, IoConfig, PreviewRequest, ScanHandle } from '../api.ts'
 import { otherItem, parseFrame, photoItem, type RawCard, type RawPhoto, type RawScanEvent, type RawSummary, readOnlyOf } from './convert.ts'
 import { TauriCore } from './core.ts'
-import { mapError, type RawUnsaved, toBackendError, unsavedOf } from './errors.ts'
+import { ioCode, mapError, type RawUnsaved, toBackendError, unsavedOf } from './errors.ts'
 
 /** 系统对话框里的文字，按界面语言给 */
 export interface DialogTexts {
@@ -32,7 +39,10 @@ export interface DialogTexts {
 
 /** 外壳的项目事件（shimmer_io::ProjectEvent） */
 type RawProjectEvent =
-  | { readonly type: 'photoStatus'; readonly projectId: string; readonly photoId: string; readonly status: PhotoStatus }
+  | { readonly type: 'photoStatus'; readonly projectId: string; readonly photoId: string; readonly status: PhotoStatus; readonly reason: string | null }
+  | { readonly type: 'photoStatuses'; readonly projectId: string; readonly photoIds: readonly string[]; readonly status: PhotoStatus; readonly reason: string | null }
+  | { readonly type: 'pairs'; readonly projectId: string; readonly pairs: readonly PairChange[] }
+  | { readonly type: 'location'; readonly projectId: string; readonly state: LocationState }
   | { readonly type: 'saveFailed'; readonly projectId: string; readonly error: unknown }
   | { readonly type: 'saveRecovered'; readonly projectId: string }
 
@@ -52,6 +62,8 @@ export class TauriBackend implements Backend {
   readonly core = new TauriCore()
   private readonly texts: () => DialogTexts
   private readonly statusListeners = new Set<(e: PhotoStatusEvent) => void>()
+  private readonly pairListeners = new Set<(e: PairsEvent) => void>()
+  private readonly locationListeners = new Set<(e: LocationEvent) => void>()
   private readonly saveListeners = new Set<(e: SaveStateEvent) => void>()
   private readonly engineListeners = new Set<(e: EngineInfo) => void>()
   private readonly closeListeners = new Set<() => Promise<void>>()
@@ -77,7 +89,11 @@ export class TauriBackend implements Backend {
   private subscribe() {
     const project = new Channel<RawProjectEvent>()
     project.onmessage = (e) => {
-      if (e.type === 'photoStatus') for (const l of this.statusListeners) l({ projectId: e.projectId, photoId: e.photoId, status: e.status })
+      if (e.type === 'photoStatus' || e.type === 'photoStatuses') {
+        const photoIds = e.type === 'photoStatus' ? [e.photoId] : e.photoIds
+        for (const l of this.statusListeners) l({ projectId: e.projectId, photoIds, status: e.status, reason: ioCode(e.reason) })
+      } else if (e.type === 'pairs') for (const l of this.pairListeners) l({ projectId: e.projectId, pairs: e.pairs })
+      else if (e.type === 'location') for (const l of this.locationListeners) l({ projectId: e.projectId, state: e.state })
       else if (e.type === 'saveFailed') this.saveState(e.projectId, saveError(e.error))
       else if (e.type === 'saveRecovered') this.saveState(e.projectId, null)
     }
@@ -115,7 +131,12 @@ export class TauriBackend implements Backend {
   }
 
   readonly view = {
-    open: (projectId: string, photoId: string) => call<PhotoInfo>('view_open', { projectId, photoId }),
+    open: (projectId: string, photoId: string, onProgress?: (p: OpenProgress) => void) => {
+      const progress = new Channel<OpenProgress>()
+      progress.onmessage = (p) => onProgress?.(p)
+      return call<PhotoInfo>('view_open', { projectId, photoId, progress })
+    },
+    cancelOpen: (photoId: string) => call<void>('view_open_cancel', { photoId }),
     preview: async (doc: DocRef, request: PreviewRequest) => parseFrame(await call('view_preview', { doc, request })),
   }
 
@@ -165,6 +186,14 @@ export class TauriBackend implements Backend {
     },
     thumbnail: async (projectId: string, photoId: string, variantId: string | null, edge: number) =>
       parseFrame(await call('view_thumbnail', { projectId, photoId, variantId, longEdge: edge })),
+    relinkFolder: (projectId: string, token: string, onProgress: (done: number, total: number) => void) => {
+      const progress = new Channel<{ readonly done: number; readonly total: number }>()
+      progress.onmessage = (p) => onProgress(p.done, p.total)
+      return call<RelinkReport>('project_relink_folder', { projectId, token, progress })
+    },
+    cancelRelink: () => call<void>('project_relink_cancel'),
+    onPairs: (l: (e: PairsEvent) => void) => this.listen(this.pairListeners, l),
+    onLocation: (l: (e: LocationEvent) => void) => this.listen(this.locationListeners, l),
     onPhotoStatus: (l: (e: PhotoStatusEvent) => void) => this.listen(this.statusListeners, l),
     onSaveState: (l: (e: SaveStateEvent) => void) => this.listen(this.saveListeners, l),
   }
@@ -190,8 +219,10 @@ export class TauriBackend implements Backend {
       const token = await call<string | null>('project_pick_folder', { title: this.texts().pickProjectsLocation })
       return token === null ? null : call<string>('projects_location_set', { token })
     },
-    cacheInfo: async () => ({ bytes: await call<number>('cache_info') }),
-    clearCache: async () => ({ bytes: await call<number>('cache_clear') }),
+    cacheInfo: () => call<CacheInfo>('cache_info'),
+    clearCache: () => call<CacheInfo>('cache_clear'),
+    clearOriginals: () => call<CacheInfo>('originals_clear'),
+    configureIo: (config: IoConfig) => call<void>('io_configure', { config }),
     engineInfo: () => call<EngineInfo>('engine_info'),
     onEngineInfo: (l: (e: EngineInfo) => void) => this.listen(this.engineListeners, l),
     startupPhotos: () => call<string[]>('startup_photos'),
@@ -208,7 +239,7 @@ export class TauriBackend implements Backend {
     ])
     const card = cards[0]
     if (!card) throw toBackendError({ code: 'unknownProject' })
-    return { project: card, readOnly: readOnlyOf(s), parent }
+    return { project: card, readOnly: readOnlyOf(s), parent, location: s.location ?? 'online' }
   }
 
   private async photo(projectId: string, photoId: string): Promise<PhotoItem> {
@@ -240,7 +271,8 @@ export class TauriBackend implements Backend {
         for (const p of e.photos) seen.add(p.id)
         const photos = [...e.photos.map(photoItem), ...e.others.map(otherItem)]
         const folders = e.folders.map((f) => folderItem(f.name, f.token))
-        if (photos.length || folders.length) onEvent({ kind: 'batch', photos, folders })
+        const pairs = e.pairs ?? []
+        if (photos.length || folders.length || pairs.length) onEvent({ kind: 'batch', photos, folders, ...(pairs.length ? { pairs } : {}) })
       } else if (e.type === 'failed') failed = mapError({ code: 'io', io: e.error })
       else if (e.type === 'done') void finish(e.photos, e.offline).catch(fail)
     }

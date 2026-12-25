@@ -40,16 +40,11 @@ const ALLOWED: &[(&str, Scope, &str)] = &[
          契约包不依赖 shimmer-io（IO-20261216-02 合并契约时登记，已报给 N05）",
     ),
     (
-        "crates/shimmer-decode/src/cache.rs",
+        "crates/shimmer-decode/src/files.rs",
         File,
-        "N06：解码缓存读写自己的缓存目录，照片只以只读方式打开、读开头和末尾各 64 KiB 算键；\
-         整图要按文件映射给内核，访问层没有映射接口（UI-20261216-02 合并 N06、N07 时登记）；待迁移",
-    ),
-    (
-        "crates/shimmer-decode/src/decoder.rs",
-        File,
-        "N06：只读打开照片，直接读进和解码子进程共用的内存，读完就关。没有访问层的超时保护，\
-         照片在断掉的网络盘上时会等系统自己超时（UI-20261216-02 合并时登记）；待迁移",
+        "IO-20261216-01：解码缓存只碰本机缓存目录里自己命名的文件，不接触照片；整图要按文件映射给内核，\
+         访问层按设计没有映射接口（网络文件映射断线时程序会崩溃）。照片一律经访问层读，\
+         原来 cache.rs、decoder.rs 两项待迁移的例外已去掉",
     ),
     (
         "crates/shimmer-decode/src/shm.rs",

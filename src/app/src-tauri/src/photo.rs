@@ -1,20 +1,22 @@
 //! 打开照片（CORE-20261216-02；正式界面经 `view_cmd.rs` 用它）：解码子进程解出照片 → 建缩小图金字塔 → 交给渲染线程；
 //! 以及渲染线程按编辑文档出一帧（[`render_frame`]）。
 //!
-//! - 原图只读（铁律 1）：照片只经 `shimmer_decode::Decoder::decode_file` 以只读方式读一次（另外算缓存的键时
-//!   以只读方式读开头和末尾各 64 KiB），这里不写、不移动、不删除照片；解码缓存只写在缓存目录里。
+//! - 原图只读（铁律 1）：照片只经文件访问层（`shimmer-io`）以只读方式读，有期限、能取消；
+//!   这里不写、不移动、不删除照片；解码缓存、原图副本只写在缓存目录里。
+//! - 照片在网络位置或移动盘上时（`IO-20261216-01`），先整个复制到本机（[`Originals`]）再解码。以前打开过、
+//!   缓存还在的照片，位置断开时照样打得开：凭项目里记着的指纹找解码缓存和副本，见 [`locate`]。
 //! - 隐私（铁律 7）：日志只记扩展名、尺寸、耗时和错误种类，不记路径和文件名，不记像素。
 //! - 解码子进程 `shimmer-decode-worker` 要和主程序放在同一目录（[`Config::next_to_current_exe`]）。
 //! - 解码缓存（[`DecodeCache`]）：同一张照片第二次打开时读缓存，不再解码；缓存坏了、写不进去都改为直接解码，
 //!   只记一条不含路径的警告。缓存在后台线程写，不拖慢第一帧。
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     thread::JoinHandle,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use anyhow::Result;
@@ -31,9 +33,15 @@ use shimmer_core::{
     test_image,
 };
 use shimmer_decode::{
-    CancelToken, Config, DecodeCache, Decoder, Failure, Format, Meta, Want,
+    Config, DecodeCache, Decoder, Failure, Format, Input, Meta, Want,
     cache::{CacheError, Key, PendingWrite, Stored},
+    proto::Options,
     reason,
+};
+use shimmer_io::{
+    CancelToken, ErrorKind, Fingerprint, Fs, IoError, Lease, Opts, Originals, Readable, SourcePath,
+    fingerprint::{is_pending, quick_hash_of},
+    project::PhotoTarget,
 };
 
 /// 启动时、还没打开照片时画的测试图（程序生成）。长边取预览的清晰尺寸，拖动和松手的出图成本与照片相同。
@@ -125,9 +133,25 @@ pub struct OpenError {
     pub code: String,
 }
 
-impl OpenError {
-    fn decode(f: &Failure) -> Self {
-        Self { reason: f.reason(), code: failure_code(f) }
+impl From<Failure> for OpenError {
+    fn from(f: Failure) -> Self {
+        Self { reason: f.reason(), code: failure_code(&f) }
+    }
+}
+
+impl From<IoError> for OpenError {
+    fn from(e: IoError) -> Self {
+        let (reason, code) = match e.kind() {
+            ErrorKind::Offline => (reason::OFFLINE, "io offline"),
+            ErrorKind::Timeout => (reason::NO_RESPONSE, "io timeout"),
+            ErrorKind::PermissionDenied => (reason::NO_PERMISSION, "io permissionDenied"),
+            ErrorKind::NotFound => (reason::MISSING, "io notFound"),
+            ErrorKind::Busy => (reason::BUSY, "io busy"),
+            ErrorKind::Cancelled => (reason::OTHER, "cancelled"),
+            ErrorKind::Corrupt => (reason::UNREADABLE, "io changed"),
+            ErrorKind::DiskFull | ErrorKind::Other => (reason::UNREADABLE, "io other"),
+        };
+        Self { reason, code: code.into() }
     }
 }
 
@@ -172,6 +196,56 @@ pub struct Opened {
     pub from_cache: bool,
     /// 要写进解码缓存的内容（直接解码、且这种格式进缓存时才有）。由调用方决定在哪个线程写
     pub pending: Option<PendingWrite>,
+    /// 原图的本机副本。拿着它期间不会被淘汰；导出时从它读拍摄信息
+    pub copy: Option<Lease>,
+}
+
+/// 要打开哪张照片。
+pub struct Request<'a> {
+    pub src: &'a SourcePath,
+    /// 项目里记着的指纹：照片所在的位置连不上时凭它找缓存
+    pub known: Option<&'a Fingerprint>,
+    /// 已经知道那个位置连不上：先看缓存，不去等
+    pub offline: bool,
+    pub cancel: &'a CancelToken,
+    /// 进展（给界面显示"正在连接""正在复制到本机"）。只有可能断开的位置才会报
+    pub progress: &'a (dyn Fn(Progress) + Sync),
+}
+
+impl<'a> Request<'a> {
+    pub fn new(src: &'a SourcePath, cancel: &'a CancelToken) -> Self {
+        Self { src, known: None, offline: false, cancel, progress: &|_| {} }
+    }
+
+    pub fn of(target: &'a PhotoTarget, cancel: &'a CancelToken) -> Self {
+        Self { known: Some(&target.fingerprint), offline: target.offline, ..Self::new(&target.src, cancel) }
+    }
+}
+
+/// 打开照片的进展。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "phase", rename_all = "camelCase")]
+pub enum Progress {
+    /// 正在等照片所在的位置回应
+    Connecting,
+    /// 正在复制到本机（字节数）
+    Copying { done: u64, total: u64 },
+    /// 复制好了，正在解码
+    Decoding,
+}
+
+/// 照片从哪里读，见 [`locate`]。
+pub struct Located {
+    src: PathBuf,
+    ext: String,
+    start: Instant,
+    /// 解码缓存里就有，不用再解
+    cached: Option<Opened>,
+    copy: Option<Lease>,
+    /// 照片在可能断开的位置上
+    remote: bool,
+    /// 刚看到的指纹；原来的位置读不了、用的是缓存时为 None
+    pub seen: Option<Fingerprint>,
 }
 
 fn photo_info(path: &Path, meta: &Meta, photo: &Photo) -> PhotoInfo {
@@ -191,63 +265,213 @@ fn cache_warning(ext: &str, what: &str, e: &CacheError) {
     log::warn!("解码缓存{what}，改为直接解码：{ext}，{e}");
 }
 
-/// 打开一张照片并建好缩小图：有解码缓存时先查缓存，命中就不解码。失败时返回"打不开"的原因，不影响已经打开的照片。
-pub fn open_path(
-    decoder: &mut Decoder,
+/// 可能断开的位置上，等第一次回应最多等多久；到时间先看缓存里有没有，没有再接着等
+const FIRST_ANSWER: Duration = Duration::from_secs(3);
+
+impl Located {
+    pub fn is_remote(&self) -> bool {
+        self.remote
+    }
+}
+
+/// 按指纹在本机找：解码缓存、原图副本。
+fn find_local(
+    originals: Option<&Originals>,
     cache: Option<&DecodeCache>,
-    path: &Path,
-    cancel: &CancelToken,
-) -> Result<Opened, OpenError> {
-    let ext = extension(path);
-    let start = Instant::now();
-    let key = cache.and_then(|_| match Key::of(path, &decoder.config.options) {
-        Ok(key) => Some(key),
-        // 照片本身不存在、读不了：后面解码会报"打不开"，这里不重复记
-        Err(e) if matches!(e.io, Some(std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied)) => None,
+    options: &Options,
+    fp: &Fingerprint,
+    at: &mut Located,
+) -> bool {
+    at.copy = originals.and_then(|o| o.get(fp));
+    at.cached = cache.and_then(|c| match c.load(&Key::new(fp.size, &fp.quick_hash, options)) {
+        Ok(Some(cached)) => {
+            let photo = Photo::from_pyramid(cached.pyramid, false);
+            let (width, height) = photo.size();
+            log::info!(
+                "打开照片：{}，{width}x{height}，{}，读解码缓存 {:.0} 毫秒（{:.0} MB），提示 {} 条",
+                at.ext,
+                format_name(cached.meta.format),
+                ms(at.start),
+                cached.bytes as f64 / 1048576.0,
+                cached.meta.warnings.len()
+            );
+            let info = photo_info(&at.src, &cached.meta, &photo);
+            Some(Opened { photo, info, from_cache: true, pending: None, copy: None })
+        }
+        Ok(None) => None,
         Err(e) => {
-            cache_warning(&ext, "算不出键", &e);
+            cache_warning(&at.ext, "不能用（已删掉）", &e);
             None
         }
     });
-    if let (Some(cache), Some(key)) = (cache, &key) {
-        match cache.load(key) {
-            Ok(Some(cached)) => {
-                let photo = Photo::from_pyramid(cached.pyramid, false);
-                let (width, height) = photo.size();
-                log::info!(
-                    "打开照片：{ext}，{width}x{height}，{}，读解码缓存 {:.0} 毫秒（{:.0} MB），提示 {} 条",
-                    format_name(cached.meta.format),
-                    ms(start),
-                    cached.bytes as f64 / 1048576.0,
-                    cached.meta.warnings.len()
-                );
-                let info = photo_info(path, &cached.meta, &photo);
-                return Ok(Opened { photo, info, from_cache: true, pending: None });
-            }
-            Ok(None) => {}
-            Err(e) => cache_warning(&ext, "不能用（已删掉）", &e),
+    at.copy.is_some() || at.cached.is_some()
+}
+
+/// 打开照片的第一步：弄清楚从哪里读，在网络位置或移动盘上的先复制到本机。不占解码器，可以取消。
+///
+/// 1. 看一眼原图，算出它现在的指纹；
+/// 2. 看不到（断开、没有回应、盘拔了）而项目里记着指纹时，用本机的解码缓存或副本；都没有就报告原因；
+/// 3. 解码缓存里有就用它；没有、又在可能断开的位置上，就复制一份到本机。
+pub fn locate(
+    fs: &Fs,
+    originals: Option<&Originals>,
+    cache: Option<&DecodeCache>,
+    options: &Options,
+    req: &Request,
+) -> Result<Located, OpenError> {
+    let mut at = Located {
+        src: req.src.as_path().to_path_buf(),
+        ext: extension(req.src.as_path()),
+        start: Instant::now(),
+        cached: None,
+        copy: None,
+        remote: fs.location_kind(req.src.as_path()).may_disconnect(),
+        seen: None,
+    };
+    let known = req.known.filter(|f| !is_pending(f));
+    if req.offline
+        && let Some(known) = known
+        && find_local(originals, cache, options, known, &mut at)
+    {
+        log::info!("打开照片：{}，原来的位置连不上，用本机的缓存", at.ext);
+        return Ok(at);
+    }
+    let look = |limit: Option<Duration>| {
+        let mut o = Opts::default().cancel(req.cancel);
+        o.timeout = limit;
+        fs.quick_fingerprint(req.src, o).wait().map_err(|e| fs.explain(e))
+    };
+    if at.remote {
+        (req.progress)(Progress::Connecting);
+    }
+    let mut first = look(at.remote.then_some(FIRST_ANSWER));
+    if let Err(e) = &first
+        && e.kind() != ErrorKind::Cancelled
+        && (at.remote || e.kind() == ErrorKind::Offline)
+    {
+        if let Some(known) = known
+            && find_local(originals, cache, options, known, &mut at)
+        {
+            log::info!("打开照片：{}，原来的位置读不了（{}），用本机的缓存", at.ext, e.kind().label());
+            return Ok(at);
+        }
+        // 休眠的网络硬盘醒过来要十来秒：缓存里没有，就再等一次
+        if at.remote && !req.offline && e.kind() == ErrorKind::Timeout {
+            first = look(None);
         }
     }
-    let decode_start = Instant::now();
-    let decoded = decoder.decode_file(path, Want::Image, cancel).map_err(|f| {
-        let e = OpenError::decode(&f);
-        // 用户换了照片而取消的不算失败
-        let level = if matches!(f, Failure::Cancelled) { log::Level::Info } else { log::Level::Warn };
+    let fail = |e: IoError, start: Instant, ext: &str| {
+        let e = OpenError::from(e);
+        let level = if e.code == "cancelled" { log::Level::Info } else { log::Level::Warn };
         log::log!(level, "打开照片失败：{ext}，{}，{:.0} 毫秒", e.code, ms(start));
         e
-    })?;
+    };
+    let fp = first.map_err(|e| fail(e, at.start, &at.ext))?;
+    at.seen = Some(fp.clone());
+    // 本机硬盘上的照片不找副本
+    find_local(originals.filter(|_| at.remote), cache, options, &fp, &mut at);
+    if at.cached.is_none()
+        && at.copy.is_none()
+        && let Some(originals) = originals.filter(|o| o.wants(req.src))
+    {
+        let mut last = Instant::now();
+        let mut report = |done, total| {
+            // 开头和结尾都报，中间最多一秒十次
+            if done == 0 || done == total || last.elapsed() >= Duration::from_millis(100) {
+                last = Instant::now();
+                (req.progress)(Progress::Copying { done, total });
+            }
+        };
+        at.copy = originals
+            .fetch(req.src, &fp, req.cancel, &mut report)
+            .map_err(|e| fail(fs.explain(e), at.start, &at.ext))?;
+        if let Some(c) = &at.copy {
+            log::info!("原图已复制到本机：{}，{:.0} MB，{:.0} 毫秒", at.ext, c.size() as f64 / 1048576.0, ms(at.start));
+        }
+    }
+    Ok(at)
+}
+
+/// 把照片读进和解码子进程共用的内存，一块一块地读：停住超过期限才算超时，随时能取消。
+fn read_input(fs: &Fs, from: &impl Readable, cancel: &CancelToken) -> Result<Input, OpenError> {
+    let mut stream = fs.open_stream(from, Opts::default().cancel(cancel))?;
+    Input::filled(stream.size(), |buf| {
+        stream.read_to(&mut |at, data| {
+            buf[at as usize..at as usize + data.len()].copy_from_slice(data);
+            Ok(())
+        })?;
+        Ok::<(), OpenError>(())
+    })
+}
+
+/// 打开照片的第二步：读进内存、解码、建好缩小图（解码缓存里有时直接给）。失败时返回"打不开"的原因，不影响已经打开的照片。
+pub fn decode_located(
+    decoder: &mut Decoder,
+    originals: Option<&Originals>,
+    cache: Option<&DecodeCache>,
+    fs: &Fs,
+    mut at: Located,
+    cancel: &CancelToken,
+) -> Result<Opened, OpenError> {
+    if let Some(mut opened) = at.cached.take() {
+        opened.copy = at.copy;
+        return Ok(opened);
+    }
+    let (ext, start) = (at.ext, at.start);
+    let fail = |e: OpenError| {
+        // 用户换了照片而取消的不算失败
+        let level = if e.code == "cancelled" { log::Level::Info } else { log::Level::Warn };
+        log::log!(level, "打开照片失败：{ext}，{}，{:.0} 毫秒", e.code, ms(start));
+        e
+    };
+    let mut input = None;
+    if let Some(copy) = &at.copy {
+        match read_input(fs, copy.path(), cancel) {
+            Ok(i) if copy.holds(i.bytes()) => input = Some(i),
+            Err(e) if e.code == "cancelled" => return Err(fail(e)),
+            r => {
+                log::warn!(
+                    "原图的本机副本不能用（{}），改为直接读原来的位置",
+                    r.err().map_or("内容不对".into(), |e| e.code)
+                );
+                if let (Some(o), Some(copy)) = (originals, at.copy.take()) {
+                    o.discard(copy);
+                }
+            }
+        }
+    }
+    let input = match input {
+        Some(i) => i,
+        None => read_input(fs, &SourcePath::new(&at.src), cancel).map_err(&fail)?,
+    };
+    // 键按真正读到的内容算：读之前刚好被换掉的照片不会存错
+    let key =
+        cache.map(|_| Key::new(input.bytes().len() as u64, &quick_hash_of(input.bytes()), &decoder.config.options));
+    let decode_start = Instant::now();
+    let hint = at.src.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let stop = {
+        let cancel = cancel.clone();
+        shimmer_decode::CancelToken::following(move || cancel.is_cancelled())
+    };
+    let decoded = decoder.decode_input(&input, &hint, Want::Image, &stop).map_err(|f| fail(f.into()))?;
+    // 解完就放掉文件内容，建缩小图时要用内存
+    drop(input);
     let decode_ms = ms(decode_start);
-    let fail = |what: &str, e: anyhow::Error| {
+    let broken = |what: &str, e: anyhow::Error| {
         // 不记 e 的内容：可能带着解码库给的文字
         drop(e);
         log::warn!("打开照片失败：{ext}，{what}");
         OpenError { reason: reason::OTHER, code: what.into() }
     };
-    let source = decoded.to_source().map_err(|e| fail("source", e))?;
+    let source = decoded.to_source().map_err(|e| broken("source", e))?;
     let built = Instant::now();
-    let photo = Photo::new(source, false).map_err(|e| fail("pyramid", e))?;
+    let photo = Photo::new(source, false).map_err(|e| broken("pyramid", e))?;
     let pending = match (cache, key) {
-        (Some(cache), Some(key)) => cache.prepare(key, path, &decoded.meta, photo.pyramid.clone()),
+        (Some(cache), Some(key)) => {
+            // 照片在别的位置上时不用比较是不是同一个目录，也免得去问断开的共享
+            let photo_dir = at.src.parent().filter(|_| !at.remote).map(Path::to_path_buf);
+            cache.prepare(key, photo_dir, &decoded.meta, photo.pyramid.clone())
+        }
         _ => None,
     };
     let (width, height) = photo.size();
@@ -262,8 +486,8 @@ pub fn open_path(
             (true, false) => "不收这种格式或不可用",
         }
     );
-    let info = photo_info(path, &decoded.meta, &photo);
-    Ok(Opened { photo, info, from_cache: false, pending })
+    let info = photo_info(&at.src, &decoded.meta, &photo);
+    Ok(Opened { photo, info, from_cache: false, pending, copy: at.copy })
 }
 
 /// 写一条解码缓存并记日志（不含路径）。在后台线程里调用。
@@ -287,6 +511,9 @@ pub struct Opener {
     decoder: Mutex<Option<Decoder>>,
     /// 解码子进程的位置和选项；None 时照片一律打不开
     config: Option<Config>,
+    fs: Fs,
+    /// 网络位置和移动盘上的照片的本机副本
+    originals: Option<Originals>,
     cache: Option<DecodeCache>,
     /// 正在后台写的解码缓存。同一时间只写一条（写的时候照片一直占着内存）
     writer: Mutex<Option<JoinHandle<()>>>,
@@ -294,53 +521,66 @@ pub struct Opener {
 
 impl Opener {
     /// `cache` 为 None 时不用解码缓存
-    pub fn new(cache: Option<DecodeCache>) -> Self {
+    pub fn new(fs: Fs, originals: Option<Originals>, cache: Option<DecodeCache>) -> Self {
         let config = Config::next_to_current_exe().ok();
         match &config {
             Some(c) if c.worker.is_file() => log::info!("解码子进程在主程序旁边"),
             // 不记路径：路径里可能有用户名
             _ => log::warn!("主程序所在目录里没有解码子进程 shimmer-decode-worker，照片会打不开"),
         }
-        Self::with_config(config, cache)
+        Self::with_config(config, fs, originals, cache)
     }
 
-    pub fn with_config(config: Option<Config>, cache: Option<DecodeCache>) -> Self {
-        Self { decoder: Mutex::new(None), config, cache, writer: Mutex::new(None) }
+    pub fn with_config(
+        config: Option<Config>,
+        fs: Fs,
+        originals: Option<Originals>,
+        cache: Option<DecodeCache>,
+    ) -> Self {
+        Self { decoder: Mutex::new(None), config, fs, originals, cache, writer: Mutex::new(None) }
+    }
+
+    pub fn originals(&self) -> Option<&Originals> {
+        self.originals.as_ref()
     }
 
     pub fn cache(&self) -> Option<&DecodeCache> {
         self.cache.as_ref()
     }
 
-    /// 同一时间只解一张；第二个请求排队。没命中解码缓存时，解码完在后台线程写缓存。
+    fn config(&self) -> Result<&Config, OpenError> {
+        self.config.as_ref().ok_or_else(|| OpenError { reason: reason::DECODER_UNAVAILABLE, code: "workerPath".into() })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_writer(&self) {
+        if let Some(t) = self.writer.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = t.join();
+        }
+    }
+
+    /// 第一步，见 [`locate`]。可能要等网络，不占解码器；几张照片可以同时做。
+    pub fn locate(&self, req: &Request) -> Result<Located, OpenError> {
+        locate(&self.fs, self.originals.as_ref(), self.cache.as_ref(), &self.config()?.options, req)
+    }
+
+    /// 第二步。同一时间只解一张；第二个请求排队。没命中解码缓存时，解码完在后台线程写缓存（`store` 为假时不写：
+    /// 导出几百张时写缓存要多写几十 GB，还会挤掉用户正在修的那些）。
     /// 用户已经换到别的照片时用 `cancel` 停下来，不必等它解完。
-    pub fn open(&self, path: &Path, cancel: &CancelToken) -> Result<Opened, OpenError> {
-        self.open_with(path, cancel, true)
-    }
-
-    /// 只用这一次（IO-20261216-03 导出）：缓存里有就读，没有也不写。一批导出几百张时，
-    /// 写缓存要多写几十 GB，还会挤掉用户正在修的那些。
-    pub fn open_once(&self, path: &Path, cancel: &CancelToken) -> Result<Opened, OpenError> {
-        self.open_with(path, cancel, false)
-    }
-
-    fn open_with(&self, path: &Path, cancel: &CancelToken, store: bool) -> Result<Opened, OpenError> {
+    pub fn decode(&self, at: Located, cancel: &CancelToken, store: bool) -> Result<Opened, OpenError> {
         let mut slot = self.decoder.lock().unwrap_or_else(|e| e.into_inner());
         if slot.is_none() {
-            let config = self
-                .config
-                .clone()
-                .ok_or_else(|| OpenError { reason: reason::DECODER_UNAVAILABLE, code: "workerPath".into() })?;
-            *slot = Some(Decoder::new(config));
+            *slot = Some(Decoder::new(self.config()?.clone()));
         }
-        let mut opened = open_path(slot.as_mut().expect("刚放进去"), self.cache.as_ref(), path, cancel)?;
+        let decoder = slot.as_mut().expect("刚放进去");
+        let mut opened = decode_located(decoder, self.originals.as_ref(), self.cache.as_ref(), &self.fs, at, cancel)?;
         if let Some(pending) = opened.pending.take().filter(|_| store) {
             let mut writer = self.writer.lock().unwrap_or_else(|e| e.into_inner());
             // 上一条还没写完就等它写完（一般早就写完了：这张照片的解码比写缓存慢）
             if let Some(previous) = writer.take() {
                 let _ = previous.join();
             }
-            let ext = extension(path);
+            let ext = format!(".{}", opened.info.format);
             let spawned = std::thread::Builder::new()
                 .name("decode-cache-writer".into())
                 .spawn(move || write_cache(pending, &ext));
@@ -391,10 +631,23 @@ pub(crate) fn test_config() -> Config {
 mod tests {
     use super::*;
     use shimmer_core::{AdapterChoice, output::OutputSpace};
-    use std::path::PathBuf;
+    use shimmer_io::FsConfig;
 
     fn decoder() -> Decoder {
         Decoder::new(test_config())
+    }
+
+    /// 两步连着做，不用原图副本（本机硬盘上的照片就是这样打开的）
+    fn open_path(
+        d: &mut Decoder,
+        cache: Option<&DecodeCache>,
+        path: &Path,
+        cancel: &CancelToken,
+    ) -> Result<Opened, OpenError> {
+        let fs = Fs::new(FsConfig::default());
+        let src = SourcePath::new(path);
+        let at = locate(&fs, None, cache, &d.config.options, &Request::new(&src, cancel))?;
+        decode_located(d, None, cache, &fs, at, cancel)
     }
 
     /// 本次测试自己的临时目录（`verify.ps1` 把 TMP 设在 .tmp\<分支>\tmp）
@@ -502,8 +755,7 @@ mod tests {
         let dir = temp_dir("missing");
         let mut d = decoder();
         let missing = open_path(&mut d, None, &dir.join("没有这个文件.png"), &CancelToken::new()).err().unwrap();
-        assert_eq!(missing.code, "io");
-        assert_eq!(missing.reason, reason::UNREADABLE);
+        assert_eq!((missing.code.as_str(), missing.reason), ("io notFound", reason::MISSING));
         let empty = dir.join("empty.png");
         std::fs::write(&empty, []).unwrap();
         let e = open_path(&mut d, None, &empty, &CancelToken::new()).err().unwrap();

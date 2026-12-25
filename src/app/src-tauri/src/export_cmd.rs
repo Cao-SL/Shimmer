@@ -23,11 +23,14 @@ use shimmer_export::{
     record::{Done, document_hash, to_record},
     settings::SETTINGS_VERSION,
 };
-use shimmer_io::{CancelToken, ErrorKind, ExportDir, Opts, Project, SourcePath, project::ProjectErrorCode};
+use shimmer_io::{
+    CancelToken, ErrorKind, ExportDir, Opts, Project,
+    project::{PhotoTarget, ProjectErrorCode},
+};
 use shimmer_platform::paths::DataDirs;
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, mpsc},
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 use tauri::{App, AppHandle, Manager, Runtime, State, WebviewWindow, ipc::Channel};
@@ -35,6 +38,8 @@ use tauri_plugin_dialog::DialogExt;
 
 /// 退出程序时最多等正在写的那张收尾这么久
 const STOP_LIMIT: Duration = Duration::from_secs(6);
+/// 导出前看照片在不在最多等多久
+const PROBE: Duration = Duration::from_secs(3);
 /// 扫描时还不知道尺寸的照片，估算体积时按这个大小算
 const ASSUMED_SIZE: (u32, u32) = (6000, 4000);
 
@@ -51,7 +56,7 @@ pub struct Job {
     file_name: String,
     package: PathBuf,
     /// 照片已经不在项目里时为 None：照样排进去，算失败并说明原因，不能悄悄少一张
-    src: Option<SourcePath>,
+    target: Option<PhotoTarget>,
     /// 点导出时的编辑文档；读不出来时这一张算失败，不能当作没改过导出去
     document: Option<Arc<EditDocument>>,
 }
@@ -167,59 +172,41 @@ impl AppSource {
     }
 }
 
-/// `f` 执行期间，文件访问层的取消标记被取消时，把解码的取消标记也取消
-fn with_decode_cancel<T>(cancel: &CancelToken, f: impl FnOnce(&shimmer_decode::CancelToken) -> T) -> T {
-    let decode = shimmer_decode::CancelToken::new();
-    std::thread::scope(|s| {
-        let (done, wait) = mpsc::channel::<()>();
-        let watched = decode.clone();
-        s.spawn(move || {
-            // `done` 丢掉（`f` 返回或出错）时马上结束
-            while let Err(mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(Duration::from_millis(50)) {
-                if cancel.is_cancelled() {
-                    watched.cancel();
-                    return;
-                }
-            }
-        });
-        let out = f(&decode);
-        drop(done);
-        out
-    })
-}
-
 fn open_failed(e: &OpenError) -> ExportError {
-    let r = if e.reason == reason::OUT_OF_MEMORY { Reason::OutOfMemory } else { Reason::CannotOpen };
+    let r = match e.reason {
+        reason::OUT_OF_MEMORY => Reason::OutOfMemory,
+        // 照片被移走、盘没插，和"文件坏了"是两回事
+        reason::MISSING | reason::OFFLINE | reason::NO_RESPONSE => Reason::OriginalMissing,
+        _ => Reason::CannotOpen,
+    };
     ExportError::new(r, format!("打不开照片：{}", e.code))
 }
 
 impl Source<Job> for AppSource {
     fn open(&self, job: &Job, cancel: &CancelToken) -> Result<Ready, ExportError> {
-        let src = job.src.as_ref().ok_or_else(|| ExportError::new(Reason::NotInProject, "照片不在项目里了"))?;
+        let target = job.target.as_ref().ok_or_else(|| ExportError::new(Reason::NotInProject, "照片不在项目里了"))?;
         let document =
             job.document.as_ref().ok_or_else(|| ExportError::new(Reason::EditsUnreadable, "编辑记录读不出来"))?;
         let fs = self.with(|hub, _| hub.lib().fs().clone());
-        // 先看在不在：照片被移走、盘没插，和"文件坏了"是两回事
-        if let Err(e) = fs.metadata(src, Opts::default().cancel(cancel)).wait() {
-            return Err(match e.kind() {
-                ErrorKind::NotFound | ErrorKind::Offline | ErrorKind::Timeout => {
-                    ExportError::new(Reason::OriginalMissing, e.kind().label())
-                }
-                ErrorKind::Cancelled => ExportError::cancelled(),
-                _ => ExportError::new(Reason::CannotOpen, e.kind().label()),
-            });
+        // 开着的照片也看一眼：文件被用户删掉、移走了就不导出。位置连不上的不算，有本机缓存时照样导出
+        if !target.offline
+            && let Err(e) = fs.metadata(&target.src, Opts::default().timeout(PROBE).cancel(cancel)).wait()
+            && fs.explain(e).kind() == ErrorKind::NotFound
+        {
+            return Err(ExportError::new(Reason::OriginalMissing, ErrorKind::NotFound.label()));
         }
-        let (pyramid, assets) =
-            with_decode_cancel(cancel, |token| self.with(|_, views| views.photo_for_export(&job.photo_id, src, token)))
-                .map_err(|e| if cancel.is_cancelled() { ExportError::cancelled() } else { open_failed(&e) })?;
+        let photo = self
+            .with(|_, views| views.photo_for_export(&job.photo_id, target, cancel))
+            .map_err(|e| if cancel.is_cancelled() { ExportError::cancelled() } else { open_failed(&e) })?;
+        let (pyramid, assets) = (photo.pyramid.clone(), photo.assets.clone());
         let prep = prepare(document, &pyramid.source, &assets, None)
             .map_err(|e| ExportError::new(Reason::Other, format!("编辑文档用不了：{e:#}")))?;
         if !prep.skipped.is_empty() {
             // 与预览一致：这个版本还没有算法的操作跳过不做。成片会离开软件，所以结果里要说一声
             log::warn!("导出：有 {} 项编辑这个版本不会做，已跳过", prep.skipped.len());
         }
-        let exif = read_exif(&fs, src, cancel);
-        let stem = src.as_path().file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let exif = read_exif(&fs, &photo.read_from, cancel);
+        let stem = target.src.as_path().file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let incomplete = !prep.skipped.is_empty();
         Ok(Ready { pyramid, prep, exif, stem, incomplete })
     }
@@ -392,14 +379,14 @@ impl Exports {
     }
 }
 
-/// 项目里没有这张照片时 `src` 为 None，名字是空的（界面另有说法）
+/// 项目里没有这张照片时 `target` 为 None，名字是空的（界面另有说法）
 fn job(project: &Project, project_id: &str, pick: &Pick) -> Job {
     let view = project.describe(std::slice::from_ref(&pick.photo_id)).pop();
     let (active, file_name) = view.map(|v| (v.active_variant, v.file_name)).unwrap_or_default();
     let variant_id = pick.variant_id.clone().unwrap_or(active);
     Job {
         project_id: project_id.to_owned(),
-        src: project.photo_path(&pick.photo_id),
+        target: project.photo_target(&pick.photo_id),
         document: project.document(&pick.photo_id, Some(&variant_id)).ok().map(Arc::new),
         photo_id: pick.photo_id.clone(),
         variant_id,
@@ -873,7 +860,7 @@ mod tests {
         assert!(e.free_bytes.is_some_and(|n| n > 0));
         // 正开着的那张知道尺寸
         let a = &b.photos[0];
-        b.w.views.open(a, &b.w.hub.photo_path(&b.project, a).unwrap()).unwrap();
+        b.w.views.open(a, &b.w.hub.photo_target(&b.project, a).unwrap(), &|_| {}).unwrap();
         assert_eq!(est(png_settings(), std::slice::from_ref(a)).unwrap().size, Some((320, 200)));
         let big = json!({"version": 1, "format": "png", "size": {"mode": "percent", "value": 60000, "enlarge": true}});
         assert_eq!(est(big, &b.photos).unwrap().too_large, 2);
@@ -922,7 +909,8 @@ mod tests {
         let (ws, private) = shimmer_decode::own_peak_memory().expect("这个系统上量不了内存峰值");
         // 解码子进程的峰值：主进程的数读完以后再单独解一次
         let mut d = shimmer_decode::Decoder::new(crate::photo::test_config());
-        let img = d.decode_file(&photo, shimmer_decode::Want::Image, &shimmer_decode::CancelToken::new()).unwrap();
+        let cancel = shimmer_decode::CancelToken::new();
+        let img = d.decode_bytes(&before, "arw", shimmer_decode::Want::Image, &cancel).unwrap();
         let worker = img.worker_peak_memory.unwrap_or(0);
         let file = b.exports.reveal_path(s.id).unwrap();
         let mb = |n: u64| n >> 20;

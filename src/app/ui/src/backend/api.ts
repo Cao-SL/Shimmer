@@ -12,12 +12,16 @@
 import type {
   CacheInfo,
   EngineInfo,
+  LocationEvent,
   OpenedProject,
+  OpenProgress,
+  PairsEvent,
   PhotoInfo,
   PhotoItem,
   PhotoFlag,
   PhotoStatusEvent,
   ProjectSummary,
+  RelinkReport,
   SaveStateEvent,
   ScanEvent,
   Unsaved,
@@ -69,7 +73,9 @@ export interface ViewApi {
    * 打开（解码）一张照片，预览之前要先做。后端只留一张打开的照片：打开别的会放掉这一张，
    * 还没解完的那次抛 cancelled。RAW 第一次要几秒。
    */
-  open(projectId: string, photoId: string): Promise<PhotoInfo>
+  open(projectId: string, photoId: string, onProgress?: (p: OpenProgress) => void): Promise<PhotoInfo>
+  /** 不等了：正在打开的这张照片停下来，那次 open 抛 cancelled */
+  cancelOpen(photoId: string): Promise<void>
   preview(doc: DocRef, request: PreviewRequest): Promise<PreviewFrame>
 }
 
@@ -105,6 +111,16 @@ export interface ProjectApi {
   setActiveVariant(projectId: string, photoId: string, variantId: string): Promise<PhotoItem>
   /** 缩略图：长边 edge 像素，反映这种修法当前的样子 */
   thumbnail(projectId: string, photoId: string, variantId: string | null, edge: number): Promise<PreviewFrame>
+  /**
+   * 照片文件夹改了名、挪了地方或盘符变了：重新关联到 token 指的文件夹。一张都配不上、取消（抛 cancelled）时什么都不改；
+   * 改了的话要重新扫描
+   */
+  relinkFolder(projectId: string, token: string, onProgress: (done: number, total: number) => void): Promise<RelinkReport>
+  cancelRelink(): Promise<void>
+  /** 照片所在的位置断开、不见了或恢复了；恢复后照片的状态由 onPhotoStatus 送来 */
+  onLocation(listener: (e: LocationEvent) => void): () => void
+  /** 后端自己重新核对时，照片配上了、拆开了 */
+  onPairs(listener: (e: PairsEvent) => void): () => void
   onPhotoStatus(listener: (e: PhotoStatusEvent) => void): () => void
   onSaveState(listener: (e: SaveStateEvent) => void): () => void
 }
@@ -127,6 +143,14 @@ export interface ExportApi {
   onStatus(listener: (s: ExportStatus) => void): () => void
 }
 
+/** 外壳要知道的设置（设置文件的格式由界面定，外壳不读它） */
+export interface IoConfig {
+  /** 原图副本最多占多少字节；0 表示不留副本 */
+  readonly originalsMaxBytes: number
+  /** 每隔几秒看一次照片所在的位置还在不在；0 表示不自动看 */
+  readonly watchSeconds: number
+}
+
 export interface AppApi {
   /** 本机设置；还没有设置文件时为 null */
   loadSettings(): Promise<unknown>
@@ -135,6 +159,10 @@ export interface AppApi {
   pickProjectsLocation(): Promise<string | null>
   cacheInfo(): Promise<CacheInfo>
   clearCache(): Promise<CacheInfo>
+  /** 删掉原图的本机副本（正在用的留着） */
+  clearOriginals(): Promise<CacheInfo>
+  /** 把和文件访问有关的设置告诉外壳；启动时和改了以后各一次 */
+  configureIo(config: IoConfig): Promise<void>
   engineInfo(): Promise<EngineInfo>
   onEngineInfo(listener: (e: EngineInfo) => void): () => void
   /** 启动参数指定要打开的照片（只在调试构建里有）；没有时为空 */

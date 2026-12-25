@@ -2,7 +2,8 @@
 //! 同一张照片第二次打开时直接读缓存，不再解码。
 //!
 //! - **位置**：应用给的目录（`DataDirs::cache` 下的 `decoded`），可以随时整个删掉，下次自动重建。
-//! - **键**：照片的完整路径、文件大小、修改时间、开头和末尾各 64 KiB 的内容、解码选项，一起算 SHA-256；
+//! - **键**：照片的指纹（文件大小、开头和末尾各 64 KiB 的哈希）和解码选项，一起算 SHA-256（`IO-20261216-01`：
+//!   不含路径，所以照片挪了位置照样命中，共享目录断开时不用碰原图就知道有没有）；
 //!   文件名是这个哈希（64 位十六进制），缓存文件和目录里没有照片的路径和文件名。
 //! - **版本**：文件头里有缓存格式版本，以及由 [`DECODE_VERSION`](crate::DECODE_VERSION)、协议版本、应用版本号、
 //!   缩小图的级数和算法（用一张程序生成的小图实算一次缩小图取指纹）算出的指纹；不符就删掉重建。
@@ -14,33 +15,31 @@
 //! - **上限**：默认 [`DEFAULT_MAX_BYTES`]，超过时删最久没用的（命中时更新文件的修改时间）；
 //!   单张超过上限的不缓存。正在被映射的条目删不掉时跳过，下次再删。
 //! - **失败**：任何缓存故障都只返回错误，由调用方记一条不含路径的警告、改为直接解码；坏的缓存文件当场删掉。
-//! - **原图只读**：算键时只读方式打开照片、读开头和末尾；缓存目录就是照片所在目录时不写。
+//! - **原图只读**：这里不打开照片；缓存目录就是照片所在目录时不写。碰缓存文件的操作都在 `files.rs`。
 //!
 //! 这里不记日志，结果和错误码交给调用方记（日志只记代码，不记路径）。
 
 use std::ffi::OsStr;
-use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime};
 
 use sha2::{Digest, Sha256};
 use shimmer_core::source::{PYRAMID_LEVELS, PixelBytes, Plane, Pyramid, SourceColor, SourceImage, SourceLayout};
 
+use crate::files::{self, Mapping};
 use crate::proto::{Format, Meta, Options, RawColor};
 
 /// 缓存文件格式的版本。文件布局变化时加一。
-pub const CACHE_FORMAT: u32 = 1;
+pub const CACHE_FORMAT: u32 = 2;
 /// 默认上限 2 GiB（开发机磁盘紧张，不定大；以后在设置里可调，N08）
 pub const DEFAULT_MAX_BYTES: u64 = 2 << 30;
 
 const MAGIC: [u8; 8] = *b"SHMDCAC\x01";
 const ENTRY_EXT: &str = "sdc";
 const TMP_EXT: &str = "sdctmp";
-/// 算键时读照片开头和末尾各多少字节
-const KEY_SAMPLE: u64 = 64 << 10;
 /// 文件头（含解码说明）最大多少字节
 const MAX_HEADER: usize = 1 << 20;
 /// 整图像素从按页对齐的位置开始
@@ -81,67 +80,35 @@ impl std::fmt::Display for CacheError {
 
 impl std::error::Error for CacheError {}
 
-/// 一张照片在缓存里的键。只在内存里带着照片所在目录（判断"不写进照片所在目录"用），不写进任何文件。
-#[derive(Clone, PartialEq)]
+/// 一张照片在缓存里的键。
+#[derive(Clone, PartialEq, Eq)]
 pub struct Key {
     hash: [u8; 32],
-    photo_dir: Option<PathBuf>,
-    options: Options,
 }
 
 impl std::fmt::Debug for Key {
-    /// 只显示哈希，不显示路径
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Key({})", self.hex())
     }
 }
 
 impl Key {
-    /// 只读方式打开照片，取大小、修改时间、开头和末尾各 64 KiB。照片不会被改动（访问时间除外）。
-    pub fn of(photo: &Path, options: &Options) -> Result<Self, CacheError> {
-        let mut file = File::open(photo).map_err(CacheError::io("keyOpen"))?;
-        let meta = file.metadata().map_err(CacheError::io("keyStat"))?;
-        if !meta.is_file() {
-            return Err(CacheError::new("notFile"));
-        }
-        let len = meta.len();
-        let modified = meta.modified().map_err(CacheError::io("keyTime"))?;
-        let nanos: i128 = match modified.duration_since(UNIX_EPOCH) {
-            Ok(d) => d.as_nanos() as i128,
-            Err(e) => -(e.duration().as_nanos() as i128),
-        };
-        let head = read_at(&mut file, 0, KEY_SAMPLE.min(len)).map_err(CacheError::io("keyRead"))?;
-        let tail_start = len.saturating_sub(KEY_SAMPLE);
-        let tail = read_at(&mut file, tail_start, len - tail_start).map_err(CacheError::io("keyRead"))?;
-        drop(file);
-        let full =
-            fs::canonicalize(photo).or_else(|_| std::path::absolute(photo)).map_err(CacheError::io("keyPath"))?;
-        let options_json = serde_json::to_vec(options).map_err(|_| CacheError::new("keyOptions"))?;
+    /// 由照片的指纹算：文件大小、快速哈希（头尾各 64 KiB 的 XXH3-128，见 `shimmer-io` 的指纹）和解码选项。
+    /// 与照片放在哪里、叫什么名字、修改时间无关，也不用打开照片：照片挪了位置、所在的共享目录断开时照样命中。
+    pub fn new(size: u64, quick_hash: &str, options: &Options) -> Self {
+        let options_json = serde_json::to_vec(options).unwrap_or_default();
         let mut h = Sha256::new();
         h.update(b"shimmer-decode-cache-key\0");
-        let mut field = |bytes: &[u8]| {
+        for bytes in [&size.to_le_bytes()[..], quick_hash.as_bytes(), &options_json] {
             h.update((bytes.len() as u64).to_le_bytes());
             h.update(bytes);
-        };
-        field(full.as_os_str().as_encoded_bytes());
-        field(&len.to_le_bytes());
-        field(&nanos.to_le_bytes());
-        field(&head);
-        field(&tail);
-        field(&options_json);
-        Ok(Self { hash: digest(h), photo_dir: full.parent().map(Path::to_path_buf), options: *options })
+        }
+        Self { hash: digest(h) }
     }
 
     pub fn hex(&self) -> String {
         hex(&self.hash)
     }
-}
-
-fn read_at(file: &mut File, offset: u64, len: u64) -> io::Result<Vec<u8>> {
-    file.seek(SeekFrom::Start(offset))?;
-    let mut buf = vec![0u8; len as usize];
-    file.read_exact(&mut buf)?;
-    Ok(buf)
 }
 
 fn digest(h: Sha256) -> [u8; 32] {
@@ -218,8 +185,7 @@ pub enum Stored {
         elapsed: Duration,
         evicted: Eviction,
     },
-    /// 没写，原因代码："format"（这种格式不进缓存）、"changed"（解码期间照片变了）、
-    /// "photoDir"（缓存目录就是照片所在目录）、"tooLarge"（单张超过上限）
+    /// 没写，原因代码："format"（这种格式不进缓存）、"photoDir"（缓存目录就是照片所在目录）、"tooLarge"（单张超过上限）
     Skipped(&'static str),
 }
 
@@ -287,83 +253,70 @@ impl DecodeCache {
     /// 查缓存。没有这一条时是 `Ok(None)`；缓存文件坏了、版本不符时删掉它并返回错误（调用方改为直接解码）。
     pub fn load(&self, key: &Key) -> Result<Option<Cached>, CacheError> {
         let path = self.entry_path(key);
-        let file = match File::open(&path) {
-            Ok(f) => f,
+        let result = match files::map(&path) {
+            Ok(Some(map)) => parse(map, key),
+            Ok(None) => Err(CacheError::new("empty")),
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(CacheError::io("open")(e)),
         };
-        let result = (|| {
-            let len = file.metadata().map_err(CacheError::io("stat"))?.len();
-            if len == 0 {
-                return Err(CacheError::new("empty"));
-            }
-            let map = Mapping::new(&file, len).map_err(CacheError::io("map"))?;
-            parse(map, key)
-        })();
-        drop(file);
         match result {
             Ok(cached) => {
-                touch(&path);
+                // 命中时把修改时间当作"最近使用时间"更新，删旧条目时按它排序
+                files::touch(&path);
                 Ok(Some(cached))
             }
             Err(e) => {
                 // 坏的、旧版本的条目当场删掉（删不掉就算了，下次再试），之后重新解码会写一份新的
-                let _ = fs::remove_file(&path);
+                let _ = files::remove(&path);
                 Err(e)
             }
         }
     }
 
     /// 解码之后要写缓存时，先把要写的东西备好；这种格式不进缓存时为 None。真正的写入在 [`PendingWrite::write`]，
-    /// 可以放到后台线程。
-    pub fn prepare(&self, key: Key, photo: &Path, meta: &Meta, pyramid: Arc<Pyramid>) -> Option<PendingWrite> {
+    /// 可以放到后台线程。`photo_dir` 是照片所在的目录：缓存目录就是它时不写；照片在网络位置上时给 None
+    /// （缓存在本机，不会是同一个；也免得去问断开的共享）。
+    pub fn prepare(
+        &self,
+        key: Key,
+        photo_dir: Option<PathBuf>,
+        meta: &Meta,
+        pyramid: Arc<Pyramid>,
+    ) -> Option<PendingWrite> {
         self.wants(meta.format).then(|| PendingWrite {
             cache: self.clone(),
             key,
-            photo: photo.to_path_buf(),
+            photo_dir,
             meta: meta.clone(),
             pyramid,
         })
     }
 
     /// 写一条缓存（同步）。先写临时文件、刷到磁盘再改名；之后按上限删旧条目。
-    pub fn store(&self, key: &Key, photo: &Path, meta: &Meta, pyramid: &Pyramid) -> Result<Stored, CacheError> {
+    pub fn store(
+        &self,
+        key: &Key,
+        photo_dir: Option<&Path>,
+        meta: &Meta,
+        pyramid: &Pyramid,
+    ) -> Result<Stored, CacheError> {
         let started = Instant::now();
         if !self.wants(meta.format) {
             return Ok(Stored::Skipped("format"));
-        }
-        // 解码期间照片被改过：这份结果不一定对应现在的文件，不写
-        if Key::of(photo, &key.options)?.hash != key.hash {
-            return Ok(Stored::Skipped("changed"));
         }
         let plan = Plan::new(key, meta, pyramid)?;
         if plan.file_len > self.inner.max_bytes {
             return Ok(Stored::Skipped("tooLarge"));
         }
         let dir = &self.inner.dir;
-        fs::create_dir_all(dir).map_err(CacheError::io("mkdir"))?;
         // 原图只读：缓存绝不写进照片所在的目录
-        let canonical = fs::canonicalize(dir).map_err(CacheError::io("mkdir"))?;
-        if key.photo_dir.as_deref() == Some(canonical.as_path()) {
+        if files::create_dir(dir, photo_dir).map_err(CacheError::io("mkdir"))? {
             return Ok(Stored::Skipped("photoDir"));
         }
         let final_path = self.entry_path(key);
         let n = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
         let tmp = dir.join(format!("{}.{}.{n}.{TMP_EXT}", key.hex(), std::process::id()));
-        let written = (|| -> io::Result<()> {
-            let file = File::options().write(true).create_new(true).open(&tmp)?;
-            let mut w = BufWriter::with_capacity(1 << 20, file);
-            plan.write(&mut w, pyramid)?;
-            let file = w.into_inner().map_err(|e| e.into_error())?;
-            // 先刷到磁盘再改名：断电后不会出现长度对、内容却是空的缓存文件
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&tmp, &final_path)
-        })();
-        if let Err(e) = written {
-            let _ = fs::remove_file(&tmp);
-            return Err(CacheError::io("write")(e));
-        }
+        files::write_then_rename(&tmp, &final_path, |w| plan.write(w, pyramid)).map_err(CacheError::io("write"))?;
         let evicted = self.evict();
         Ok(Stored::Written { bytes: plan.file_len, elapsed: started.elapsed(), evicted })
     }
@@ -385,7 +338,7 @@ impl DecodeCache {
             if total <= self.inner.max_bytes {
                 break;
             }
-            if fs::remove_file(&path).is_ok() {
+            if files::remove(&path).is_ok() {
                 total -= len;
                 result.removed += 1;
             } else {
@@ -411,21 +364,14 @@ impl DecodeCache {
         let mut entries = Vec::new();
         let mut stale = Vec::new();
         let now = SystemTime::now();
-        for item in fs::read_dir(&self.inner.dir)? {
-            let Ok(item) = item else { continue };
-            let name = item.file_name();
-            let Ok(meta) = item.metadata() else { continue };
-            if !meta.is_file() {
-                continue;
-            }
-            let modified = meta.modified().unwrap_or(UNIX_EPOCH);
-            if is_entry_name(&name) {
-                entries.push((item.path(), meta.len(), modified));
-            } else if let Some(pid) = tmp_owner(&name) {
-                let old = now.duration_since(modified).is_ok_and(|age| age > STALE_TMP);
+        for item in files::list(&self.inner.dir)? {
+            if is_entry_name(&item.name) {
+                entries.push((item.path, item.len, item.modified));
+            } else if let Some(pid) = tmp_owner(&item.name) {
+                let old = now.duration_since(item.modified).is_ok_and(|age| age > STALE_TMP);
                 let orphan = pid != std::process::id() && !crate::os::process_alive(pid);
                 if old || orphan {
-                    stale.push(item.path());
+                    stale.push(item.path);
                 }
             }
         }
@@ -436,20 +382,13 @@ impl DecodeCache {
 fn remove_all(paths: &[PathBuf]) -> (u32, u32) {
     let (mut removed, mut busy) = (0, 0);
     for p in paths {
-        match fs::remove_file(p) {
+        match files::remove(p) {
             Ok(()) => removed += 1,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(_) => busy += 1,
         }
     }
     (removed, busy)
-}
-
-/// 命中时把修改时间当作"最近使用时间"更新，删旧条目时按它排序。失败无所谓。
-fn touch(path: &Path) {
-    if let Ok(f) = File::options().write(true).open(path) {
-        let _ = f.set_modified(SystemTime::now());
-    }
 }
 
 fn is_hex64(s: &str) -> bool {
@@ -473,18 +412,18 @@ fn tmp_owner(name: &OsStr) -> Option<u32> {
     pid.parse().ok()
 }
 
-/// 要写的一条缓存：键、照片路径（只在内存里，用来核对照片在解码期间没有变）、解码说明、照片和缩小图。
+/// 要写的一条缓存：键、照片所在目录（只在内存里）、解码说明、照片和缩小图。
 pub struct PendingWrite {
     cache: DecodeCache,
     key: Key,
-    photo: PathBuf,
+    photo_dir: Option<PathBuf>,
     meta: Meta,
     pyramid: Arc<Pyramid>,
 }
 
 impl PendingWrite {
     pub fn write(self) -> Result<Stored, CacheError> {
-        self.cache.store(&self.key, &self.photo, &self.meta, &self.pyramid)
+        self.cache.store(&self.key, self.photo_dir.as_deref(), &self.meta, &self.pyramid)
     }
 }
 
@@ -794,94 +733,6 @@ struct Mapped {
 impl PixelBytes for Mapped {
     fn bytes(&self) -> &[u8] {
         &self.map.bytes()[self.start..self.end]
-    }
-}
-
-/// 整个文件的只读映射。映射建好之后文件句柄就关了；我们自己从不原地改缓存文件（只写新文件再改名），
-/// 所以映射着的内容不会变。
-struct Mapping {
-    ptr: *const u8,
-    len: usize,
-}
-
-// 只读的一段内存
-unsafe impl Send for Mapping {}
-unsafe impl Sync for Mapping {}
-
-impl Mapping {
-    fn bytes(&self) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
-    }
-}
-
-#[cfg(windows)]
-mod imp {
-    use super::Mapping;
-    use std::fs::File;
-    use std::io;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Memory::{
-        CreateFileMappingW, FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_READONLY, UnmapViewOfFile,
-    };
-
-    impl Mapping {
-        pub(super) fn new(file: &File, len: u64) -> io::Result<Self> {
-            let len = usize::try_from(len).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-            if len == 0 {
-                return Err(io::ErrorKind::InvalidInput.into());
-            }
-            let section = unsafe {
-                CreateFileMappingW(file.as_raw_handle(), std::ptr::null(), PAGE_READONLY, 0, 0, std::ptr::null())
-            };
-            if section.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let view = unsafe { MapViewOfFile(section, FILE_MAP_READ, 0, 0, len) };
-            let error = io::Error::last_os_error();
-            // 映射视图会自己引用这个对象，句柄可以先关
-            unsafe { CloseHandle(section) };
-            if view.Value.is_null() {
-                return Err(error);
-            }
-            Ok(Self { ptr: view.Value.cast(), len })
-        }
-    }
-
-    impl Drop for Mapping {
-        fn drop(&mut self) {
-            unsafe { UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: self.ptr.cast_mut().cast() }) };
-        }
-    }
-}
-
-#[cfg(unix)]
-mod imp {
-    use super::Mapping;
-    use std::fs::File;
-    use std::io;
-    use std::os::unix::io::AsRawFd;
-
-    impl Mapping {
-        pub(super) fn new(file: &File, len: u64) -> io::Result<Self> {
-            let len = usize::try_from(len).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
-            if len == 0 {
-                return Err(io::ErrorKind::InvalidInput.into());
-            }
-            let ptr = unsafe {
-                libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, file.as_raw_fd(), 0)
-            };
-            if ptr == libc::MAP_FAILED {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(Self { ptr: ptr.cast_const().cast(), len })
-        }
-    }
-
-    impl Drop for Mapping {
-        fn drop(&mut self) {
-            unsafe { libc::munmap(self.ptr.cast_mut().cast(), self.len) };
-        }
     }
 }
 

@@ -4,6 +4,35 @@ import type { GridPrefs } from './settings.ts'
 
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
 
+/** 同时拍出的 RAW 和 JPEG 合成一张以后的照片列表 */
+export interface MergedPhotos {
+  readonly photos: readonly PhotoItem[]
+  /** 显示着的这张 → 和它配对、没有显示的那一张 */
+  readonly hidden: ReadonlyMap<string, PhotoItem>
+}
+
+export const isJpeg = (p: PhotoItem) => p.format === 'JPG' || p.format === 'JPEG'
+
+/**
+ * 一对只留一张：默认是 RAW；`jpeg` 里有的（用户换过来看的）留 JPEG；`current` 是编辑页正开着的，总是留着。
+ * 另一张还没列到（扫描分批送来）时先单独显示。
+ */
+export function mergePairs(photos: readonly PhotoItem[], jpeg: ReadonlySet<string>, current?: string): MergedPhotos {
+  const hidden = new Map<string, PhotoItem>()
+  if (!photos.some((p) => p.companionId)) return { photos, hidden }
+  const byId = new Map(photos.map((p) => [p.id, p]))
+  const shown = photos.filter((p) => {
+    const other = p.companionId ? byId.get(p.companionId) : undefined
+    if (!other || other.companionId !== p.id) return true
+    const half = isJpeg(p) ? p : other
+    const wanted = p.id === current || other.id === current ? current : jpeg.has(half.id) ? half.id : half === p ? other.id : p.id
+    if (p.id !== wanted) return false
+    hidden.set(p.id, other)
+    return true
+  })
+  return { photos: shown, hidden }
+}
+
 export function filterSort(photos: readonly PhotoItem[], prefs: GridPrefs): PhotoItem[] {
   const out = photos.filter((p) => {
     if (p.kind !== 'photo') return prefs.showOther && prefs.minRating === 0 && (prefs.flag === 'all' || prefs.flag === 'not-reject')

@@ -12,7 +12,10 @@ mod close; // UI-20261216-02：关窗口
 mod edit; // CORE-20261216-01：通用操作接口
 mod engine;
 mod export_cmd; // IO-20261216-03：导出
+mod io_cmd; // IO-20261216-01：原图副本、缓存占用、照片所在的位置
 mod local; // UI-20261216-02：本机设置和打开过的项目
+#[cfg(test)]
+mod open_faults; // IO-20261216-01：打开照片的故障注入
 mod photo; // CORE-20261216-02：打开照片
 mod project_cmd; // IO-20261216-02
 mod thumbs; // UI-20261216-02：缩略图
@@ -211,14 +214,19 @@ fn main() {
         preview_attach,
         preview_request,
         preview_ack,
-        edit::edit_command,  // CORE-20261216-01
-        view_cmd::view_open, // UI-20261216-02：正式界面
+        edit::edit_command,         // CORE-20261216-01
+        view_cmd::view_open,        // UI-20261216-02：正式界面
+        view_cmd::view_open_cancel, // IO-20261216-01
         view_cmd::view_preview,
         view_cmd::view_thumbnail,
         view_cmd::engine_info,
         view_cmd::engine_subscribe,
-        view_cmd::cache_info,
-        view_cmd::cache_clear,
+        io_cmd::cache_info,
+        io_cmd::cache_clear,
+        io_cmd::originals_clear,
+        io_cmd::io_configure,
+        io_cmd::project_relink_folder,
+        io_cmd::project_relink_cancel,
         project_cmd::startup_photos,
         project_cmd::project_open_known,
         project_cmd::project_cards,
@@ -271,14 +279,19 @@ fn main() {
         preview_attach,
         preview_request,
         preview_ack,
-        edit::edit_command,  // CORE-20261216-01
-        view_cmd::view_open, // UI-20261216-02：正式界面
+        edit::edit_command,         // CORE-20261216-01
+        view_cmd::view_open,        // UI-20261216-02：正式界面
+        view_cmd::view_open_cancel, // IO-20261216-01
         view_cmd::view_preview,
         view_cmd::view_thumbnail,
         view_cmd::engine_info,
         view_cmd::engine_subscribe,
-        view_cmd::cache_info,
-        view_cmd::cache_clear,
+        io_cmd::cache_info,
+        io_cmd::cache_clear,
+        io_cmd::originals_clear,
+        io_cmd::io_configure,
+        io_cmd::project_relink_folder,
+        io_cmd::project_relink_cancel,
         project_cmd::startup_photos,
         project_cmd::project_open_known,
         project_cmd::project_cards,

@@ -930,7 +930,7 @@ const FLOWS = {
     seen: ({ app }, code) => !app.state.cache.clearing && app.state.notices.some((n) => n.key === 'notice.cacheFailed' && n.error.code === code),
     async recover({ app }) {
       await app.clearCache()
-      assert.equal(app.state.cache.bytes, 0)
+      assert.equal(app.state.cache.info.bytes, 0)
     },
   },
 }

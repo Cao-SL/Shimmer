@@ -18,8 +18,9 @@ tauri.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 webview2-com.workspace = true
+# IO-20261216-01：Win32_Security、Win32_System_IO、Win32_System_Ioctl 用来问一个盘接在什么总线上（移动硬盘）
 # Win32_Storage_FileSystem：导出用的不覆盖改名、剩余空间；Win32_UI_Shell*：在资源管理器里选中文件（IO-20261216-03）
-windows = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_IO", "Win32_System_Ioctl", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
 windows-version = "0.1"
 
 [target.'cfg(unix)'.dependencies]

@@ -607,6 +607,17 @@
   font-weight: var(--weight-medium);
 }
 
+.relink-names {
+  white-space: pre-line;
+}
+
+/* 竖排的容器里，进度条的 flex: 1 会把高度压成 0 */
+.unsaved .progress {
+  flex: none;
+  width: 100%;
+  margin: 0;
+}
+
 /* ---------- 空状态、横幅、加载 ---------- */
 .empty {
   display: flex;

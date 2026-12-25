@@ -395,6 +395,37 @@ async function taskShots(page, report, withText) {
         audits.push({ page: `save-failed-${code}`, lang, theme: 'light', width: 1280, ...a })
       }
     }
+  // 共享目录（IO-20261216-01）：RAW + JPEG 占一格、位置断开和文件夹不见了的横幅、重新关联的结果、编辑页的一对切换
+  const relinked = { matched: 6, changed: ['DSC_0101.NEF'], missing: ['DSC_0102.NEF', 'DSC_0102.JPG'], unreadable: [], applied: true }
+  const LOCATION = [
+    ['pairs', '#/grid/p-pairs', ''],
+    ['pairs-editor', '#/edit/p-pairs/d2', ''],
+    ['location-offline', '#/grid/p-pairs', `s.backend.setLocation('p-pairs', 'offline')`],
+    ['location-missing', '#/grid/p-pairs', `s.backend.setLocation('p-pairs', 'missing')`],
+    ['location-editor', '#/edit/p-pairs/d2', `s.backend.setLocation('p-pairs', 'offline')`],
+    ['location-network', '#/grid/p-travel', ''],
+    ['relink-done', '#/grid/p-pairs', `s.backend.setLocation('p-pairs', 'missing'); s.backend.relinkResult = ${JSON.stringify(relinked)}; void s.app.relinkFolder()`],
+    ['relink-running', '#/grid/p-pairs', `s.backend.setLocation('p-pairs', 'missing'); s.backend.holdRelink = true; void s.app.relinkFolder()`],
+    ['relink-none', '#/grid/p-pairs', `s.backend.setLocation('p-pairs', 'missing'); s.backend.relinkResult = { matched: 0, applied: false }; void s.app.relinkFolder()`],
+  ]
+  for (const w of [1280, 900])
+    for (const lang of ['zh-CN', 'en'])
+      for (const theme of w === 1280 ? THEMES : ['light'])
+        for (const [name, hash, act] of LOCATION) {
+          await page.viewport(w, w === 900 ? 700 : 800)
+          await page.fresh(hash, { lang, theme })
+          if (act) {
+            await page.eval(`(() => { const s = window.__shimmer; ${act}; return true })()`)
+            if (name === 'relink-done' || name === 'relink-none') await page.waitFor(`!!document.querySelector('[data-testid=relink-report]')`)
+            await sleep(500)
+          }
+          await shot(`${name}-${lang}-${theme}-${w}.png`)
+          if (withText) {
+            const a = await page.eval(TEXT_AUDIT)
+            if (lang === 'zh-CN') a.cjk = []
+            audits.push({ page: name, lang, theme, width: w, ...a })
+          }
+        }
   await page.viewport(900, 700)
   for (const p of PAGES.filter((x, i) => i < 3 || x.narrow)) {
     await page.fresh(p.hash, { lang: 'en', theme: 'light' })

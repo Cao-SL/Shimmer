@@ -12,7 +12,9 @@
 //! 项目包（[project]）：文件夹 → 项目、自动保存、多种修法、版本；文件格式来自契约（shimmer-contract）。
 //!
 //! 平台无关：平台的系统错误码表由 `shimmer-platform` 提供，应用启动时通过 [`FsConfig::os_error_classifier`] 装上；
-//! 判断"隐藏"属性的办法也一样（[`FsConfig::hidden_attribute`]）。
+//! 判断"隐藏"属性、位置种类的办法也一样（[`FsConfig::hidden_attribute`]、[`FsConfig::location_classifier`]）。
+//!
+//! 可能突然断开的位置（网络位置、移动盘）上的照片先复制到本机再用（[`Originals`]，`IO-20261216-01`）。
 pub mod backend;
 mod commit;
 mod error;
@@ -22,13 +24,16 @@ mod fs;
 mod ids;
 mod location;
 pub mod lock;
+pub mod originals;
 mod pathtag;
 mod pool;
 pub mod project;
 pub mod scan;
+mod stream;
 mod task;
 pub mod thumbcache;
 pub mod time;
+mod volume;
 
 pub use error::{ErrorKind, IoError, IoErrorView, Op, OsErrorClassifier, classify_io_kind};
 pub use export::{EXPORT_TEMP_PREFIX, ExportFile, ExportHooks, FreeSpace, RenameNoReplace};
@@ -37,10 +42,14 @@ pub use fs::{DirItem, FileKind, FileMeta, Fs, FsConfig, Opts, TEMP_SUFFIX};
 pub use ids::random_id;
 pub use location::{ExportDir, ExportPath, Readable, RootKind, SourcePath, WritablePath, WritableRoot};
 pub use lock::{LockInfo, LockOutcome, ProjectLock};
+pub use originals::{Lease, Originals, OriginalsUsage};
 pub use pathtag::PathTag;
 pub use project::{
-    CloseError, Library, LibraryConfig, PhotoStatus, PhotoView, Project, ProjectEvent, ProjectScanEvent, ProjectSummary,
+    CloseError, Library, LibraryConfig, LocationState, PairChange, PhotoStatus, PhotoView, Project, ProjectEvent,
+    ProjectScanEvent, ProjectSummary, RelinkReport,
 };
 pub use scan::{EntryKind, Scan, ScanControl, ScanEntry, ScanEvent, ScanOptions};
+pub use stream::ReadStream;
 pub use task::{CancelToken, Ctx, IoTask};
 pub use thumbcache::{SourceReader, ThumbCache, ThumbFormat, Thumbnail, ThumbnailDecoder};
+pub use volume::{LocationClassifier, LocationKind, is_unc};

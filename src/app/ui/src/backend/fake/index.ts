@@ -5,13 +5,18 @@ import { BackendError, type ErrorCode, isIoError } from '../../contract/errors.t
 import type {
   CacheInfo,
   EngineInfo,
+  LocationEvent,
+  LocationState,
   OpenedProject,
+  OpenProgress,
+  PairsEvent,
   PhotoInfo,
   PhotoItem,
   PhotoFlag,
   PhotoStatus,
   PhotoStatusEvent,
   ProjectSummary,
+  RelinkReport,
   SaveStateEvent,
   ScanEvent,
   Unsaved,
@@ -20,7 +25,7 @@ import type { ExportEstimate, ExportInfo, ExportItem, ExportPick, ExportReason, 
 import { folderItem } from '../../contract/project.ts'
 import type { RawWhiteBalance } from '../../edit.ts'
 import type { CommandError, EditDocument, Rect, Reply, Stage } from '../../contract/shimmer-contract.ts'
-import type { Backend, CoreCommand, DocRef, LayerLimit, PreviewFrame, PreviewRequest, ScanHandle } from '../api.ts'
+import type { Backend, CoreCommand, DocRef, IoConfig, LayerLimit, PreviewFrame, PreviewRequest, ScanHandle } from '../api.ts'
 import {
   FAKE_GONE_FOLDERS,
   FAKE_PROJECTS,
@@ -123,6 +128,8 @@ export class FakeBackend implements Backend {
   private readonly projects = new Map<string, ProjectState>()
   private readonly photoIndex = new Map<string, { projectId: string }>()
   private readonly statusListeners = new Set<(e: PhotoStatusEvent) => void>()
+  private readonly pairListeners = new Set<(e: PairsEvent) => void>()
+  private readonly locationListeners = new Set<(e: LocationEvent) => void>()
   private readonly saveListeners = new Set<(e: SaveStateEvent) => void>()
   private readonly engineListeners = new Set<(e: EngineInfo) => void>()
   private readonly closeListeners = new Set<() => Promise<void>>()
@@ -142,6 +149,14 @@ export class FakeBackend implements Backend {
   private exportTarget: ExportTarget = fakeFolder(1, '图片 › 浮光导出')
   /** 测试和状态展示用：现在能导出的格式（真程序里由外壳给），磁盘剩多少 */
   exportFreeBytes: number | null = 220 * 1024 ** 3
+  private originalsBytes = 0
+  /** 界面告诉外壳的设置（测试看它） */
+  ioConfig: IoConfig | null = null
+  /** 已经有本机副本的照片 */
+  private readonly copied = new Set<string>()
+  private readonly openCancelled = new Set<string>()
+  /** 测试用：复制到一半停在这里，直到取消或清掉 */
+  holdCopy = false
   private readonly baseCache = new Map<string, Float32Array>()
   private engineState: EngineInfo = { renderer: 'gpu', reason: null }
   private cacheBytes = 312 * 1024 * 1024
@@ -179,8 +194,45 @@ export class FakeBackend implements Backend {
     const i = p?.byId.get(photoId) ?? -1
     if (!list || i < 0) return
     list[i] = { ...list[i]!, status }
-    for (const l of this.statusListeners) l({ projectId, photoId, status })
+    for (const l of this.statusListeners) l({ projectId, photoIds: [photoId], status })
   }
+
+  /** 模拟照片所在的位置断开、不见了、恢复：上面的照片一起变 */
+  setLocation(projectId: string, state: LocationState) {
+    const p = this.projects.get(projectId)
+    if (!p) return
+    if (state === 'online') this.locations.delete(projectId)
+    else this.locations.set(projectId, state)
+    p.summary = { ...p.summary, online: state === 'online' }
+    const status: PhotoStatus = state === 'online' ? 'ok' : 'offline'
+    const reason = state === 'online' ? null : state === 'offline' ? 'offline' : 'not-found'
+    const photos = this.loadPhotos(p)
+    const photoIds = photos.filter((x) => x.kind === 'photo').map((x) => x.id)
+    p.photos = photos.map((x) => (x.kind === 'photo' ? { ...x, status, statusReason: reason } : x))
+    for (const l of this.locationListeners) l({ projectId, state })
+    for (const l of this.statusListeners) l({ projectId, photoIds, status, reason })
+  }
+
+  /** 模拟后端自己重新核对时配对变了：other 为 null 是拆开 */
+  setPair(projectId: string, photoId: string, other: string | null) {
+    const p = this.photo(projectId, photoId)
+    const was = p.companionId
+    this.updatePhoto(projectId, photoId, { companionId: other })
+    const change = { photoId, companionId: other, rating: p.rating, flag: p.flag }
+    const pairs = [change]
+    const id = other ?? was
+    if (id) {
+      this.updatePhoto(projectId, id, { companionId: other && photoId, rating: p.rating, flag: p.flag })
+      pairs.push({ ...change, photoId: id, companionId: other && photoId })
+    }
+    for (const l of this.pairListeners) l({ projectId, pairs })
+  }
+
+  private readonly locations = new Map<string, LocationState>()
+  private relinkCancelled = false
+  /** 测试用：重新关联的结果（没给的都算配上了）；停在中途直到取消 */
+  relinkResult: Partial<RelinkReport> = {}
+  holdRelink = false
 
   /**
    * 只给性能检查用：缩略图不再在页面线程里画风景（真程序里这一步在内核的线程里做），
@@ -213,13 +265,18 @@ export class FakeBackend implements Backend {
 
   // ---------- view：打开照片、实时预览 ----------
 
+  /** 打开着的照片在内存里：之后断开了照样能出图（和真的外壳一样） */
+  private openedPhoto: string | null = null
+
   readonly view = {
-    open: async (projectId: string, photoId: string): Promise<PhotoInfo> => {
+    open: async (projectId: string, photoId: string, onProgress?: (p: OpenProgress) => void): Promise<PhotoInfo> => {
       await this.gate('view.open', 0)
       const p = this.photo(projectId, photoId)
       if (p.kind !== 'photo') throw new BackendError({ code: 'other' })
-      if (p.status === 'offline') throw new BackendError({ code: 'not-found' })
+      if (p.status === 'offline') throw new BackendError({ code: 'photoUnopenable', args: { reason: p.statusReason === 'offline' ? 'offline' : 'missing' } })
+      if (this.projects.get(projectId)?.summary.storage !== 'local') await this.copyOriginal(p, onProgress)
       if (p.status === 'unreadable') throw new BackendError({ code: 'photoUnopenable', args: { reason: 'corrupt' } })
+      this.openedPhoto = photoId
       return {
         width: p.width ?? 6000,
         height: p.height ?? 4000,
@@ -227,11 +284,14 @@ export class FakeBackend implements Backend {
         warnings: this.openWarnings.get(photoId) ?? [],
       }
     },
+    cancelOpen: async (photoId: string) => {
+      this.openCancelled.add(photoId)
+    },
     preview: async (ref: DocRef, req: PreviewRequest): Promise<PreviewFrame> => {
       await this.gate('core.preview', 0)
       const p = this.findPhoto(ref.photoId)
       if (p.kind !== 'photo') throw new BackendError({ code: 'other' })
-      if (p.status === 'offline') throw new BackendError({ code: 'not-found' })
+      if (p.status === 'offline' && this.openedPhoto !== ref.photoId) throw new BackendError({ code: 'not-found' })
       if (p.status === 'unreadable') throw new BackendError({ code: 'corrupt' })
       return this.render(p, this.ensureDoc(ref).document, req.region, req.width, req.height, req.layers, true)
     },
@@ -292,11 +352,11 @@ export class FakeBackend implements Backend {
     setRating: async (projectId: string, photoId: string, rating: number) => {
       await this.gate('project.mark', 30)
       if (!Number.isInteger(rating) || rating < 0 || rating > 5) throw new BackendError({ code: 'other', field: 'rating' })
-      return this.updatePhoto(projectId, photoId, { rating })
+      return this.updateBoth(projectId, photoId, { rating })
     },
     setFlag: async (projectId: string, photoId: string, flag: PhotoFlag) => {
       await this.gate('project.mark', 30)
-      return this.updatePhoto(projectId, photoId, { flag })
+      return this.updateBoth(projectId, photoId, { flag })
     },
     createVariant: async (projectId: string, photoId: string) => {
       await this.gate('project.variant', 60)
@@ -327,6 +387,29 @@ export class FakeBackend implements Backend {
       // 离线的照片用缓存里的缩略图（这里直接画），所以照样有图。
       // 只读文档、不建引擎：浏览一万张照片不能留下一万个引擎（UI-20261216-02 r12：堆内存随滚动轮数上涨的原因）
       return this.render(p, this.peekDocument(ref), FULL, w, h, 'all', false)
+    },
+    relinkFolder: async (projectId: string, _token: string, onProgress: (done: number, total: number) => void): Promise<RelinkReport> => {
+      await this.gate('project.open', 60)
+      this.relinkCancelled = false
+      const total = this.loadPhotos(this.projects.get(projectId)!).filter((p) => p.kind === 'photo').length
+      for (let i = 0; i <= 4; i++) {
+        onProgress(Math.round((total * i) / 4), total)
+        await this.wait(120)
+        while (this.holdRelink && i === 1 && !this.relinkCancelled) await new Promise((r) => setTimeout(r, 5))
+        if (this.relinkCancelled) throw new BackendError({ code: 'cancelled' })
+      }
+      const report = { total, matched: total, changed: [], missing: [], unreadable: [], applied: true, ...this.relinkResult }
+      if (report.applied) this.setLocation(projectId, 'online')
+      return report
+    },
+    cancelRelink: async () => void (this.relinkCancelled = true),
+    onPairs: (listener: (e: PairsEvent) => void) => {
+      this.pairListeners.add(listener)
+      return () => void this.pairListeners.delete(listener)
+    },
+    onLocation: (listener: (e: LocationEvent) => void) => {
+      this.locationListeners.add(listener)
+      return () => void this.locationListeners.delete(listener)
     },
     onPhotoStatus: (listener: (e: PhotoStatusEvent) => void) => {
       this.statusListeners.add(listener)
@@ -435,14 +518,21 @@ export class FakeBackend implements Backend {
     },
     cacheInfo: async (): Promise<CacheInfo> => {
       await this.gate('app.cache', 30)
-      return { bytes: this.cacheBytes }
+      return this.cache()
     },
     clearCache: async (): Promise<CacheInfo> => {
       await this.gate('app.cache', 400)
       this.cacheBytes = 0
       this.baseCache.clear()
-      return { bytes: 0 }
+      return this.cache()
     },
+    clearOriginals: async (): Promise<CacheInfo> => {
+      await this.gate('app.cache', 400)
+      this.originalsBytes = 0
+      this.copied.clear()
+      return this.cache()
+    },
+    configureIo: async (config: IoConfig) => void (this.ioConfig = config),
     engineInfo: async () => this.engineState,
     onEngineInfo: (listener: (e: EngineInfo) => void) => {
       this.engineListeners.add(listener)
@@ -481,6 +571,27 @@ export class FakeBackend implements Backend {
     }
   }
 
+  private cache(): CacheInfo {
+    return { bytes: this.cacheBytes, originals: { bytes: this.originalsBytes, maxBytes: this.ioConfig?.originalsMaxBytes ?? 20 * 1024 ** 3 } }
+  }
+
+  /** 模拟把网络位置上的原图复制到本机 */
+  private async copyOriginal(p: FakePhoto, onProgress?: (p: OpenProgress) => void) {
+    if (this.copied.has(p.id)) return
+    this.openCancelled.delete(p.id)
+    onProgress?.({ phase: 'connecting' })
+    await this.wait(60)
+    for (let i = 0; i <= 4; i++) {
+      onProgress?.({ phase: 'copying', done: Math.round((p.sizeBytes * i) / 4), total: p.sizeBytes })
+      await this.wait(60)
+      while (this.holdCopy && i === 1 && !this.openCancelled.has(p.id)) await new Promise((r) => setTimeout(r, 5))
+      if (this.openCancelled.delete(p.id)) throw new BackendError({ code: 'cancelled' })
+    }
+    onProgress?.({ phase: 'decoding' })
+    this.copied.add(p.id)
+    this.originalsBytes += p.sizeBytes
+  }
+
   private async wait(ms: number) {
     if (ms && this.latency) await new Promise((r) => setTimeout(r, ms * this.latency * (0.6 + Math.random() * 0.8)))
     else await Promise.resolve()
@@ -505,6 +616,7 @@ export class FakeBackend implements Backend {
       project: state.summary,
       readOnly: lock === 'locked' ? 'locked' : lock === 'newer-version' ? 'newer-version' : null,
       parent: parent ? FOLDER_PREFIX + parent.summary.id : null,
+      location: this.locations.get(projectId) ?? (state.def?.scan === 'offline' ? 'offline' : 'online'),
     }
   }
 
@@ -541,7 +653,8 @@ export class FakeBackend implements Backend {
         const batch = photos.slice(next, next + 500).map((p) => this.withEdited(p))
         next += batch.length
         if (batch.length || folders.length) onEvent({ kind: 'batch', photos: batch, folders })
-        if (next >= photos.length) onEvent({ kind: 'done', total: photos.length })
+        const down = this.locations.get(projectId)
+        if (next >= photos.length) onEvent(down ? { kind: 'failed', error: { code: down === 'offline' ? 'offline' : 'not-found' } } : { kind: 'done', total: photos.length })
         else setTimeout(() => void tick(), 16 * this.latency)
       } catch (e) {
         if (!cancelled) onEvent({ kind: 'failed', error: e instanceof BackendError ? e.error : { code: 'other' } })
@@ -592,6 +705,13 @@ export class FakeBackend implements Backend {
     if (i === undefined) throw new BackendError({ code: 'not-found' })
     list[i] = { ...list[i]!, ...patch }
     return this.withEdited(list[i]!)
+  }
+
+  /** 星级、旗标：配成一对的两张一起改 */
+  private updateBoth(projectId: string, photoId: string, patch: Partial<PhotoItem>): PhotoItem {
+    const { companionId } = this.photo(projectId, photoId)
+    if (companionId) this.updatePhoto(projectId, companionId, patch)
+    return this.updatePhoto(projectId, photoId, patch)
   }
 
   /** 取一份编辑文档的引擎；第一次用时按照片的预设内容建一个 */

@@ -121,7 +121,7 @@ export const FAKE_PROJECTS: readonly FakeProject[] = [
   },
   {
     summary: summary('p-family', '家庭相册', {
-      storage: 'shared',
+      storage: 'network',
       locationLabel: 'NAS › 照片 › 家庭相册',
       photoCount: 10_000,
       lastOpened: new Date(BASE_TIME + 2 * DAY).toISOString(),
@@ -133,7 +133,7 @@ export const FAKE_PROJECTS: readonly FakeProject[] = [
   },
   {
     summary: summary('p-travel', '旅行', {
-      storage: 'shared',
+      storage: 'network',
       online: false,
       locationLabel: 'NAS › 照片 › 旅行',
       photoCount: 612,
@@ -173,6 +173,19 @@ const numbered = (prefix: string, seed: number, count: number) =>
  * 第 2 天有照片也有下一层；第 10 天只有子文件夹、没有照片；最后一个在列出来之后被移走了，点进去会失败。
  */
 export const FAKE_SUBFOLDERS: readonly FakeProject[] = [
+  {
+    // 相机同时存 RAW 和 JPEG：前四对，最后一张只有 JPEG
+    summary: summary('p-pairs', '双格式', { photoCount: 5, coverPhotoId: 'd1' }),
+    photos: () => {
+      const both = Array.from({ length: 4 }, (_, i) => [
+        photo(`d${i + 1}`, 90 + i, `DSC_010${i}.NEF`, { companionId: `d${i + 1}j`, rating: i }),
+        photo(`d${i + 1}j`, 90 + i, `DSC_010${i}.JPG`, { companionId: `d${i + 1}`, rating: i }),
+      ])
+      return [...both.flat(), photo('d5', 95, 'DSC_0104.JPG')]
+    },
+    open: 'ok',
+    scan: 'ok',
+  },
   {
     summary: summary('p-trip-2', '第 2 天 洱海', { locationLabel: '云南之行 › 第 2 天 洱海', photoCount: 8, coverPhotoId: 'u1' }),
     photos: () => numbered('u', 70, 8),

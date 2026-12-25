@@ -4,9 +4,8 @@
 //! 出现任何异常就丢弃这个子进程，下一张图用新的。取消也是直接结束子进程：重启只要几十毫秒，
 //! 而让解码库中途停下没有可靠的办法。
 
-use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -66,25 +65,63 @@ const MAX_STARTUP_FAILURES: u32 = 3;
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 
 /// 取消标记。任何线程都可以调用 [`CancelToken::cancel`]，正在进行的解码在 0.1 秒内结束。
-#[derive(Clone, Debug, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
+#[derive(Clone, Default)]
+pub struct CancelToken {
+    flag: Arc<AtomicBool>,
+    /// 另外跟着的取消标记，见 [`CancelToken::following`]
+    also: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+}
 
 impl CancelToken {
     pub fn new() -> Self {
         Self::default()
     }
+    /// 跟着别处的取消标记走：`cancelled` 返回 true 时这个也算取消了（文件访问层有它自己的取消令牌）。
+    pub fn following(cancelled: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self { flag: Arc::default(), also: Some(Arc::new(cancelled)) }
+    }
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.flag.store(true, Ordering::SeqCst);
     }
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.flag.load(Ordering::SeqCst) || self.also.as_ref().is_some_and(|f| f())
+    }
+}
+
+impl std::fmt::Debug for CancelToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CancelToken({})", self.is_cancelled())
+    }
+}
+
+/// 要解码的文件内容，放在和子进程共用的内存里。照片由调用方经文件访问层读进来，本模块不打开照片。
+pub struct Input {
+    name: String,
+    data: Shm,
+}
+
+impl Input {
+    /// 建一块 `len` 字节的共享内存，由 `fill` 直接填好，不多占一份内存。空文件是 [`Failure::EmptyInput`]。
+    pub fn filled<E: From<Failure>>(len: u64, fill: impl FnOnce(&mut [u8]) -> Result<(), E>) -> Result<Self, E> {
+        let len = usize::try_from(len).map_err(|_| Failure::Resource("文件过大".into()))?;
+        if len == 0 {
+            return Err(Failure::EmptyInput.into());
+        }
+        let name = unique_name();
+        let mut data = Shm::create(&name, len).map_err(resource)?;
+        fill(data.bytes_mut())?;
+        Ok(Self { name, data })
+    }
+
+    pub fn bytes(&self) -> &[u8] {
+        self.data.bytes()
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
     EmptyInput,
-    /// 照片文件读不出（不存在、没有权限、读到一半被删）
+    /// 从调用方给的流里读不出来（缩略图）。打开照片时由调用方先读好（[`Input`]），不会有这一种
     Io(String),
     /// 子进程正常地报告打不开（格式不支持、文件损坏、太大）
     Rejected {
@@ -134,7 +171,17 @@ pub mod reason {
     pub const UNSUPPORTED: &str = "unsupported";
     /// 文件已损坏或不完整（含空文件）
     pub const CORRUPT: &str = "corrupt";
-    /// 文件不存在或读不了
+    /// 照片所在的位置连不上（共享目录断开、移动盘拔掉）
+    pub const OFFLINE: &str = "offline";
+    /// 照片所在的位置太久没有回应
+    pub const NO_RESPONSE: &str = "noResponse";
+    /// 没有访问权限
+    pub const NO_PERMISSION: &str = "noPermission";
+    /// 文件不见了
+    pub const MISSING: &str = "missing";
+    /// 正被别的程序占用
+    pub const BUSY: &str = "busy";
+    /// 因为别的原因读不了
     pub const UNREADABLE: &str = "unreadable";
     /// 图像太大
     pub const TOO_LARGE: &str = "tooLarge";
@@ -147,8 +194,21 @@ pub mod reason {
     /// 其他
     pub const OTHER: &str = "other";
     /// 全部代码（界面的语言文件里每个都要有一句）
-    pub const ALL: [&str; 8] =
-        [UNSUPPORTED, CORRUPT, UNREADABLE, TOO_LARGE, TIMEOUT, DECODER_UNAVAILABLE, OUT_OF_MEMORY, OTHER];
+    pub const ALL: [&str; 13] = [
+        UNSUPPORTED,
+        CORRUPT,
+        OFFLINE,
+        NO_RESPONSE,
+        NO_PERMISSION,
+        MISSING,
+        BUSY,
+        UNREADABLE,
+        TOO_LARGE,
+        TIMEOUT,
+        DECODER_UNAVAILABLE,
+        OUT_OF_MEMORY,
+        OTHER,
+    ];
 }
 
 impl Failure {
@@ -219,11 +279,15 @@ impl Decoder {
         Self { config, stats: Stats::default(), worker: None, startup_failures: 0, blocked_until: None, next_id: 1 }
     }
 
-    /// 以只读方式打开照片，读进共享内存后关闭文件，再交给子进程。
-    pub fn decode_file(&mut self, path: &Path, want: Want, cancel: &CancelToken) -> Result<Decoded, Failure> {
-        let hint = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
-        let input = read_to_shm(path)?;
-        self.decode_shm(input, &hint, want, None, cancel)
+    /// 解一张已经读进共用内存的照片。`hint` 是扩展名（小写），只作提示，以内容为准。
+    pub fn decode_input(
+        &mut self,
+        input: &Input,
+        hint: &str,
+        want: Want,
+        cancel: &CancelToken,
+    ) -> Result<Decoded, Failure> {
+        self.decode_shm(input, hint, want, None, cancel)
     }
 
     /// 照片已经在内存里（测试、剪贴板）
@@ -245,18 +309,16 @@ impl Decoder {
         fault: Option<Fault>,
         cancel: &CancelToken,
     ) -> Result<Decoded, Failure> {
-        if file.is_empty() {
-            return Err(Failure::EmptyInput);
-        }
-        let name = unique_name();
-        let mut input = Shm::create(&name, file.len()).map_err(resource)?;
-        input.bytes_mut().copy_from_slice(file);
-        self.decode_shm((name, input), hint, want, fault, cancel)
+        let input = Input::filled::<Failure>(file.len() as u64, |b| {
+            b.copy_from_slice(file);
+            Ok(())
+        })?;
+        self.decode_shm(&input, hint, want, fault, cancel)
     }
 
     fn decode_shm(
         &mut self,
-        (input_name, input): (String, Shm),
+        input: &Input,
         hint: &str,
         want: Want,
         fault: Option<Fault>,
@@ -275,8 +337,8 @@ impl Decoder {
                 let command = Command::Decode {
                     id,
                     want,
-                    input: input_name.clone(),
-                    input_bytes: input.len() as u64,
+                    input: input.name.clone(),
+                    input_bytes: input.data.len() as u64,
                     hint: hint.chars().take(16).collect(),
                     options: config.options,
                     fault,
@@ -374,25 +436,6 @@ impl Decoder {
             }
         }
     }
-}
-
-/// 只读打开，直接读进共享内存，读完立即关闭。读到的长度与开头查到的不同就报错（读的途中文件被改）。
-fn read_to_shm(path: &Path) -> Result<(String, Shm), Failure> {
-    let io = |e: std::io::Error| Failure::Io(e.kind().to_string());
-    let mut file = File::open(path).map_err(io)?;
-    let len = file.metadata().map_err(io)?.len();
-    if len == 0 {
-        return Err(Failure::EmptyInput);
-    }
-    let len = usize::try_from(len).map_err(|_| Failure::Io("文件过大".into()))?;
-    let name = unique_name();
-    let mut shm = Shm::create(&name, len).map_err(resource)?;
-    file.read_exact(shm.bytes_mut()).map_err(io)?;
-    let mut extra = [0u8; 1];
-    if file.read(&mut extra).map_err(io)? != 0 {
-        return Err(Failure::Io("读的途中文件变大了".into()));
-    }
-    Ok((name, shm))
 }
 
 fn resource(e: std::io::Error) -> Failure {

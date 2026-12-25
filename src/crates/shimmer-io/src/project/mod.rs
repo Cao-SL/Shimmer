@@ -11,10 +11,16 @@
 //! 所有读写都经过 [`Fs`]，原图只读。
 mod edits;
 mod exports;
+mod locations;
+mod pairs;
+mod relink;
 mod save;
 mod sync;
 
 pub use edits::{PhotoVariants, SharedEngine, VariantView};
+pub use locations::LocationState;
+pub use pairs::{PairChange, shown_count};
+pub use relink::RelinkReport;
 pub use sync::{FolderItem, OtherItem, ProjectScanEvent};
 
 use crate::{
@@ -40,7 +46,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, MutexGuard, RwLock, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -255,11 +261,24 @@ pub struct PhotoView {
     pub status_reason: Option<ErrorKind>,
     pub variants: Vec<VariantView>,
     pub active_variant: String,
+    /// 同时拍出的另一张（RAW 配 JPEG）的编号：界面把两张显示成一格
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub companion_id: Option<String>,
     /// 有没有改过（任何一种修法不是空文档）
     pub edited: bool,
     /// 这张照片的编辑只读时的原因（编辑文件来自更新版本、读不懂、或整个项目只读）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edits_read_only: Option<String>,
+}
+
+/// 打开一张照片要用的，见 [`Project::photo_target`]。
+#[derive(Clone, Debug)]
+pub struct PhotoTarget {
+    pub src: SourcePath,
+    /// 项目里记着的指纹（可能还没算出快速哈希）
+    pub fingerprint: crate::Fingerprint,
+    /// 已经知道这个位置连不上：先看本机缓存，不去等
+    pub offline: bool,
 }
 
 /// 给界面的照片来源（不含完整路径）。
@@ -288,6 +307,8 @@ pub struct ProjectSummary {
     pub added: Vec<String>,
     /// 上一个持有者没有正常退出、锁被接管了
     pub took_over_lock: bool,
+    /// 照片所在的位置现在怎么样（没看过时算在线）
+    pub location: LocationState,
 }
 
 /// 项目发出的事件（界面订阅）。
@@ -296,6 +317,12 @@ pub struct ProjectSummary {
 pub enum ProjectEvent {
     /// 一张照片的状态变了
     PhotoStatus { project_id: String, photo_id: String, status: PhotoStatus, reason: Option<ErrorKind> },
+    /// 几张照片的状态一起变了（整个文件夹断开、恢复时可能有上万张，不逐张送）
+    PhotoStatuses { project_id: String, photo_ids: Vec<String>, status: PhotoStatus, reason: Option<ErrorKind> },
+    /// 这些照片配上了、或拆开了（同时拍出的 RAW 和 JPEG），连同共用的星级和旗标
+    Pairs { project_id: String, pairs: Vec<PairChange> },
+    /// 照片所在的位置断开、不见了或恢复了
+    Location { project_id: String, state: LocationState },
     /// 保存失败（数据还在内存里）。写盘出错会自动重试；内容不合契约（分类 `other`）不自动重试
     SaveFailed { project_id: String, error: IoErrorView },
     /// 之前失败的保存已经写成功
@@ -612,6 +639,7 @@ impl Library {
             State {
                 status: HashMap::new(),
                 paths: file.photos.iter().map(|p| (path_key(Path::new(&p.path)), p.id.clone())).collect(),
+                index: file.photos.iter().enumerate().map(|(i, p)| (p.id.clone(), i)).collect(),
                 edits: HashMap::new(),
                 has_dir,
                 dirty_project: None,
@@ -767,6 +795,8 @@ pub(crate) struct State {
     pub(crate) status: HashMap<String, (PhotoStatus, Option<ErrorKind>)>,
     /// 路径键 → 照片编号
     pub(crate) paths: HashMap<String, String>,
+    /// 照片编号 → 在 `file.photos` 里的位置。照片只会往后加，不删不挪；上万张时不能逐张找
+    pub(crate) index: HashMap<String, usize>,
     pub(crate) edits: HashMap<String, EditsSlot>,
     /// 已有 `photos/<编号>/` 目录的照片
     pub(crate) has_dir: HashSet<String>,
@@ -782,6 +812,14 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub(crate) fn photo(&self, id: &str) -> Option<&PhotoEntry> {
+        self.file.photos.get(*self.index.get(id)?)
+    }
+
+    pub(crate) fn photo_mut(&mut self, id: &str) -> Option<&mut PhotoEntry> {
+        self.file.photos.get_mut(*self.index.get(id)?)
+    }
+
     /// 还没写进磁盘的：项目描述、照片编号（排好序）。先调 [`Shared::take_external_marks`]。
     pub(crate) fn unsaved(&self) -> (bool, Vec<String>) {
         let mut project = self.dirty_project.is_some();
@@ -806,10 +844,14 @@ pub(crate) struct Shared {
     pub(crate) wake: Condvar,
     /// 保存一次只做一份，按顺序写
     pub(crate) save_lock: Mutex<()>,
+    /// 上一次写项目描述（生成内容加写盘）用了多久，毫秒。扫描核对据此决定隔多久存一次
+    pub(crate) project_save_ms: AtomicU64,
     /// 外部经共用的引擎改了文档、还没并进 `State::dirty_photos` 的照片（第一次改动的时刻）。
     /// 这把锁里面不再拿任何锁，所以拿着引擎锁时也可以记（见 `edits` 模块说明的锁顺序）。
     pub(crate) external_marks: Mutex<HashMap<String, Instant>>,
     listener: RwLock<Option<Listener>>,
+    /// 照片所在的位置连不连得上。可以在拿着 `state` 时拿，反过来不行
+    locations: Mutex<locations::Locations>,
     lock: Mutex<Option<ProjectLock>>,
     /// 正在关闭或已经关闭：修改都拒绝。只在拿着 `state` 的锁时改，所以拿着它判断时不会变；
     /// 关闭失败（有内容写不进去）时改回来
@@ -905,14 +947,28 @@ impl Shared {
     }
 
     pub(crate) fn set_status(&self, st: &mut State, id: &str, status: PhotoStatus, reason: Option<ErrorKind>) {
-        let old = st.status.insert(id.to_owned(), (status, reason));
-        if old.map(|o| o.0) != Some(status) && !(old.is_none() && status == PhotoStatus::Ok) {
-            self.emit(ProjectEvent::PhotoStatus {
-                project_id: self.project_id.clone(),
-                photo_id: id.to_owned(),
-                status,
-                reason,
-            });
+        self.set_statuses(st, vec![id.to_owned()], status, reason);
+    }
+
+    /// 几张照片改成同一种状态；真正变了的合成一个事件。
+    pub(crate) fn set_statuses(
+        &self,
+        st: &mut State,
+        ids: Vec<String>,
+        status: PhotoStatus,
+        reason: Option<ErrorKind>,
+    ) {
+        let now = (status, reason);
+        let mut changed: Vec<String> = ids
+            .into_iter()
+            // 没记过的照片当作正常
+            .filter(|id| st.status.insert(id.clone(), now).unwrap_or((PhotoStatus::Ok, None)) != now)
+            .collect();
+        let project_id = self.project_id.clone();
+        match changed.len() {
+            0 => {}
+            1 => self.emit(ProjectEvent::PhotoStatus { project_id, photo_id: changed.remove(0), status, reason }),
+            _ => self.emit(ProjectEvent::PhotoStatuses { project_id, photo_ids: changed, status, reason }),
         }
     }
 }
@@ -1019,8 +1075,10 @@ impl Project {
             state: Mutex::new(st),
             wake: Condvar::new(),
             save_lock: Mutex::new(()),
+            project_save_ms: AtomicU64::new(0),
             external_marks: Mutex::default(),
             listener: RwLock::new(None),
+            locations: Mutex::default(),
             lock: Mutex::new(lock),
             closing: AtomicBool::new(false),
             closed: AtomicBool::new(false),
@@ -1082,6 +1140,7 @@ impl Project {
             photo_ids: st.file.photos.iter().map(|p| p.id.clone()).collect(),
             added: st.added.clone(),
             took_over_lock: st.took_over_lock,
+            location: self.location(),
         })
     }
 
@@ -1092,7 +1151,19 @@ impl Project {
 
     /// 照片原图的位置（给缩略图、解码用；界面拿不到）。
     pub fn photo_path(&self, photo: &str) -> Option<SourcePath> {
-        self.with_state(|st| st.file.photos.iter().find(|p| p.id == photo).map(|p| SourcePath::new(&p.path)))
+        self.with_state(|st| st.photo(photo).map(|p| SourcePath::new(&p.path)))
+    }
+
+    /// 打开一张照片要用的：位置、记着的指纹、这个位置是不是已经知道连不上。
+    pub fn photo_target(&self, photo: &str) -> Option<PhotoTarget> {
+        self.with_state(|st| {
+            let p = st.photo(photo)?;
+            let offline = matches!(
+                st.status.get(photo),
+                Some((PhotoStatus::Offline, Some(ErrorKind::Offline | ErrorKind::Timeout)))
+            );
+            Some(PhotoTarget { src: SourcePath::new(&p.path), fingerprint: p.fingerprint.clone(), offline })
+        })
     }
 
     /// 几张照片给界面的信息。不认识的编号跳过。会按需读入这些照片的编辑文件（读不了时照片照常列出）。
@@ -1104,7 +1175,7 @@ impl Project {
     }
 
     pub(crate) fn view_of(&self, st: &State, id: &str) -> Option<PhotoView> {
-        let p = st.file.photos.iter().find(|p| p.id == id)?;
+        let p = st.photo(id)?;
         let path = Path::new(&p.path);
         let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_uppercase()).unwrap_or_default();
@@ -1127,6 +1198,7 @@ impl Project {
             flag: p.flag.clone(),
             status,
             status_reason: reason,
+            companion_id: st.companion_id(id).map(str::to_owned),
             edited: v.edited,
             active_variant: v.active,
             variants: v.variants,
@@ -1135,7 +1207,7 @@ impl Project {
     }
 
     fn photo_mut<'a>(st: &'a mut State, id: &str) -> Result<&'a mut PhotoEntry, ProjectError> {
-        st.file.photos.iter_mut().find(|p| p.id == id).ok_or_else(|| ProjectError::unknown_photo(id))
+        st.photo_mut(id).ok_or_else(|| ProjectError::unknown_photo(id))
     }
 
     fn check_project_writable(&self) -> Result<(), ProjectError> {
@@ -1156,27 +1228,32 @@ impl Project {
         })
     }
 
-    /// 星级 0～5。
+    /// 星级 0～5。配成一对的 RAW 和 JPEG 共用。
     pub fn set_rating(&self, photo: &str, rating: u8) -> Result<(), ProjectError> {
         if rating > 5 {
             return Err(ProjectError::new(ProjectErrorCode::InvalidValue, "星级应为 0～5"));
         }
         self.change_project(|st| {
-            let p = Self::photo_mut(st, photo)?;
-            if p.rating != rating {
-                p.rating = rating;
-                self.shared.mark_project(st);
+            for id in st.both(photo) {
+                let p = Self::photo_mut(st, &id)?;
+                if p.rating != rating {
+                    p.rating = rating;
+                    self.shared.mark_project(st);
+                }
             }
             Ok(())
         })
     }
 
+    /// 旗标。配成一对的 RAW 和 JPEG 共用。
     pub fn set_flag(&self, photo: &str, flag: PhotoFlag) -> Result<(), ProjectError> {
         self.change_project(|st| {
-            let p = Self::photo_mut(st, photo)?;
-            if p.flag != flag {
-                p.flag = flag;
-                self.shared.mark_project(st);
+            for id in st.both(photo) {
+                let p = Self::photo_mut(st, &id)?;
+                if p.flag != flag {
+                    p.flag = flag.clone();
+                    self.shared.mark_project(st);
+                }
             }
             Ok(())
         })
@@ -1202,7 +1279,7 @@ impl Project {
     pub fn relink(&self, photo: &str, new_path: &SourcePath) -> Result<Identity, ProjectError> {
         self.check_project_writable()?;
         let stored = self
-            .with_state(|st| st.file.photos.iter().find(|p| p.id == photo).map(|p| p.fingerprint.clone()))
+            .with_state(|st| st.photo(photo).map(|p| p.fingerprint.clone()))
             .ok_or_else(|| ProjectError::unknown_photo(photo))?;
         let fs = &self.shared.lib.fs;
         let check = fs.check_photo(new_path, &stored, Opts::default()).wait().map_err(|e| ProjectError::io(&e))?;
@@ -1312,7 +1389,7 @@ impl Project {
 
     /// 项目里有没有这张照片。
     pub fn has_photo(&self, photo: &str) -> bool {
-        self.with_state(|st| st.file.photos.iter().any(|p| p.id == photo))
+        self.with_state(|st| st.index.contains_key(photo))
     }
 
     /// 一种修法的编辑文档（副本）。
@@ -1347,12 +1424,20 @@ impl Project {
         if long_edge == 0 || long_edge > 4096 {
             return Err(ProjectError::new(ProjectErrorCode::InvalidValue, "缩略图长边应为 1～4096"));
         }
-        let (src, mut fp) = self
-            .with_state(|st| {
-                st.file.photos.iter().find(|p| p.id == photo).map(|p| (SourcePath::new(&p.path), p.fingerprint.clone()))
-            })
-            .ok_or_else(|| ProjectError::unknown_photo(photo))?;
+        let PhotoTarget { src, fingerprint: mut fp, offline } =
+            self.photo_target(photo).ok_or_else(|| ProjectError::unknown_photo(photo))?;
         let fs = &self.shared.lib.fs;
+        if offline {
+            // 这个位置已经知道连不上：只看缓存，不去等
+            let key = ThumbCache::key(&fp, long_edge, decoder.version());
+            let kept = if crate::fingerprint::is_pending(&fp) {
+                None
+            } else {
+                thumbs.cache.get(&key, Opts::default()).wait().map_err(|e| ProjectError::io(&e))?
+            };
+            let gone = || IoError::new(ErrorKind::Offline, Op::Thumbnail, Some(src.as_path().to_path_buf()), "");
+            return kept.ok_or_else(|| ProjectError::io(&gone()));
+        }
         if crate::fingerprint::is_pending(&fp) {
             // 还没算快速哈希：先算（缓存的键要用）
             let cur = fs.quick_fingerprint(&src, Opts::default()).wait().map_err(|e| ProjectError::io(&e))?;
@@ -1426,10 +1511,11 @@ pub(crate) fn insert_photo(
     as_source: bool,
 ) -> String {
     let mut id = crate::ids::short_random_id();
-    while st.file.photos.iter().any(|p| p.id == id) {
+    while st.index.contains_key(&id) {
         id = crate::ids::short_random_id();
     }
     let key = path_key(path);
+    st.index.insert(id.clone(), st.file.photos.len());
     st.file.photos.push(PhotoEntry {
         id: id.clone(),
         path: path.to_string_lossy().into_owned(),

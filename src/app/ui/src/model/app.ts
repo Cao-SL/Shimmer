@@ -1,6 +1,6 @@
 // 界面的应用模型：页面、本机设置、最近项目、当前项目和照片列表、提示条。
 // 只通过 Backend 接口取数据和改数据（V7）；不引用 React 和文字资源，方便 node --test 测"出错后界面还能用"（V10）。
-import { type EngineInfo, type FolderItem, folderId, type OpenedProject, type PhotoFlag, type PhotoItem, type ProjectSummary, type SaveStateEvent, type Unsaved } from '../contract/project.ts'
+import { type CacheInfo, type EngineInfo, type FolderItem, folderId, type LocationState, type OpenedProject, type PairChange, type PhotoFlag, type PhotoItem, type PhotoStatusEvent, type ProjectSummary, type RelinkReport, type SaveStateEvent, type Unsaved } from '../contract/project.ts'
 import { type ShimmerError, toShimmerError } from '../contract/errors.ts'
 import type { ExportPick, ExportSettings } from '../contract/export.ts'
 import type { Backend, ScanHandle } from '../backend/api.ts'
@@ -15,6 +15,7 @@ import {
   serializeSettings,
   touchRecent,
 } from './settings.ts'
+import { isJpeg } from './grid.ts'
 import { Store } from './store.ts'
 
 export type Route =
@@ -51,10 +52,14 @@ export interface ProjectView {
   readonly photos: readonly PhotoItem[]
   readonly scan: 'scanning' | 'done' | 'failed'
   readonly scanError: ShimmerError | null
+  /** 照片所在的位置断开了、不见了时有一条提示 */
+  readonly location: LocationState
   /** 这一层的子文件夹；每个都是另一个项目，和照片分开放，张数、筛选、胶片条都不算它们 */
   readonly folders: readonly FolderItem[]
   /** 上一层文件夹的令牌；null 时界面没有"回到上一层" */
   readonly parent: string | null
+  /** 同时拍出的 RAW 和 JPEG 只显示一张，默认 RAW；这里是用户换成看 JPEG 的那些（JPEG 的编号） */
+  readonly jpeg: ReadonlySet<string>
   /** 网格里当前选中的照片或子文件夹 */
   readonly selected: string | null
   /** 网格里多选的照片；只选了一张（selected）时是空的 */
@@ -73,6 +78,9 @@ export interface UnsavedPrompt {
   readonly again: boolean
 }
 
+/** 整批重新关联：正在核对（total 为 0 时还在列文件），或者给用户看结果 */
+export type RelinkView = { readonly phase: 'running'; readonly done: number; readonly total: number } | { readonly phase: 'done'; readonly report: RelinkReport }
+
 export interface AppState {
   readonly ready: boolean
   readonly route: Route
@@ -85,8 +93,10 @@ export interface AppState {
   readonly opening: boolean
   readonly notices: readonly Notice[]
   readonly unsaved: UnsavedPrompt | null
+  readonly relink: RelinkView | null
   readonly engine: EngineInfo
-  readonly cache: { readonly bytes: number | null; readonly clearing: boolean }
+  /** info 为 null：还没问到 */
+  readonly cache: { readonly info: CacheInfo | null; readonly clearing: null | 'cache' | 'originals' }
   readonly projectsLocation: string | null
   /** 照片改过以后加一，缩略图按它重新取 */
   readonly thumbVersions: Readonly<Record<string, number>>
@@ -164,8 +174,9 @@ export class AppModel {
       opening: false,
       notices: [],
       unsaved: null,
+      relink: null,
       engine: { renderer: 'gpu', reason: null },
-      cache: { bytes: null, clearing: false },
+      cache: { info: null, clearing: null },
       projectsLocation: null,
       thumbVersions: {},
     })
@@ -193,14 +204,22 @@ export class AppModel {
     else if (loaded.problem?.kind === 'corrupt') this.notify('warning', 'notice.settingsCorrupt', { sticky: true })
     else if (loaded.problem?.kind === 'invalid-fields') this.notify('warning', 'notice.settingsInvalid')
 
+    // 设置读不懂时不告诉外壳：外壳用它自己的默认值，不会按错的上限删副本
+    if (!loaded.readOnly) this.configureIo()
+
     this.unsubscribe.push(
-      this.backend.project.onPhotoStatus((e) => {
+      this.backend.project.onPhotoStatus((e) => this.onPhotoStatus(e)),
+      this.backend.project.onPairs((e) => {
+        if (this.state.project?.summary.id === e.projectId) this.applyPairs(e.pairs)
+      }),
+      this.backend.project.onLocation(({ projectId, state }) => {
         const p = this.state.project
-        if (!p || p.summary.id !== e.projectId) return
-        const before = this.photo(e.photoId)?.status
-        this.patchPhoto(e.photoId, { status: e.status })
-        // 照片回来了、换了内容：以前没取到的、取到旧内容的缩略图重新取
-        if (before && before !== e.status && (e.status === 'ok' || e.status === 'replaced')) this.bumpThumb(e.photoId)
+        if (p?.summary.id !== projectId) return
+        this.store.set({ project: { ...p, location: state } })
+        if (state !== 'online') return
+        // 回来了：说它断开的都收起来；照片由后端自己重新核对
+        this.store.set((s) => ({ notices: s.notices.filter((n) => n.key !== 'notice.scanFailed') }))
+        if (p.scan === 'failed') this.rescan()
       }),
       this.backend.app.onEngineInfo((engine) => this.store.set({ engine })),
       // 保存失败要一直提醒，恢复了就收起来
@@ -220,6 +239,53 @@ export class AppModel {
     if (this.slowClose) clearTimeout(this.slowClose)
     // 界面出错时整个界面会撤下来，刚改的设置照样要写
     if (this.saveTimer) void this.saveNow()
+  }
+
+  /** 照片配上了、拆开了 */
+  private applyPairs(pairs: readonly PairChange[]) {
+    const p = this.state.project
+    if (!p) return
+    const by = new Map(pairs.map((c) => [c.photoId, c]))
+    const photos = p.photos.map((x) => {
+      const c = by.get(x.id)
+      return c ? { ...x, companionId: c.companionId, rating: c.rating, flag: c.flag } : x
+    })
+    // 选中的是刚被并进 RAW 那一格的 JPEG：选中那一格
+    const at = p.selected ? by.get(p.selected) : undefined
+    const other = at?.companionId ? photos.find((x) => x.id === at.companionId) : undefined
+    const hidden = other && !isJpeg(other) && !p.jpeg.has(at!.photoId)
+    this.store.set({ project: { ...p, photos, selected: hidden ? other.id : p.selected } })
+  }
+
+  /** 配成一对的两张里看这一张（网格、胶片条、导出都用它）；选中的跟着换 */
+  showHalf(photoId: string) {
+    const p = this.state.project
+    const photo = this.photo(photoId)
+    const other = photo?.companionId
+    if (!p || !photo || !other) return
+    const jpeg = new Set(p.jpeg)
+    jpeg.delete(other)
+    // 是 RAW 的话放进去也没关系：默认就显示它
+    jpeg.add(photoId)
+    const swap = (id: string) => (id === other ? photoId : id)
+    if (this.anchor) this.anchor = swap(this.anchor)
+    this.store.set({ project: { ...p, jpeg, selected: p.selected && swap(p.selected), multi: p.multi.map(swap) } })
+  }
+
+  /** 照片断开、不见了、回来了、换了内容。一次可能有上万张，只走一遍列表 */
+  private onPhotoStatus({ projectId, photoIds, status, reason = null }: PhotoStatusEvent) {
+    const p = this.state.project
+    if (!p || p.summary.id !== projectId) return
+    const ids = new Set(photoIds)
+    const stale: string[] = []
+    const photos = p.photos.map((x) => {
+      if (!ids.has(x.id)) return x
+      // 照片回来了、换了内容：以前没取到的、取到旧内容的缩略图重新取
+      if (x.status !== status && (status === 'ok' || status === 'replaced')) stale.push(x.id)
+      return { ...x, status, statusReason: reason }
+    })
+    this.store.set({ project: { ...p, photos } })
+    if (stale.length) this.store.set((s) => ({ thumbVersions: { ...s.thumbVersions, ...Object.fromEntries(stale.map((id) => [id, (s.thumbVersions[id] ?? 0) + 1])) } }))
   }
 
   // ---------- 页面 ----------
@@ -259,6 +325,23 @@ export class AppModel {
     this.scheduleSave()
   }
 
+  private configureIo() {
+    const { originalsGb, watchSeconds } = this.state.settings
+    return this.backend.app.configureIo({ originalsMaxBytes: originalsGb * 1024 ** 3, watchSeconds }).catch(() => {})
+  }
+
+  setWatch(watchSeconds: number) {
+    this.updateSettings({ watchSeconds })
+    void this.configureIo()
+  }
+
+  /** 改原图副本的上限；改小了外壳马上删掉放不下的，已用空间跟着变 */
+  async setOriginalsLimit(originalsGb: number) {
+    this.updateSettings({ originalsGb })
+    await this.configureIo()
+    await this.refreshSettingsPage()
+  }
+
   updateGrid(patch: Partial<GridPrefs>) {
     this.updateSettings({ grid: { ...this.state.settings.grid, ...patch } })
   }
@@ -267,6 +350,7 @@ export class AppModel {
   resetSettings() {
     this.loaded = { raw: {}, keepRaw: [], locked: [] }
     this.store.set({ settings: DEFAULT_SETTINGS, settingsReadOnly: false, settingsProblem: null })
+    void this.configureIo()
     this.store.set((s) => ({ notices: s.notices.filter((n) => !n.key.startsWith('notice.settings')) }))
     this.scheduleSave()
     // 最近项目也回到空的，首页和侧栏跟着清掉
@@ -574,7 +658,7 @@ export class AppModel {
     return !!p && !p.closed && p.summary.id === projectId
   }
 
-  private startProject({ project: summary, readOnly, parent }: OpenedProject, selected: string | null = null, gridFocus = false) {
+  private startProject({ project: summary, readOnly, parent, location = 'online' }: OpenedProject, selected: string | null = null, gridFocus = false) {
     this.gridFocus = gridFocus
     this.scanHandle?.cancel()
     const previous = this.state.project
@@ -582,8 +666,9 @@ export class AppModel {
     this.summaries.set(summary.id, summary)
     this.kept.delete(summary.id)
     // 回了首页又进来：接着选中原来那一张
-    const keep = previous?.closed && previous.summary.id === summary.id ? previous.selected : null
-    this.store.set({ project: { summary, readOnly, photos: [], folders: [], parent, scan: 'scanning', scanError: null, selected: selected ?? keep, multi: [], closed: false } })
+    const back = previous?.closed && previous.summary.id === summary.id ? previous : null
+    const keep = back?.selected ?? null
+    this.store.set({ project: { summary, readOnly, photos: [], folders: [], parent, scan: 'scanning', scanError: null, location, jpeg: back?.jpeg ?? new Set(), selected: selected ?? keep, multi: [], closed: false } })
     if (readOnly === 'locked') this.notify('warning', 'notice.projectLocked')
     if (readOnly === 'newer-version') this.notify('warning', 'notice.projectNewer')
     this.scan(summary.id)
@@ -602,7 +687,10 @@ export class AppModel {
     this.scanHandle = this.backend.project.scan(projectId, (e) => {
       const p = this.state.project
       if (seq !== this.scanSeq || !p || p.closed || p.summary.id !== projectId) return
-      if (e.kind === 'batch') this.store.set({ project: { ...p, photos: [...p.photos, ...e.photos], folders: e.folders.length ? [...p.folders, ...e.folders] : p.folders } })
+      if (e.kind === 'batch') {
+        this.store.set({ project: { ...p, photos: [...p.photos, ...e.photos], folders: e.folders.length ? [...p.folders, ...e.folders] : p.folders } })
+        if (e.pairs?.length) this.applyPairs(e.pairs)
+      }
       else if (e.kind === 'done') this.store.set({ project: { ...p, scan: 'done' } })
       else {
         this.store.set({ project: { ...p, scan: 'failed', scanError: e.error } })
@@ -610,9 +698,55 @@ export class AppModel {
         const retry = () => {
           if (this.isOpen(projectId)) this.rescan()
         }
-        if (e.error.code !== 'cancelled') this.notify('error', 'notice.scanFailed', { error: e.error, action: { key: 'action.retry', run: retry } })
+        // 照片还列着时，断开、不见了由页面上方的提示条说
+        const banner = (p.photos.length > 0 || p.location !== 'online') && ['offline', 'timeout', 'not-found'].includes(e.error.code)
+        if (e.error.code !== 'cancelled' && !banner) this.notify('error', 'notice.scanFailed', { error: e.error, action: { key: 'action.retry', run: retry } })
       }
     })
+  }
+
+  // ---------- 整批重新关联 ----------
+
+  /** 照片文件夹改了名、挪了地方、盘符变了：选新位置，按内容自动配对。配对时能取消，取消了什么都不改 */
+  async relinkFolder() {
+    const p = this.state.project
+    if (!p || p.closed || p.readOnly || this.state.relink?.phase === 'running') return
+    const id = p.summary.id
+    this.store.set({ relink: null })
+    let token: string | null
+    try {
+      token = await this.backend.project.pickFolder()
+    } catch (e) {
+      this.notify('error', 'notice.pickFailed', { error: toShimmerError(e) })
+      return
+    }
+    if (token === null || !this.isOpen(id) || this.state.relink) return
+    this.store.set({ relink: { phase: 'running', done: 0, total: 0 } })
+    try {
+      const report = await this.backend.project.relinkFolder(id, token, (done, total) => {
+        if (this.state.relink?.phase === 'running') this.store.set({ relink: { phase: 'running', done, total } })
+      })
+      this.store.set({ relink: { phase: 'done', report } })
+      if (!report.applied) return
+      // 位置说明、名字、是不是共享目录都可能变了
+      const [summary] = await this.backend.project.describe([id]).catch(() => [])
+      const now = this.state.project
+      if (summary && now?.summary.id === id) this.store.set({ project: { ...now, summary } })
+      if (this.isOpen(id)) this.rescan()
+      void this.refreshRecent()
+    } catch (e) {
+      const error = toShimmerError(e)
+      this.store.set({ relink: null })
+      if (error.code !== 'cancelled') this.notify('error', 'notice.relinkFailed', { error })
+    }
+  }
+
+  cancelRelink() {
+    void this.backend.project.cancelRelink().catch(() => {})
+  }
+
+  dismissRelink() {
+    this.store.set({ relink: null })
   }
 
   /** 放掉一个不再用的项目；有内容写不进去时它留着没关，问用户怎么办 */
@@ -731,15 +865,18 @@ export class AppModel {
   }
 
   async setRating(photoId: string, rating: number) {
-    await this.mark(photoId, { rating }, (pid) => this.backend.project.setRating(pid, photoId, rating))
+    await this.mark(photoId, { rating }, (pid, id) => this.backend.project.setRating(pid, id, rating))
   }
 
   async setFlag(photoId: string, flag: PhotoFlag) {
-    await this.mark(photoId, { flag }, (pid) => this.backend.project.setFlag(pid, photoId, flag))
+    await this.mark(photoId, { flag }, (pid, id) => this.backend.project.setFlag(pid, id, flag))
   }
 
-  private async mark<K extends 'rating' | 'flag'>(photoId: string, patch: Pick<PhotoItem, K>, call: (projectId: string) => Promise<PhotoItem>) {
+  private async mark<K extends 'rating' | 'flag'>(id: string, patch: Pick<PhotoItem, K>, call: (projectId: string, photoId: string) => Promise<PhotoItem>) {
     const p = this.state.project
+    // 配成一对的两张共用星级和旗标：总写在同一张上，才排得出先后；另一张跟着显示
+    const other = this.photo(id)?.companionId
+    const [photoId, twin] = other && other < id && this.photo(other) ? [other, id] : [id, other]
     const before = this.photo(photoId)
     if (!p || p.closed || !before || before.kind !== 'photo') return
     if (p.readOnly) {
@@ -747,10 +884,18 @@ export class AppModel {
       return
     }
     const field = Object.keys(patch)[0] as K
+    const follow = () => {
+      const now = this.photo(photoId)
+      if (twin && now) this.patchPhoto(twin, { [field]: now[field] })
+    }
     try {
-      await this.write(photoId, field, patch[field], () => call(p.summary.id))
+      const written = this.write(photoId, field, patch[field], () => call(p.summary.id, photoId))
+      follow()
+      await written
     } catch (e) {
       this.notify('error', 'notice.markFailed', { error: toShimmerError(e) })
+    } finally {
+      follow()
     }
   }
 
@@ -845,21 +990,22 @@ export class AppModel {
 
   async refreshSettingsPage() {
     try {
-      const [cache, location] = await Promise.all([this.backend.app.cacheInfo(), this.backend.app.projectsLocation()])
-      this.store.set({ cache: { bytes: cache.bytes, clearing: false }, projectsLocation: location })
+      const [info, location] = await Promise.all([this.backend.app.cacheInfo(), this.backend.app.projectsLocation()])
+      this.store.set({ cache: { info, clearing: null }, projectsLocation: location })
     } catch (e) {
       this.notify('error', 'notice.cacheFailed', { error: toShimmerError(e) })
     }
   }
 
-  async clearCache() {
-    this.store.set((s) => ({ cache: { ...s.cache, clearing: true } }))
+  /** 清除缩略图和解码结果，或者原图的本机副本 */
+  async clearCache(what: 'cache' | 'originals' = 'cache') {
+    this.store.set((s) => ({ cache: { ...s.cache, clearing: what } }))
     try {
-      const cache = await this.backend.app.clearCache()
-      this.store.set({ cache: { bytes: cache.bytes, clearing: false } })
+      const info = await (what === 'cache' ? this.backend.app.clearCache() : this.backend.app.clearOriginals())
+      this.store.set({ cache: { info, clearing: null } })
       this.notify('success', 'notice.cacheCleared')
     } catch (e) {
-      this.store.set((s) => ({ cache: { ...s.cache, clearing: false } }))
+      this.store.set((s) => ({ cache: { ...s.cache, clearing: null } }))
       this.notify('error', 'notice.cacheFailed', { error: toShimmerError(e) })
     }
   }

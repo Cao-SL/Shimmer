@@ -16,6 +16,9 @@ const IO_KINDS: Record<string, IoErrorCode> = {
   other: 'other',
 }
 
+/** 照片状态的原因；没有原因时为 null */
+export const ioCode = (kind: string | null | undefined): IoErrorCode | null => (kind ? (IO_KINDS[kind] ?? 'other') : null)
+
 /** 外壳和项目层自己的错误码里，界面用已有说明就讲得清的 */
 const SHELL_CODES = new Map<string, ShimmerError['code']>([
   ...['unknownToken', 'unknownProject', 'unknownPhoto', 'unknownVariant', 'unknownScan'].map((c) => [c, 'not-found'] as const),

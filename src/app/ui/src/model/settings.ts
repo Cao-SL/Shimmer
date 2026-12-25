@@ -44,7 +44,18 @@ export interface Settings {
   readonly inspectorOpen: boolean
   /** 上一次的导出设置 */
   readonly export: ExportSettings
+  /** 网络位置、移动盘上的原图在本机最多留多少 GB 的副本；0 是不留（IO-20261216-01） */
+  readonly originalsGb: number
+  /** 每隔几秒看一次照片所在的位置还在不在；0 是不自动看 */
+  readonly watchSeconds: number
 }
+
+/** 每隔几秒看一次照片所在的位置还在不在；0 是不自动看，只能手动刷新 */
+export const WATCH_SECONDS_CHOICES: readonly number[] = [30, 60, 300, 0]
+const WATCH_SECONDS_MAX = 86_400
+/** 原图副本的上限可以选这些（GB）；0 是不留副本 */
+export const ORIGINALS_GB_CHOICES: readonly number[] = [0, 5, 10, 20, 50, 100, 200]
+const ORIGINALS_GB_MAX = 100_000
 
 export const THUMB_SIZES = { min: 120, max: 320, step: 20 } as const
 export const RECENT_LIMIT = 12
@@ -58,6 +69,8 @@ export const DEFAULT_SETTINGS: Settings = {
   collapsedGroups: [],
   inspectorOpen: true,
   export: DEFAULT_EXPORT,
+  originalsGb: 20,
+  watchSeconds: 30,
 }
 
 export type SettingsProblem = null | { readonly kind: 'newer'; readonly version: number } | { readonly kind: 'corrupt' } | { readonly kind: 'invalid-fields'; readonly fields: readonly string[] }
@@ -118,6 +131,10 @@ export function parseSettings(raw: unknown): LoadedSettings {
     d.collapsedGroups,
   )
   const inspectorOpen = pick('inspectorOpen', typeof raw.inspectorOpen === 'boolean', raw.inspectorOpen as boolean, d.inspectorOpen)
+  const gb = raw.originalsGb
+  const originalsGb = pick('originalsGb', Number.isInteger(gb) && (gb as number) >= 0 && (gb as number) <= ORIGINALS_GB_MAX, gb as number, d.originalsGb)
+  const every = raw.watchSeconds
+  const watchSeconds = pick('watchSeconds', Number.isInteger(every) && (every as number) >= 0 && (every as number) <= WATCH_SECONDS_MAX, every as number, d.watchSeconds)
   const saved = 'export' in raw ? parseExportSettings(raw.export) : d.export
   if (saved === null) bad.push('export')
   return {
@@ -130,6 +147,8 @@ export function parseSettings(raw: unknown): LoadedSettings {
       collapsedGroups,
       inspectorOpen,
       export: saved === 'newer' || saved === null ? d.export : saved,
+      originalsGb,
+      watchSeconds,
     },
     readOnly: false,
     problem: bad.length ? { kind: 'invalid-fields', fields: bad } : null,

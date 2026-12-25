@@ -122,6 +122,11 @@ impl IoError {
         self.io_kind == Some(io::ErrorKind::AlreadyExists)
     }
 
+    pub(crate) fn with_kind(mut self, kind: ErrorKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
     pub(crate) fn with_detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = detail.into();
         self

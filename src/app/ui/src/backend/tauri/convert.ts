@@ -1,6 +1,7 @@
 // 外壳给的数据 → 界面的形状。纯函数，node --test 直接测。
-import type { PhotoItem, PhotoFlag, PhotoStatus, ProjectSummary } from '../../contract/project.ts'
+import type { LocationState, PairChange, PhotoItem, PhotoFlag, PhotoStatus, ProjectSummary } from '../../contract/project.ts'
 import { BackendError } from '../../contract/errors.ts'
+import { ioCode } from './errors.ts'
 import type { PreviewFrame } from '../api.ts'
 
 /** 外壳的 PhotoView（shimmer_io::PhotoView） */
@@ -15,6 +16,8 @@ export interface RawPhoto {
   readonly rating: number
   readonly flag: PhotoFlag
   readonly status: PhotoStatus
+  readonly statusReason?: string | null
+  readonly companionId?: string | null
   readonly variants: readonly { readonly id: string; readonly name: string; readonly edited: boolean }[]
   /** 编辑文件读不了时为空字符串 */
   readonly activeVariant: string
@@ -25,6 +28,7 @@ export interface RawPhoto {
 export interface RawSummary {
   readonly id: string
   readonly photoIds: readonly string[]
+  readonly location?: LocationState
   readonly readOnly?: { readonly reason: 'locked' | 'newerVersion' }
 }
 
@@ -38,6 +42,7 @@ export type RawScanEvent =
       /** 子文件夹；token 是外壳发的路径令牌 */
       readonly folders: readonly { readonly name: string; readonly token: string }[]
       readonly others: readonly { readonly name: string; readonly kind: string }[]
+      readonly pairs?: readonly PairChange[]
     }
   | { readonly type: 'done'; readonly photos: number; readonly offline: number }
   | { readonly type: 'failed'; readonly error: { readonly kind: string } }
@@ -57,6 +62,8 @@ export function photoItem(p: RawPhoto): PhotoItem {
     rating: p.rating,
     flag: p.flag,
     status: p.status,
+    statusReason: ioCode(p.statusReason),
+    companionId: p.companionId ?? null,
     variants: p.variants.map((v) => ({ id: v.id, name: v.name, edited: v.edited })),
     activeVariant: p.activeVariant || null,
     edited: p.edited,

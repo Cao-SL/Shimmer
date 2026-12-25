@@ -300,13 +300,13 @@ fn 打开照片不改动原文件() {
         std::fs::set_permissions(&path, p).unwrap();
         let before =
             (common::sha256_hex(&std::fs::read(&path).unwrap()), std::fs::metadata(&path).unwrap().modified().unwrap());
-        let img = d.decode_file(&path, Want::Image, &CancelToken::new()).unwrap();
+        let img = common::decode_file(&mut d, &path, Want::Image).unwrap();
         assert_eq!((img.width, img.height), (40, 30));
         let after =
             (common::sha256_hex(&std::fs::read(&path).unwrap()), std::fs::metadata(&path).unwrap().modified().unwrap());
         assert_eq!(before, after, "{name}");
     }
-    let missing = d.decode_file(&dir.join("不存在.png"), Want::Image, &CancelToken::new());
+    let missing = common::decode_file(&mut d, &dir.join("不存在.png"), Want::Image);
     assert!(matches!(missing, Err(Failure::Io(_))));
 }
 

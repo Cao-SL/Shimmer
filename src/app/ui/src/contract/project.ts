@@ -3,12 +3,15 @@
 // 注意和契约里的 PhotoEntry（project.json 里的一条，带原图的绝对路径和指纹）不是一回事：这里的 PhotoItem
 // 是给界面看的一张照片，不带路径；星级和旗标的取值与契约相同。
 import type { RawWhiteBalance } from '../edit.ts'
-import type { ShimmerError } from './errors.ts'
+import type { IoErrorCode, ShimmerError } from './errors.ts'
 import type { PhotoFlag } from './shimmer-contract.ts'
 
 export type { PhotoFlag }
 
 export type ProjectKind = 'folder' | 'loose'
+
+/** 照片所在的位置：后两种随时可能断开 */
+export type StorageKind = 'local' | 'network' | 'removable'
 
 export interface ProjectSummary {
   readonly id: string
@@ -17,8 +20,8 @@ export interface ProjectSummary {
   readonly kind: ProjectKind
   /** 只用来显示的位置说明（例如文件夹的最后两级），不是完整路径 */
   readonly locationLabel: string
-  /** 本机还是共享目录（共享目录的专门处理在 N10） */
-  readonly storage: 'local' | 'shared'
+  /** 照片在本机硬盘、网络位置（共享目录、NAS）还是移动盘 */
+  readonly storage: StorageKind
   readonly online: boolean
   readonly photoCount: number
   /** ISO 8601 */
@@ -26,6 +29,9 @@ export interface ProjectSummary {
   /** 用来画封面缩略图的照片 */
   readonly coverPhotoId: string | null
 }
+
+/** 照片所在的位置：在线、整个连不上（共享断开、移动盘拔掉）、位置在但文件夹不见了 */
+export type LocationState = 'online' | 'offline' | 'missing'
 
 export type PhotoKind = 'photo' | 'video' | 'other'
 /**
@@ -57,6 +63,10 @@ export interface PhotoItem {
   readonly rating: number
   readonly flag: PhotoFlag
   readonly status: PhotoStatus
+  /** 不正常时的原因（连不上、不见了、没有权限、被占用） */
+  readonly statusReason?: IoErrorCode | null
+  /** 同时拍出的另一张（RAW 配 JPEG）的编号：两张显示成一格，星级和旗标共用 */
+  readonly companionId?: string | null
   /** 修改记录读不了时是空的 */
   readonly variants: readonly Variant[]
   /** 当前修法：网格的缩略图按它画，进编辑页先打开它 */
@@ -82,15 +92,30 @@ export const folderItem = (name: string, token: string): FolderItem => ({ kind: 
 
 export interface OpenedProject {
   readonly project: ProjectSummary
+  /** 照片所在的位置上一次看到的样子；没有写就是在线 */
+  readonly location?: LocationState
   /** 另一个实例正在写这个项目，或项目文件版本比程序新（IO-02 V7、V8） */
   readonly readOnly: null | 'locked' | 'newer-version'
   /** 上一层文件夹的令牌；只有上一层以前在浮光里打开过才有，不会带用户去他没选过的文件夹 */
   readonly parent: string | null
 }
 
+/** 一张照片配上了另一张、或者拆开了（companionId 为 null），连同共用的星级和旗标 */
+export interface PairChange {
+  readonly photoId: string
+  readonly companionId: string | null
+  readonly rating: number
+  readonly flag: PhotoFlag
+}
+
+export interface PairsEvent {
+  readonly projectId: string
+  readonly pairs: readonly PairChange[]
+}
+
 /** 扫描照片时分批送来的事件（IO-02 V10：先给第一批，可暂停和取消） */
 export type ScanEvent =
-  | { readonly kind: 'batch'; readonly photos: readonly PhotoItem[]; readonly folders: readonly FolderItem[] }
+  | { readonly kind: 'batch'; readonly photos: readonly PhotoItem[]; readonly folders: readonly FolderItem[]; readonly pairs?: readonly PairChange[] }
   | { readonly kind: 'done'; readonly total: number }
   | { readonly kind: 'failed'; readonly error: ShimmerError }
 
@@ -103,6 +128,15 @@ export interface PhotoInfo {
   /** 解码时的提示，例如"照片数据不完整"。由解码程序直接给出，目前只有中文 */
   readonly warnings: readonly string[]
 }
+
+/**
+ * 打开照片的进展（外壳 photo.rs 的 Progress）。照片在网络位置或移动盘上时先整张复制到本机（字节数），
+ * 复制好了那个位置断开也不影响
+ */
+export type OpenProgress =
+  | { readonly phase: 'connecting' }
+  | { readonly phase: 'copying'; readonly done: number; readonly total: number }
+  | { readonly phase: 'decoding' }
 
 /** 自动保存失败（error 是原因，数据还在内存里、会自动重试）或恢复（error 为 null） */
 export interface SaveStateEvent {
@@ -120,11 +154,31 @@ export interface Unsaved {
   readonly error: ShimmerError
 }
 
-/** 浏览时照片状态变了（被删除、恢复、换了内容） */
+/** 浏览时照片状态变了（被删除、恢复、换了内容）；整个文件夹断开时一次可能有上万张 */
 export interface PhotoStatusEvent {
   readonly projectId: string
-  readonly photoId: string
+  readonly photoIds: readonly string[]
   readonly status: PhotoStatus
+  readonly reason?: IoErrorCode | null
+}
+
+export interface LocationEvent {
+  readonly projectId: string
+  readonly state: LocationState
+}
+
+/** 整批重新关联的结果（shimmer_io::RelinkReport） */
+export interface RelinkReport {
+  readonly total: number
+  readonly matched: number
+  /** 同名但内容变了的：不套用原来的修改 */
+  readonly changed: readonly string[]
+  /** 新文件夹里没有的 */
+  readonly missing: readonly string[]
+  /** 有同名的文件，但现在读不了，没法核对 */
+  readonly unreadable: readonly string[]
+  /** 改了没有；一张都没配上时没有改 */
+  readonly applied: boolean
 }
 
 /** 渲染器状态：没有显卡时用 CPU（R-007），界面给一条不打扰的提示 */
@@ -133,6 +187,14 @@ export interface EngineInfo {
   readonly reason: null | 'no-gpu' | 'gpu-lost'
 }
 
-export interface CacheInfo {
+/** 原图的本机副本占了多少、最多占多少（字节） */
+export interface OriginalsInfo {
   readonly bytes: number
+  readonly maxBytes: number
+}
+
+export interface CacheInfo {
+  /** 缩略图和解码结果；不含原图副本 */
+  readonly bytes: number
+  readonly originals: OriginalsInfo
 }

@@ -220,11 +220,6 @@ pub fn label(path: &Path) -> String {
     parts[parts.len().saturating_sub(2)..].join(" › ")
 }
 
-/// 网络路径（`\\` 开头）按共享目录显示。映射成盘符的共享目录认不出来（专门处理在 N10）。
-pub fn is_shared(path: &Path) -> bool {
-    path.to_string_lossy().starts_with(r"\\")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,7 +308,6 @@ mod tests {
         {
             assert_eq!(label(Path::new(r"D:\照片")), "D › 照片");
             assert_eq!(label(Path::new(r"D:\家里\相册\Pictures\2026")), "Pictures › 2026");
-            assert!(is_shared(Path::new(r"\\nas\photo\a")) && !is_shared(Path::new(r"D:\a")));
         }
     }
 }

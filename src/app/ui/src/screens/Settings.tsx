@@ -1,7 +1,7 @@
 // 设置页（UI-02 2.1）：语言、外观、项目存放位置、缓存大小和清理；快捷键一览；关于。
 // 0.1 没有 AI 设置。开发版多一个"开发者"分组，进状态展示页和预览测试页。
 import { useState } from 'react'
-import type { Appearance, LanguagePref } from '../model/settings.ts'
+import { type Appearance, type LanguagePref, ORIGINALS_GB_CHOICES, WATCH_SECONDS_CHOICES } from '../model/settings.ts'
 import type { AppInfo } from '../platform.ts'
 import { SHORTCUTS, shortcutText } from '../shortcuts.ts'
 import { formatBytes } from '../ui/bytes.ts'
@@ -15,7 +15,14 @@ export function SettingsScreen({ info }: { info: AppInfo | null }) {
   const problem = useApp((s) => s.settingsProblem)
   const cache = useApp((s) => s.cache)
   const location = useApp((s) => s.projectsLocation)
-  const [confirmClear, setConfirmClear] = useState(false)
+  const [confirmClear, setConfirmClear] = useState<null | 'cache' | 'originals'>(null)
+  const { info: usage, clearing } = cache
+  const gb = settings.originalsGb
+  const limits = ORIGINALS_GB_CHOICES.includes(gb) ? ORIGINALS_GB_CHOICES : [...ORIGINALS_GB_CHOICES, gb].sort((a, b) => a - b)
+  const every = settings.watchSeconds
+  const watches = WATCH_SECONDS_CHOICES.includes(every) ? WATCH_SECONDS_CHOICES : [...WATCH_SECONDS_CHOICES, every]
+  const watchText = (n: number) => (!n ? t('settings.watchOff') : n % 60 ? t('settings.watchSeconds', { n }) : t('settings.watchMinutes', { n: n / 60 }))
+  const clearingOriginals = confirmClear === 'originals'
   const [confirmReset, setConfirmReset] = useState(false)
   // 假数据阶段一直显示；接上真实后端后只在开发版显示
   const showDev = import.meta.env.DEV || app.backend.kind === 'fake'
@@ -98,10 +105,39 @@ export function SettingsScreen({ info }: { info: AppInfo | null }) {
                 <span className="hint">{t('settings.cacheHint')}</span>
               </div>
               <div className="srow-control">
-                <span className="srow-value num">{cache.bytes === null ? '…' : formatBytes(cache.bytes, locale)}</span>
-                <Button busy={cache.clearing} disabled={cache.clearing || cache.bytes === 0} onClick={() => setConfirmClear(true)}>
+                <span className="srow-value num">{usage ? formatBytes(usage.bytes, locale) : '…'}</span>
+                <Button busy={clearing === 'cache'} disabled={!!clearing || usage?.bytes === 0} onClick={() => setConfirmClear('cache')}>
                   {t('settings.clearCache')}
                 </Button>
+              </div>
+            </div>
+            <div className="srow">
+              <div className="srow-text">
+                <b>{t('settings.originals')}</b>
+                <span className="hint">{t('settings.originalsHint')}</span>
+              </div>
+              <div className="srow-control">
+                <span className="srow-value num" data-testid="originals-used">
+                  {usage ? t('settings.originalsUsed', { used: formatBytes(usage.originals.bytes, locale) }) : '…'}
+                </span>
+                <Select
+                  label={t('settings.originalsLimit')}
+                  value={String(gb)}
+                  onChange={(v) => void app.setOriginalsLimit(Number(v))}
+                  options={limits.map((n) => ({ value: String(n), label: n ? t('settings.originalsUpTo', { n: n.toLocaleString(locale) }) : t('settings.originalsOff') }))}
+                />
+                <Button busy={clearing === 'originals'} disabled={!!clearing || usage?.originals.bytes === 0} onClick={() => setConfirmClear('originals')}>
+                  {t('settings.clearOriginals')}
+                </Button>
+              </div>
+            </div>
+            <div className="srow">
+              <div className="srow-text">
+                <b>{t('settings.watch')}</b>
+                <span className="hint">{t('settings.watchHint')}</span>
+              </div>
+              <div className="srow-control">
+                <Select label={t('settings.watch')} value={String(every)} onChange={(v) => app.setWatch(Number(v))} options={watches.map((n) => ({ value: String(n), label: watchText(n) }))} />
               </div>
             </div>
           </div>
@@ -159,25 +195,25 @@ export function SettingsScreen({ info }: { info: AppInfo | null }) {
         </div>
       </div>
       <Dialog
-        open={confirmClear}
-        title={t('settings.clearCacheTitle')}
-        onClose={() => setConfirmClear(false)}
+        open={confirmClear !== null}
+        title={t(clearingOriginals ? 'settings.clearOriginalsTitle' : 'settings.clearCacheTitle')}
+        onClose={() => setConfirmClear(null)}
         actions={
           <>
-            <Button onClick={() => setConfirmClear(false)}>{t('action.cancel')}</Button>
+            <Button onClick={() => setConfirmClear(null)}>{t('action.cancel')}</Button>
             <Button
               variant="primary"
               onClick={() => {
-                setConfirmClear(false)
-                void app.clearCache()
+                setConfirmClear(null)
+                void app.clearCache(confirmClear ?? 'cache')
               }}
             >
-              {t('settings.clearCache')}
+              {t(clearingOriginals ? 'settings.clearOriginals' : 'settings.clearCache')}
             </Button>
           </>
         }
       >
-        {t('settings.clearCacheBody')}
+        {t(clearingOriginals ? 'settings.clearOriginalsBody' : 'settings.clearCacheBody')}
       </Dialog>
       <Dialog
         open={confirmReset}

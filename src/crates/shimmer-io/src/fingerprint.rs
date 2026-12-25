@@ -90,6 +90,45 @@ pub fn compare(a: &Fingerprint, b: &Fingerprint) -> Identity {
 fn conflict<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool {
     matches!((a, b), (Some(x), Some(y)) if x != y)
 }
+
+/// 边读边算快速哈希：按任意大小的块依次送进来，只留下头尾两段。结果与 [`Fs::quick_fingerprint`] 相同。
+pub struct QuickHasher {
+    size: u64,
+    buf: Vec<u8>,
+}
+
+impl QuickHasher {
+    pub fn new(size: u64) -> Self {
+        let mut buf = Vec::with_capacity((size.min(2 * QUICK_SPAN) + 8) as usize);
+        buf.extend_from_slice(&size.to_le_bytes());
+        Self { size, buf }
+    }
+
+    /// 文件里从 `at` 开始的一段。要从头到尾依次送。
+    pub fn update(&mut self, at: u64, data: &[u8]) {
+        let end = at + data.len() as u64;
+        // 头一段、尾一段；文件不超过两段长时就是整个文件
+        let tail = self.size.saturating_sub(QUICK_SPAN).max(QUICK_SPAN);
+        for (from, to) in [(0, QUICK_SPAN.min(self.size)), (tail, self.size)] {
+            let (a, b) = (from.max(at), to.min(end));
+            if a < b {
+                self.buf.extend_from_slice(&data[(a - at) as usize..(b - at) as usize]);
+            }
+        }
+    }
+
+    pub fn finish(self) -> String {
+        hex128(XxHash3_128::oneshot(&self.buf))
+    }
+}
+
+/// 整个文件的内容已经在内存里时，它的快速哈希。
+pub fn quick_hash_of(data: &[u8]) -> String {
+    let mut h = QuickHasher::new(data.len() as u64);
+    h.update(0, data);
+    h.finish()
+}
+
 fn hex128(v: u128) -> String {
     format!("{v:032x}")
 }
@@ -231,6 +270,28 @@ mod tests {
         let mut f = pending(size, m.into());
         f.quick_hash = q.into();
         f
+    }
+
+    #[test]
+    fn 边读边算的快速哈希与直接算的相同() {
+        let dir = std::env::var_os("SHIMMER_TEST_TMP").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let file = dir.join(format!("shimmer-io-quick-{}", crate::random_id()));
+        let fs = Fs::new(crate::FsConfig::default());
+        let span = QUICK_SPAN as usize;
+        for len in [1, 1000, span, span + 1, 2 * span, 2 * span + 1, 5 * span + 77] {
+            let data: Vec<u8> = (0..len as u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+            std::fs::write(&file, &data).unwrap();
+            let want = fs.quick_fingerprint(&SourcePath::new(&file), Opts::default()).wait().unwrap().quick_hash;
+            assert_eq!(quick_hash_of(&data), want, "{len}");
+            for chunk in [1000, span, span + 13, 1 << 20] {
+                let mut h = QuickHasher::new(len as u64);
+                for (n, c) in data.chunks(chunk).enumerate() {
+                    h.update((n * chunk) as u64, c);
+                }
+                assert_eq!(h.finish(), want, "{len} 每块 {chunk}");
+            }
+        }
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]

@@ -6,7 +6,7 @@ pub mod jpeg;
 use std::borrow::Cow;
 use std::path::PathBuf;
 
-use shimmer_decode::{Config, Decoder};
+use shimmer_decode::{CancelToken, Config, Decoded, Decoder, Failure, Want};
 
 pub fn config() -> Config {
     warm_up();
@@ -313,6 +313,13 @@ pub fn samples() -> Option<Vec<Sample>> {
             })
             .collect(),
     )
+}
+
+/// 解一个文件：产品里由应用经文件访问层读，这里直接读
+pub fn decode_file(d: &mut Decoder, path: &std::path::Path, want: Want) -> Result<Decoded, Failure> {
+    let hint = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let data = std::fs::read(path).map_err(|e| Failure::Io(e.kind().to_string()))?;
+    d.decode_bytes(&data, &hint, want, &CancelToken::new())
 }
 
 pub fn sha256_hex(data: &[u8]) -> String {

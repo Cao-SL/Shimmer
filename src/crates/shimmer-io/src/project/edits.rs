@@ -144,7 +144,7 @@ pub(crate) fn ensure_loaded(sh: &Shared, photo: &str) -> Result<(), ProjectError
         if st.edits.contains_key(photo) {
             return Ok(());
         }
-        if !st.file.photos.iter().any(|p| p.id == photo) {
+        if !st.index.contains_key(photo) {
             return Err(ProjectError::unknown_photo(photo));
         }
         st.has_dir.contains(photo)

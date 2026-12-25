@@ -4,7 +4,7 @@
 // 不带文档，所以一串修改做完后再用 getDocument 取一次最新的文档。
 import type { DocRef, LayerLimit, PreviewFrame } from '../backend/api.ts'
 import { type ShimmerError, BackendError, toShimmerError } from '../contract/errors.ts'
-import type { PhotoInfo } from '../contract/project.ts'
+import type { OpenProgress, PhotoInfo } from '../contract/project.ts'
 import { rawWhiteBalanceOf, withRawWhiteBalance } from '../edit.ts'
 import type {
   Access,
@@ -42,6 +42,8 @@ export interface EditorState {
   readonly status: 'idle' | 'loading' | 'ready' | 'failed'
   readonly error: ShimmerError | null
   readonly doc: DocView | null
+  /** 正在打开时走到哪一步（连接、复制到本机、解码）；外壳还没说时是 null */
+  readonly progress: OpenProgress | null
   /** 打开着的照片的尺寸、RAW 白平衡、解码提示 */
   readonly photo: PhotoInfo | null
   readonly registry: RegistryExport | null
@@ -88,7 +90,7 @@ const asShot = (develop: DevelopSettings | undefined): DevelopSettings => ({
 })
 
 export class EditorModel {
-  readonly store = new Store<EditorState>({ ref: null, projectId: null, status: 'idle', error: null, doc: null, photo: null, registry: null, outsideSoft: [] })
+  readonly store = new Store<EditorState>({ ref: null, projectId: null, status: 'idle', error: null, doc: null, progress: null, photo: null, registry: null, outsideSoft: [] })
   private readonly app: AppModel
   private queue: Pending[] = []
   private thumbTimer: ReturnType<typeof setTimeout> | null = null
@@ -134,11 +136,13 @@ export class EditorModel {
     const ref = { photoId, variantId }
     if (sameRef(this.state.ref, ref) && this.state.status !== 'failed') return
     const seq = ++this.openSeq
-    this.store.set({ ref, projectId, status: 'loading', error: null, doc: null, photo: null, outsideSoft: [] })
+    this.store.set({ ref, projectId, status: 'loading', error: null, doc: null, progress: null, photo: null, outsideSoft: [] })
     try {
       const registry = this.state.registry ?? (await this.run(null, { cmd: 'listOperations' }, 'operations')).registry
       if (seq !== this.openSeq) return
-      const opening = this.backend.view.open(projectId, photoId)
+      const opening = this.backend.view.open(projectId, photoId, (progress) => {
+        if (seq === this.openSeq && this.state.status === 'loading') this.store.set({ progress })
+      })
       opening.catch(() => {})
       const doc = await this.fetchDoc(ref)
       let photo: PhotoInfo
@@ -157,6 +161,12 @@ export class EditorModel {
     }
   }
 
+  /** 不等了：停掉正在打开的这一张。打开那边会以"已取消"失败，画布给出重试 */
+  cancelOpen() {
+    const { ref, status } = this.state
+    if (ref && status === 'loading') void this.backend.view.cancelOpen(ref.photoId).catch(() => {})
+  }
+
   /** 重新打开当前这一份 */
   retry() {
     const { ref, projectId } = this.state
@@ -166,8 +176,10 @@ export class EditorModel {
   }
 
   close() {
+    // 没打开完就走了：不用再复制下去
+    this.cancelOpen()
     this.openSeq++
-    this.store.set({ ref: null, projectId: null, status: 'idle', doc: null, photo: null, error: null })
+    this.store.set({ ref: null, projectId: null, status: 'idle', doc: null, progress: null, photo: null, error: null })
   }
 
   // ---------- 修改 ----------

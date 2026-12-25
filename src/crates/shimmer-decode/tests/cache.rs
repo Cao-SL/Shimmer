@@ -75,8 +75,14 @@ fn pyramid(source: SourceImage) -> Pyramid {
     Pyramid::build(Arc::new(source)).unwrap()
 }
 
+/// 照片的指纹怎么算由 shimmer-io 定，这里只要"内容不同就不同"：用整个文件的哈希代替
+fn key_with(photo: &Path, options: &Options) -> Key {
+    let data = fs::read(photo).unwrap();
+    Key::new(data.len() as u64, &common::sha256_hex(&data), options)
+}
+
 fn key(photo: &Path) -> Key {
-    Key::of(photo, &Options::default()).unwrap()
+    key_with(photo, &Options::default())
 }
 
 fn entries(dir: &Path) -> Vec<PathBuf> {
@@ -130,7 +136,7 @@ fn 命中与写入的内容逐字节相同() {
     assert_eq!(p.levels.len(), 3);
     let k = key(&photo);
     assert!(cache.load(&k).unwrap().is_none(), "还没写");
-    written(cache.store(&k, &photo, &meta, &p));
+    written(cache.store(&k, photo.parent(), &meta, &p));
     let hit = cache.load(&k).unwrap().expect("应该命中");
     assert_same(&hit.pyramid, &p);
     assert_eq!(meta_json(&hit.meta), meta_json(&meta));
@@ -146,47 +152,45 @@ fn 命中与写入的内容逐字节相同() {
     let png_meta = Meta { format: Format::Png, profile_source: "assumed_srgb".into(), ..Meta::default() };
     let raw_only = DecodeCache::with_limits(t.0.join("cache"), DEFAULT_MAX_BYTES, &[Format::Raw]);
     let copy = Arc::new(pyramid(small.source.as_ref().clone()));
-    assert!(raw_only.prepare(key(&png), &png, &png_meta, copy).is_none());
-    assert_eq!(raw_only.store(&key(&png), &png, &png_meta, &small), Ok(Stored::Skipped("format")));
-    written(cache.prepare(key(&png), &png, &png_meta, Arc::new(small)).unwrap().write());
+    assert!(raw_only.prepare(key(&png), None, &png_meta, copy).is_none());
+    assert_eq!(raw_only.store(&key(&png), png.parent(), &png_meta, &small), Ok(Stored::Skipped("format")));
+    written(cache.prepare(key(&png), png.parent().map(Path::to_path_buf), &png_meta, Arc::new(small)).unwrap().write());
     let hit = cache.load(&key(&png)).unwrap().unwrap();
     assert!(hit.pyramid.levels.is_empty() && !hit.pyramid.source.is_raw());
     assert_eq!(meta_json(&hit.meta), meta_json(&png_meta));
 }
 
+/// 键只看指纹和解码选项：内容变了不命中；只是挪了位置、改了名字、修改时间变了照样命中（`IO-20261216-01`）
 #[test]
-fn 照片改了就不命中() {
+fn 照片内容变了不命中_挪了位置照样命中() {
     let t = TempDir::new("changed");
     let photo = fake_photo(&t.0, "a.nef", 3);
     let cache = DecodeCache::new(t.0.join("cache"));
     let (source, meta) = raw_source(800, 600, 1);
     let p = pyramid(source);
     let k = key(&photo);
-    written(cache.store(&k, &photo, &meta, &p));
+    written(cache.store(&k, photo.parent(), &meta, &p));
     assert!(cache.load(&key(&photo)).unwrap().is_some());
 
-    // 修改时间变了（内容不变）
-    let f = fs::File::options().write(true).open(&photo).unwrap();
+    let moved = t.0.join("别处").join("b.nef");
+    fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    fs::rename(&photo, &moved).unwrap();
+    let f = fs::File::options().write(true).open(&moved).unwrap();
     f.set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
     drop(f);
-    assert!(cache.load(&key(&photo)).unwrap().is_none(), "修改时间变了不能命中");
-    // 大小变了
-    let mut data = fs::read(&photo).unwrap();
-    data.push(0);
-    fs::write(&photo, &data).unwrap();
-    assert!(cache.load(&key(&photo)).unwrap().is_none(), "大小变了不能命中");
-    // 解码选项不同也不能命中
-    let other = Options { quality: 2, ..Options::default() };
-    assert_ne!(Key::of(&photo, &other).unwrap(), key(&photo));
+    assert!(cache.load(&key(&moved)).unwrap().is_some(), "挪了位置、修改时间变了照样命中");
+    // 原图不在了也查得到：键里只有指纹
+    fs::remove_file(&moved).unwrap();
+    assert!(cache.load(&k).unwrap().is_some());
 
-    // 解码期间照片被改了：不写
-    let k = key(&photo);
-    data[10] ^= 1;
-    fs::write(&photo, &data).unwrap();
-    let f = fs::File::options().write(true).open(&photo).unwrap();
-    f.set_modified(SystemTime::now() + Duration::from_secs(5)).unwrap();
-    drop(f);
-    assert_eq!(cache.store(&k, &photo, &meta, &p), Ok(Stored::Skipped("changed")));
+    // 大小、快速哈希、解码选项有一样不同就不命中
+    let o = Options::default();
+    let base = Key::new(100, "aa", &o);
+    assert_eq!(base, Key::new(100, "aa", &o));
+    assert_ne!(base, Key::new(101, "aa", &o));
+    assert_ne!(base, Key::new(100, "ab", &o));
+    assert_ne!(base, Key::new(100, "aa", &Options { quality: 2, ..o }));
+    assert!(cache.load(&base).unwrap().is_none());
 }
 
 /// 改文件头里的字段并重算文件头的校验和，模拟"另一个版本写的、自身完好的缓存文件"
@@ -211,14 +215,14 @@ fn 版本不符就删掉重建() {
     for (offset, bytes, code) in
         [(16, vec![0xAB; 32], "version"), (8, 99u32.to_le_bytes().to_vec(), "version"), (48, vec![0; 32], "wrongKey")]
     {
-        written(cache.store(&k, &photo, &meta, &p));
+        written(cache.store(&k, photo.parent(), &meta, &p));
         let entry = entries(&dir).pop().unwrap();
         rewrite_header(&entry, offset, &bytes);
         let e = cache.load(&k).err().expect("版本不符不能用");
         assert_eq!(e.code, code);
         assert!(entries(&dir).is_empty(), "不能用的条目当场删掉");
         assert!(cache.load(&k).unwrap().is_none());
-        written(cache.store(&k, &photo, &meta, &p));
+        written(cache.store(&k, photo.parent(), &meta, &p));
         assert_same(&cache.load(&k).unwrap().unwrap().pyramid, &p);
         cache.clear();
     }
@@ -235,7 +239,7 @@ fn 坏的缓存文件改为直接解码然后重建() {
     let (source, meta) = raw_source(2700, 200, 3);
     let p = pyramid(source);
     let k = key(&photo);
-    written(cache.store(&k, &photo, &meta, &p));
+    written(cache.store(&k, photo.parent(), &meta, &p));
     let entry = entries(&dir).pop().unwrap();
     let good = fs::read(&entry).unwrap();
     let header_len = u32::from_le_bytes(good[12..16].try_into().unwrap()) as usize;
@@ -265,7 +269,7 @@ fn 坏的缓存文件改为直接解码然后重建() {
         assert!(!e.code.is_empty(), "{what}");
         assert!(entries(&dir).is_empty(), "{what}：坏条目当场删掉");
         // 之后照常写一份新的、能命中
-        written(cache.store(&k, &photo, &meta, &p));
+        written(cache.store(&k, photo.parent(), &meta, &p));
         assert_same(&cache.load(&k).unwrap().unwrap().pyramid, &p);
     }
 }
@@ -282,7 +286,7 @@ fn 缓存目录写不进去不报错() {
     let p = pyramid(source);
     let k = key(&photo);
     assert!(matches!(cache.load(&k), Ok(None) | Err(_)));
-    let e = cache.store(&k, &photo, &meta, &p).expect_err("写不进去应返回错误");
+    let e = cache.store(&k, photo.parent(), &meta, &p).expect_err("写不进去应返回错误");
     assert!(!e.code.is_empty());
     assert_eq!(cache.clear(), Default::default());
     assert_eq!(cache.usage(), 0);
@@ -290,7 +294,7 @@ fn 缓存目录写不进去不报错() {
 
     // 缓存目录就是照片所在目录：不写（原图只读，不往照片旁边写东西）
     let beside = DecodeCache::new(t.0.clone());
-    assert_eq!(beside.store(&k, &photo, &meta, &p), Ok(Stored::Skipped("photoDir")));
+    assert_eq!(beside.store(&k, photo.parent(), &meta, &p), Ok(Stored::Skipped("photoDir")));
     assert!(entries(&t.0).is_empty());
 }
 
@@ -302,7 +306,7 @@ fn 超过上限删最久没用的() {
     let p = pyramid(source);
     let photos: Vec<PathBuf> = (0..4).map(|i| fake_photo(&t.0, &format!("p{i}.raf"), 10 + i)).collect();
     let probe = DecodeCache::new(dir.clone());
-    let size = written(probe.store(&key(&photos[0]), &photos[0], &meta, &p));
+    let size = written(probe.store(&key(&photos[0]), None, &meta, &p));
     probe.clear();
 
     // 上限放得下三条
@@ -310,14 +314,14 @@ fn 超过上限删最久没用的() {
     let path_of = |i: usize| dir.join(format!("{}.sdc", key(&photos[i]).hex()));
     let base = SystemTime::now() - Duration::from_secs(1000);
     for (i, photo) in photos.iter().enumerate().take(3) {
-        written(cache.store(&key(photo), photo, &meta, &p));
+        written(cache.store(&key(photo), None, &meta, &p));
         let f = fs::File::options().write(true).open(path_of(i)).unwrap();
         f.set_modified(base + Duration::from_secs(i as u64 * 100)).unwrap();
     }
     // 用一次第 0 条：它变成最近用过的
     assert!(cache.load(&key(&photos[0])).unwrap().is_some());
     // 第四条写进去，超过上限：删掉最久没用的第 1 条
-    match cache.store(&key(&photos[3]), &photos[3], &meta, &p) {
+    match cache.store(&key(&photos[3]), None, &meta, &p) {
         Ok(Stored::Written { evicted, .. }) => assert_eq!((evicted.removed, evicted.busy), (1, 0)),
         other => panic!("{other:?}"),
     }
@@ -326,7 +330,7 @@ fn 超过上限删最久没用的() {
 
     // 单张超过上限的不缓存
     let tiny = DecodeCache::with_limits(t.0.join("tiny"), size - 1, &[Format::Raw]);
-    assert_eq!(tiny.store(&key(&photos[0]), &photos[0], &meta, &p), Ok(Stored::Skipped("tooLarge")));
+    assert_eq!(tiny.store(&key(&photos[0]), None, &meta, &p), Ok(Stored::Skipped("tooLarge")));
     assert!(entries(&t.0.join("tiny")).is_empty());
 }
 
@@ -339,7 +343,7 @@ fn 清空缓存_只删自己的文件_删掉废弃的临时文件() {
     let p = pyramid(source);
     for i in 0..3 {
         let photo = fake_photo(&t.0, &format!("c{i}.pef"), 20 + i);
-        written(cache.store(&key(&photo), &photo, &meta, &p));
+        written(cache.store(&key(&photo), None, &meta, &p));
     }
     assert!(cache.usage() > 0);
     let other = dir.join("别的文件.txt");
@@ -372,7 +376,7 @@ fn 正在使用的条目删不掉也不报错() {
     let (source, meta) = raw_source(1200, 800, 8);
     let p = pyramid(source);
     let k = key(&photo);
-    written(cache.store(&k, &photo, &meta, &p));
+    written(cache.store(&k, photo.parent(), &meta, &p));
     let hit = cache.load(&k).unwrap().unwrap();
     // 整图像素映射着：Windows 上删不掉（跳过），其他系统可以删（映射照样能读）
     let r = cache.clear();
@@ -400,7 +404,7 @@ fn 两个写入同时进行也不会写坏() {
     let threads: Vec<_> = (0..4)
         .map(|_| {
             let (cache, k, photo, meta, p) = (cache.clone(), k.clone(), photo.clone(), meta.clone(), p.clone());
-            std::thread::spawn(move || cache.store(&k, &photo, &meta, &p))
+            std::thread::spawn(move || cache.store(&k, photo.parent(), &meta, &p))
         })
         .collect();
     let results: Vec<_> = threads.into_iter().map(|h| h.join().unwrap()).collect();
@@ -428,7 +432,7 @@ fn 缓存里没有照片的名字和路径_原图不变() {
     let p = pyramid(source);
     let k = key(&photo);
     assert!(!format!("{k:?}").contains("private"), "键的调试输出里也没有路径");
-    written(cache.store(&k, &photo, &meta, &p));
+    written(cache.store(&k, photo.parent(), &meta, &p));
     assert!(cache.load(&k).unwrap().is_some());
     assert_eq!(stamp(&photo), before, "原图只读：内容和修改时间不变");
 
@@ -458,9 +462,13 @@ fn 缓存里没有照片的名字和路径_原图不变() {
 #[test]
 fn 缓存的错误不含路径() {
     let t = TempDir::new("errors");
-    let e = Key::of(&t.0.join("没有这个文件-secret.arw"), &Options::default()).err().unwrap();
+    let not_dir = t.0.join("不是目录-secret");
+    fs::write(&not_dir, b"x").unwrap();
+    let (source, meta) = raw_source(300, 200, 4);
+    let k = Key::new(1, "aa", &Options::default());
+    let e = DecodeCache::new(not_dir).store(&k, None, &meta, &pyramid(source)).err().unwrap();
     let text = format!("{e} {e:?}");
-    assert!(!text.contains("secret") && !text.contains("没有这个文件"), "{text}");
+    assert!(!text.contains("secret") && !text.contains("不是目录"), "{text}");
 }
 
 /// 测量：3000×2000 的 JPEG 在子进程已启动时的解码时间（决定 JPEG 进不进缓存，计划执行记录里引用）。

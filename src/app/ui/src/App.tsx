@@ -22,6 +22,7 @@ import { Sidebar } from './screens/Sidebar.tsx'
 import { type Services, ServicesContext, useApp, useServices } from './ui/context.tsx'
 import { tokenPx, useShortcuts } from './ui/hooks.ts'
 import { Notices } from './ui/notices.tsx'
+import { RelinkDialog } from './ui/Locations.tsx'
 import { UnsavedDialog } from './ui/UnsavedDialog.tsx'
 
 export function App() {
@@ -178,6 +179,7 @@ function Shell({ info }: { info: AppInfo | null }) {
       ) : null}
       <Notices />
       <UnsavedDialog />
+      <RelinkDialog />
     </ServicesContext.Provider>
   )
 }
