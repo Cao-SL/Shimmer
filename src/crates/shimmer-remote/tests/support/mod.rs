@@ -131,9 +131,22 @@ impl Rig {
     pub fn eventually(&self, what: &str, f: impl Fn(&Self) -> bool) {
         let until = Instant::now() + Duration::from_secs(10);
         while !f(self) {
-            assert!(Instant::now() < until, "等不到：{what}");
+            assert!(Instant::now() < until, "等不到：{what}。{}", self.trail());
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+    /// 审计记录，从旧到新，放进失败信息：偶发的失败只看得到这一段，要能看出连接是被接受了还是为什么被拒绝。
+    pub fn trail(&self) -> String {
+        let mut out = "审计记录：".to_owned();
+        for e in self.server.iter().flat_map(|s| s.audit(200)).flatten().rev() {
+            out += &format!("\n  {} {:?} {:?} {:?} {:?}", e.time, e.event, e.outcome, e.cmd, e.code);
+        }
+        out
+    }
+    /// 关掉再用别的上限打开，配对过的还在。新服务从零开始数连接，之前的（比如配对用的那个）不占名额。
+    pub fn restart(&mut self, level: Level, change: impl FnOnce(&mut Limits)) {
+        self.server.take().unwrap().stop();
+        self.server = Some(start(&self.dir, &self.device, 0, level, change).unwrap());
     }
 }
 

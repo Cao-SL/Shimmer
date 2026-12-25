@@ -11,7 +11,7 @@ use shimmer_remote::{
     server::{PairingClosed, PairingView},
     wire,
 };
-use std::{net::TcpStream, time::Duration};
+use std::{io::ErrorKind, net::TcpStream, time::Duration};
 use support::*;
 
 fn device_code(e: ClientError) -> ErrorCode {
@@ -467,20 +467,68 @@ fn 握手期限不因为晚开口而变长() {
     assert!(took >= Duration::from_millis(1300) && took < Duration::from_millis(2300), "{took:?}");
 }
 
+/// 满了以后再来的必须被拒绝，而且原因就是满了；正在验证的也占名额；腾出来以后能连上。
+/// 不靠固定等待：占着名额的都不会自己到期，先连的先接受，要等的事一律等到看见为止。
 #[test]
 fn 连接数有上限_腾出来就恢复() {
-    let rig = Rig::new(Level::Observe, |l| {
-        l.connections = 2;
-        l.handshake = Duration::from_millis(700);
-    });
+    let mut rig = Rig::new(Level::Observe, |_| {});
     let p = rig.pair();
-    rig.eventually("配对的连接收掉", |r| r.s().view().connected.is_empty());
-    std::thread::sleep(Duration::from_millis(200));
-    let _hold = [raw(&rig), raw(&rig)];
-    std::thread::sleep(Duration::from_millis(200));
-    assert!(Session::connect(&rig.addr(), &p.client_id, &p.key).is_err());
-    std::thread::sleep(Duration::from_millis(800));
-    rig.connect(&p).call::<StatusInfo>("status", Value::Null).unwrap();
+    rig.restart(Level::Observe, |l| {
+        l.connections = 2;
+        l.handshake = Duration::from_secs(60);
+    });
+    let full = |r: &Rig| r.audit().iter().filter(|e| e.code == Some(ErrorCode::TooManyConnections)).count();
+    let refused = |times: usize, what: &str| {
+        let r = Session::connect(&rig.addr(), &p.client_id, &p.key);
+        assert!(r.is_err(), "{what}，第三个连接却被接受了。{}", rig.trail());
+        rig.eventually(&format!("{what}，因为满了而拒绝的记录"), |r| full(r) == times);
+    };
+    let sessions = |s: &mut Session| s.call::<StatusInfo>("status", Value::Null).unwrap().sessions;
+
+    let (mut a, mut b) = (rig.connect(&p), rig.connect(&p));
+    // 先问 b：它得到应答时，设备一定已经把它算进去了
+    sessions(&mut b);
+    assert_eq!(sessions(&mut a), 2, "{}", rig.trail());
+    refused(1, "两个名额都是验证过的连接");
+
+    drop(b);
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while sessions(&mut a) != 1 {
+        assert!(std::time::Instant::now() < until, "断开的连接一直占着名额。{}", rig.trail());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let silent = raw(&rig);
+    refused(2, "一个名额验证过、一个还没说话");
+
+    drop(silent);
+    rig.eventually("腾出来以后连上", |r| Session::connect(&r.addr(), &p.client_id, &p.key).is_ok());
+    assert!(sessions(&mut a) >= 1);
+}
+
+/// 连上不说话的，到期就断开，名额让出来。
+#[test]
+fn 不说话的连接到期后让出名额() {
+    let mut rig = Rig::new(Level::Observe, |_| {});
+    let p = rig.pair();
+    rig.restart(Level::Observe, |l| {
+        l.connections = 2;
+        l.handshake = Duration::from_millis(500);
+    });
+    use std::io::Read;
+    let mut hold = [raw(&rig), raw(&rig)];
+    // 一连上就设：等对方断开以后，有的系统不让再设
+    hold.iter().for_each(|s| s.set_read_timeout(Some(Duration::from_secs(10))).unwrap());
+    for s in &mut hold {
+        // 设备那边断开时是读到末尾或连接被重置；等满 10 秒还没断就是没有到期
+        let r = s.read(&mut [0; 8]);
+        let waiting = |e: &std::io::Error| matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut);
+        assert!(!matches!(&r, Err(e) if waiting(e)) && !matches!(r, Ok(1..)), "没有到期断开：{r:?}。{}", rig.trail());
+    }
+    rig.eventually("到期以后连上", |r| {
+        Session::connect(&r.addr(), &p.client_id, &p.key)
+            .and_then(|mut s| s.call::<StatusInfo>("status", Value::Null))
+            .is_ok()
+    });
 }
 
 #[test]
