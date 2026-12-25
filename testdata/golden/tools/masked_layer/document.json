@@ -1,0 +1,130 @@
+{
+  "format": "shimmer.edit",
+  "formatVersion": "1.0",
+  "canvas": {
+    "x": 0.0,
+    "y": 0.0,
+    "width": 1.0,
+    "height": 1.0
+  },
+  "develop": {
+    "decode": {
+      "highlights": "clip"
+    },
+    "color": {
+      "profile": "auto",
+      "whiteBalance": {
+        "mode": "asShot"
+      }
+    },
+    "lens": {
+      "enabled": false,
+      "distortion": true,
+      "vignetting": true,
+      "chromaticAberration": true
+    }
+  },
+  "layers": [
+    {
+      "id": "base",
+      "name": "基础调整",
+      "enabled": true,
+      "opacity": 1.0,
+      "blendMode": "normal",
+      "source": {
+        "by": "user"
+      },
+      "content": {
+        "kind": "adjustment",
+        "operations": []
+      }
+    },
+    {
+      "id": "L1",
+      "name": "",
+      "enabled": true,
+      "opacity": 0.8,
+      "blendMode": "normal",
+      "mask": {
+        "parts": [
+          {
+            "mode": "add",
+            "feather": 0.03,
+            "shape": {
+              "kind": "bitmap",
+              "asset": {
+                "hash": "sha256:15323f5021894e75ec5308063214464e802db9d9018000580a564d949ad182c8",
+                "mediaType": "image/png",
+                "width": 128,
+                "height": 96
+              }
+            }
+          }
+        ]
+      },
+      "source": {
+        "by": "user"
+      },
+      "content": {
+        "kind": "adjustment",
+        "operations": [
+          {
+            "id": "hsl",
+            "type": "adjust.hsl",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "hueYellow": 60.0,
+              "luminanceRed": 80.0,
+              "saturationBlue": -100.0
+            },
+            "source": {
+              "by": "user"
+            }
+          },
+          {
+            "id": "curve",
+            "type": "adjust.curve",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "rgb": [
+                [
+                  0.0,
+                  0.1
+                ],
+                [
+                  0.5,
+                  0.7
+                ],
+                [
+                  1.0,
+                  1.0
+                ]
+              ]
+            },
+            "source": {
+              "by": "user"
+            }
+          },
+          {
+            "id": "grain",
+            "type": "adjust.grain",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "amount": 35.0
+            },
+            "source": {
+              "by": "user"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "geometry": {
+    "quarterTurns": 0
+  },
+  "nextId": 1
+}

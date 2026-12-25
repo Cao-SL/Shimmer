@@ -15,20 +15,25 @@ import {
   changedParams,
   formatParam,
   isDevelopEdited,
+  isGroupOpen,
   isNumberParam,
+  labelWidth,
   layerKind,
   layerOps,
   localized,
   opParam,
   panelSpecs,
+  type ParamChange,
   type SliderSpec,
   sliderSpec,
+  toggleGroup,
 } from '../../model/params.ts'
 import { Banner, Group, IconButton, Select, Tabs, cx } from '../../ui/controls.tsx'
 import { useApp, useEditor, useServices } from '../../ui/context.tsx'
 import { tokenColor } from '../../ui/hooks.ts'
 import { Icon } from '../../ui/icons.tsx'
 import { SliderRow } from '../../ui/SliderRow.tsx'
+import { ToolControls, hasToolControls } from './tools.tsx'
 
 export type InspectorTab = 'adjust' | 'record'
 
@@ -94,15 +99,13 @@ function AdjustPane({ onGesture }: { onGesture: (active: boolean) => void }) {
   const raw = useEditor((s) => s.photo?.raw ?? null)
   const collapsed = useApp((s) => s.settings.collapsedGroups)
   const readOnly = useReadOnly()
-  const english = locale === 'en'
   const layers = doc.document.layers.filter((l) => layerKind(l) === 'adjustment')
   const [layerId, setLayerId] = useState(layers[0]?.id ?? BASE_LAYER_ID)
   const layer = layers.find((l) => l.id === layerId) ?? layers[0]
   const specs = panelSpecs(registry?.operations ?? [])
   if (!layer) return null
   const ops = layerOps(layer)
-  const toggle = (type: string) =>
-    app.updateSettings({ collapsedGroups: collapsed.includes(type) ? collapsed.filter((c) => c !== type) : [...collapsed, type] })
+  const toggle = (type: string) => app.updateSettings({ collapsedGroups: toggleGroup(collapsed, type) })
 
   return (
     <>
@@ -126,11 +129,12 @@ function AdjustPane({ onGesture }: { onGesture: (active: boolean) => void }) {
         const wb = raw && spec.type === WHITE_BALANCE && layer.id === BASE_LAYER_ID ? { raw, now: rawWhiteBalanceOf(doc.document, raw) } : null
         const modified = wb ? isDevelopEdited(doc.document) : !!op && changedParams(op, spec).length > 0
         const name = localized(spec.name, locale)
+        const wide = labelWidth(spec, locale)
         return (
           <Group
             key={spec.type}
             title={name}
-            open={!collapsed.includes(spec.type)}
+            open={isGroupOpen(collapsed, spec.type)}
             onToggle={() => toggle(spec.type)}
             modified={modified}
             actions={
@@ -145,30 +149,41 @@ function AdjustPane({ onGesture }: { onGesture: (active: boolean) => void }) {
               </button>
             }
           >
-            {spec.params.filter(isNumberParam).map((p) =>
-              wb ? (
-                <SliderRow
-                  key={p.name}
-                  label={localized(p.label, locale)}
-                  spec={rawSpec(p.name, sliderSpec(p)!, wb.raw)}
-                  wide={english}
-                  disabled={readOnly}
-                  value={p.name === TEMPERATURE ? wb.now.kelvin : wb.now.tint}
-                  onGesture={onGesture}
-                  onChange={(v, gesture) => editor.setRawWhiteBalance(p.name === TEMPERATURE ? { kelvin: v } : { tint: v }, gesture)}
-                />
-              ) : (
-                <SliderRow
-                  key={p.name}
-                  label={localized(p.label, locale)}
-                  spec={sliderSpec(p)!}
-                  wide={english}
-                  disabled={readOnly || unknown || (!!op && op.enabled === false)}
-                  value={opParam(op, p)}
-                  onGesture={onGesture}
-                  onChange={(v, gesture) => editor.setParams(layer.id, spec.type, { [p.name]: v }, gesture)}
-                />
-              ),
+            {hasToolControls(spec.type) ? (
+              <ToolControls
+                key={layer.id}
+                spec={spec}
+                op={op}
+                disabled={readOnly || unknown || (!!op && op.enabled === false)}
+                onGesture={onGesture}
+                onChange={(params, gesture) => editor.setParams(layer.id, spec.type, params, gesture)}
+              />
+            ) : (
+              spec.params.filter(isNumberParam).map((p) =>
+                wb ? (
+                  <SliderRow
+                    key={p.name}
+                    label={localized(p.label, locale)}
+                    spec={rawSpec(p.name, sliderSpec(p)!, wb.raw)}
+                    wide={wide}
+                    disabled={readOnly}
+                    value={p.name === TEMPERATURE ? wb.now.kelvin : wb.now.tint}
+                    onGesture={onGesture}
+                    onChange={(v, gesture) => editor.setRawWhiteBalance(p.name === TEMPERATURE ? { kelvin: v } : { tint: v }, gesture)}
+                  />
+                ) : (
+                  <SliderRow
+                    key={p.name}
+                    label={localized(p.label, locale)}
+                    spec={sliderSpec(p)!}
+                    wide={wide}
+                    disabled={readOnly || unknown || (!!op && op.enabled === false)}
+                    value={opParam(op, p)}
+                    onGesture={onGesture}
+                    onChange={(v, gesture) => editor.setParams(layer.id, spec.type, { [p.name]: v }, gesture)}
+                  />
+                ),
+              )
             )}
           </Group>
         )
@@ -440,9 +455,10 @@ function Step({ layerId, op, spec, unknown, readOnly }: { layerId: string; op: O
   const changed = changedParams(op, known)
   const enabled = op.enabled !== false
   const by = op.source?.by ?? 'user'
+  const text = (c: ParamChange) => `${localized(c.param.label, locale)} ${'points' in c ? t('record.curvePoints', { n: c.points.length }) : formatParam(c.value, c.slider)}`
   const summary = known
     ? changed.length
-      ? changed.map((c) => `${localized(c.param.label, locale)} ${formatParam(c.value, c.slider)}`).join(' · ')
+      ? changed.map(text).join(' · ')
       : t('record.noChange')
     : t('record.unknownOpHint', { type: op.type })
   return (

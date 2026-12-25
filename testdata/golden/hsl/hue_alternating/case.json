@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "色相扫描，八种颜色的色相一正一负拉到头",
+  "id": "hsl/hue_alternating",
+  "render_version": 4,
+  "size": [
+    256,
+    192
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

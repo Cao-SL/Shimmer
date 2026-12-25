@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "色卡，HSL、曲线、颗粒只作用在中间的圆里，不透明度 0.8",
+  "id": "tools/masked_layer",
+  "render_version": 4,
+  "size": [
+    256,
+    161
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

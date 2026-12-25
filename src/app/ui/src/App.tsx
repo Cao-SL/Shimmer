@@ -1,6 +1,6 @@
 // 应用入口：建模型、选语言和外观、页面路由、窗口就绪。
 // 外壳以测速模式启动时（自动构建里的预览测速）直接进入预览测试页，保持骨架阶段的行为。
-import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import type { Backend } from './backend/api.ts'
 import { FakeBackend } from './backend/fake/index.ts'
 import { type DialogTexts, TauriBackend } from './backend/tauri/index.ts'
@@ -24,6 +24,14 @@ import { tokenPx, useShortcuts } from './ui/hooks.ts'
 import { Notices } from './ui/notices.tsx'
 import { RelinkDialog } from './ui/Locations.tsx'
 import { UnsavedDialog } from './ui/UnsavedDialog.tsx'
+
+// ARCH-20261216-02：测试版才有的顶部标识和标题。常量为假时整个分支在构建时去掉
+const RemoteBar = __REMOTE_DEBUG__ ? lazy(() => import('./remote/index.tsx').then((m) => ({ default: m.RemoteBar }))) : null
+
+async function windowTitle(services: Services): Promise<string> {
+  if (__REMOTE_DEBUG__) return (await import('./remote/i18n.ts')).remoteText(services.locale)('app.title')
+  return services.t('app.title')
+}
 
 export function App() {
   const [boot, setBoot] = useState<{ info: AppInfo | null } | null>(null)
@@ -161,8 +169,7 @@ function Shell({ info }: { info: AppInfo | null }) {
 
   useEffect(() => {
     if (!ready) return
-    const t = services.t
-    requestAnimationFrame(() => void windowReady(t('app.title')).catch((e: unknown) => logError(`window_ready: ${String(e)}`)))
+    requestAnimationFrame(() => void windowTitle(services).then(windowReady).catch((e: unknown) => logError(`window_ready: ${String(e)}`)))
     // 只在第一次就绪时通知外壳
   }, [ready])
 
@@ -170,6 +177,11 @@ function Shell({ info }: { info: AppInfo | null }) {
     <ServicesContext.Provider value={services}>
       {ready ? (
         <div className="frame">
+          {RemoteBar && (
+            <Suspense fallback={null}>
+              <RemoteBar />
+            </Suspense>
+          )}
           <div className="frame-page">
             <Routes info={info} />
           </div>

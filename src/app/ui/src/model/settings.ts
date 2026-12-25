@@ -38,7 +38,7 @@ export interface Settings {
   readonly appearance: Appearance
   readonly recent: readonly RecentEntry[]
   readonly grid: GridPrefs
-  /** 收起的调整分组（按操作类型） */
+  /** 收起、展开和默认不同的调整分组，写法见 params.ts 的 isGroupOpen */
   readonly collapsedGroups: readonly string[]
   /** 窄窗口时检查器是否展开 */
   readonly inspectorOpen: boolean

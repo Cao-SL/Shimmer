@@ -215,21 +215,28 @@ Add-Step 'ui-build' $uiAll {
     param($log) Invoke-Logged $log 'pnpm' @('--dir', $ui, 'run', 'build')
 } -Ready { Test-Path (Join-Path $ui 'dist\index.html') }
 
+# 测试版（ARCH-20261216-02）：带远程调试的界面，输出到 dist-remote，编译 remote-debug 配置时要用
+Add-Step 'ui-build-remote' $uiAll {
+    param($log)
+    $env:SHIMMER_REMOTE_DEBUG = '1'
+    try { Invoke-Logged $log 'pnpm' @('--dir', $ui, 'run', 'build') } finally { Remove-Item Env:SHIMMER_REMOTE_DEBUG }
+} -Modes @('full', 'ci') -Ready { Test-Path (Join-Path $ui 'dist-remote\index.html') }
+
 Add-Step 'platform-independence' @('src/crates/shimmer-core', 'src/crates/shimmer-contract', 'src/crates/shimmer-io', 'src/crates/shimmer-export', 'tools/dev/check-platform-independence.ps1') {
     param($log)
     $ps = if ($onWindows) { 'powershell' } else { 'pwsh' }
     Invoke-Logged $log $ps @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'check-platform-independence.ps1'))
 }
 
-Add-Step 'deps-inventory' @('src/Cargo.lock', 'src/Cargo.toml', 'src/crates', 'src/app/src-tauri/Cargo.toml', 'tests/Cargo.toml', 'tools/dev/net-check/Cargo.toml', 'src/app/ui/package.json', 'src/app/ui/pnpm-lock.yaml', 'THIRD-PARTY-NOTICES.md', 'tools/dev/deps-inventory.mjs') {
+Add-Step 'deps-inventory' @('src/Cargo.lock', 'src/Cargo.toml', 'src/crates', 'src/app/src-tauri/Cargo.toml', 'tests/Cargo.toml', 'tools/dev/net-check/Cargo.toml', 'tools/dev/remote-cli/Cargo.toml', 'src/app/ui/package.json', 'src/app/ui/pnpm-lock.yaml', 'THIRD-PARTY-NOTICES.md', 'tools/dev/deps-inventory.mjs') {
     param($log) Invoke-Logged $log 'node' @((Join-Path $PSScriptRoot 'deps-inventory.mjs'), '--check')
 }
 
-Add-Step 'rust-fmt' @('src', 'tests', 'tools/dev/net-check', 'rustfmt.toml') {
+Add-Step 'rust-fmt' @('src', 'tests', 'tools/dev/net-check', 'tools/dev/remote-cli', 'rustfmt.toml') {
     param($log) Invoke-Logged $log 'cargo' @('fmt', '--all', '--manifest-path', $manifest, '--check')
 }
 
-Add-Step 'cargo-deny' @('src/Cargo.lock', 'src/Cargo.toml', 'src/deny.toml', 'src/crates', 'src/app/src-tauri/Cargo.toml', 'tests/Cargo.toml', 'tools/dev/net-check/Cargo.toml') {
+Add-Step 'cargo-deny' @('src/Cargo.lock', 'src/Cargo.toml', 'src/deny.toml', 'src/crates', 'src/app/src-tauri/Cargo.toml', 'tests/Cargo.toml', 'tools/dev/net-check/Cargo.toml', 'tools/dev/remote-cli/Cargo.toml') {
     param($log) Invoke-Logged $log 'cargo' @('deny', '--manifest-path', $manifest, '--locked', '--config', (Join-Path $repo 'src\deny.toml'), 'check', 'licenses', 'bans', 'sources')
 } -Modes @('full', 'ci') -Skip {
     & cargo deny --version 2>$null | Out-Null
@@ -240,8 +247,13 @@ Add-Step 'cargo-deny' @('src/Cargo.lock', 'src/Cargo.toml', 'src/deny.toml', 'sr
     return $null
 }
 
-Add-Step 'rust-clippy' (@('src', 'tests', 'tools/dev/net-check') + $uiAll) {
+Add-Step 'rust-clippy' (@('src', 'tests', 'tools/dev/net-check', 'tools/dev/remote-cli') + $uiAll) {
     param($log) Invoke-Logged $log 'cargo' @('clippy', '--manifest-path', $manifest, '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings')
+} -Modes @('full', 'ci')
+
+# 测试版配置（remote-debug）下的外壳。工作区里其他包在两种配置下完全相同，上一步已经查过
+Add-Step 'rust-clippy-remote' (@('src', 'tests', 'tools/dev/net-check', 'tools/dev/remote-cli') + $uiAll) {
+    param($log) Invoke-Logged $log 'cargo' @('clippy', '--manifest-path', $manifest, '-p', 'shimmer', '--features', 'remote-debug', '--all-targets', '--locked', '--', '-D', 'warnings')
 } -Modes @('full', 'ci')
 
 # Rust 测试：quick 档按包，只测受影响的包；full / ci 一次测整个工作区
@@ -252,7 +264,7 @@ if ($Mode -eq 'quick') {
         Add-Step "rust-test:$name" $p.Inputs ([scriptblock]::Create("param(`$log) Invoke-Logged `$log 'cargo' @('test', '--manifest-path', `$manifest, '--locked', '-p', '$name')"))
     }
 } else {
-    Add-Step 'rust-test' (@('src', 'tests', 'tools/dev/net-check') + $uiAll + $rustTestData) {
+    Add-Step 'rust-test' (@('src', 'tests', 'tools/dev/net-check', 'tools/dev/remote-cli') + $uiAll + $rustTestData) {
         param($log)
         $testArgs = @('test', '--manifest-path', $manifest, '--workspace', '--locked')
         # 自动构建里一个测试程序失败后接着跑完其余的：macOS 只能在 GitHub 上跑，一次要看到全部失败，不然修一个才露出下一个
@@ -260,6 +272,23 @@ if ($Mode -eq 'quick') {
         Invoke-Logged $log 'cargo' $testArgs
     }
 }
+
+Add-Step 'rust-test-remote' (@('src', 'tests', 'tools/dev/net-check', 'tools/dev/remote-cli') + $uiAll + $rustTestData) {
+    param($log) Invoke-Logged $log 'cargo' @('test', '--manifest-path', $manifest, '--locked', '-p', 'shimmer', '--features', 'remote-debug')
+} -Modes @('full', 'ci')
+
+# 发布版里搜不到远程调试（V5）。先对测试版做同样的搜索并要求全部搜到，证明搜索有效；最后留下的是发布版的程序
+Add-Step 'release-clean' (@('src', 'tools/dev/check-release-clean.mjs') + $uiAll) {
+    param($log)
+    $check = Join-Path $PSScriptRoot 'check-release-clean.mjs'
+    $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repo 'src\target' }
+    $exe = Join-Path (Join-Path $target 'debug') $(if ($onWindows) { 'shimmer.exe' } else { 'shimmer' })
+    Invoke-Logged $log 'node' @($check, '--deps')
+    Invoke-Logged $log 'cargo' @('build', '--manifest-path', $manifest, '--locked', '-p', 'shimmer', '--features', 'remote-debug')
+    Invoke-Logged $log 'node' @($check, '--exe', $exe, '--dist', (Join-Path $ui 'dist-remote'), '--expect', 'remote')
+    Invoke-Logged $log 'cargo' @('build', '--manifest-path', $manifest, '--locked', '-p', 'shimmer')
+    Invoke-Logged $log 'node' @($check, '--exe', $exe, '--dist', (Join-Path $ui 'dist'))
+} -Modes @('full', 'ci')
 
 # ---------- 执行 ----------
 $lock = $null

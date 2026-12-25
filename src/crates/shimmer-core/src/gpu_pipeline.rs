@@ -14,8 +14,9 @@ use wgpu::BufferUsages as Usage;
 use crate::adjust::{FLAG_PIXELS, LayerUniform};
 use crate::gpu::{AdapterChoice, AdapterInfo, describe, enumerate, instance};
 use crate::output::{CUBE_SIZE, CURVE_SIZE, NeutralLook, OutputTransform};
-use crate::pipeline::{CpuPipeline, Prepared, View};
+use crate::pipeline::{CpuPipeline, Prepared, View, grain_views};
 use crate::source::{Plane, Pyramid, Region};
+use crate::tools::FLAG_TOOLS;
 
 const WAIT_LIMIT: Duration = Duration::from_secs(60);
 
@@ -38,7 +39,9 @@ struct ViewUniform {
     look_k: f32,
     look_neg_inv_d: f32,
     look_knee: f32,
-    pad: [f32; 3],
+    pad: f32,
+    /// 原图的宽高
+    size: [f32; 2],
 }
 
 /// GPU 渲染器。出任何错都返回 Err，不 panic；出错后应丢弃并重建（见 [`AutoPipeline`]）。
@@ -144,6 +147,18 @@ impl GpuPipeline {
             info.push([pixels.len() as u32, p.width, p.height, 0]);
             pixels.extend_from_slice(&p.data);
         }
+        let (out_kind, out_m, mut table) = transform.tables();
+        // 第二批工具的系数接在输出表后面，不另占一个缓冲（一个阶段最多 8 个存储缓冲，已经用了 7 个）
+        let starts: Vec<u32> = prep
+            .tools
+            .iter()
+            .zip(grain_views(prep, region, w, h))
+            .map(|(t, grain)| {
+                let start = table.len() as u32;
+                table.extend(t.gpu_block(&grain));
+                start
+            })
+            .collect();
         let layers: Vec<LayerUniform> = prep
             .layers
             .iter()
@@ -152,10 +167,12 @@ impl GpuPipeline {
                 if l.flags & FLAG_PIXELS != 0 {
                     l.pixels += prep.masks.len() as u32;
                 }
+                if l.flags & FLAG_TOOLS != 0 {
+                    l.tools = starts[l.tools as usize];
+                }
                 l
             })
             .collect();
-        let (out_kind, out_m, table) = transform.tables();
         let look = NeutralLook::default();
         let view = ViewUniform {
             width: w,
@@ -173,7 +190,8 @@ impl GpuPipeline {
             look_k: look.k,
             look_neg_inv_d: look.neg_inv_d,
             look_knee: look.knee,
-            pad: [0.0; 3],
+            pad: 0.0,
+            size: prep.size,
         };
         let view_buf = crate::gpu::uniform(&self.device, &self.queue, &view);
         // 没有图层时也要放一个元素：绑定的缓冲不能小于着色器里一个 `Layer` 的大小

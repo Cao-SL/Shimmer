@@ -1,0 +1,24 @@
+[package]
+name = "shimmer-selftest"
+description = "设备自测：真显卡上跑金样、拖动延迟、导出计时。只用程序生成的图；只在测试版（remote-debug 开关）里用"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+log.workspace = true
+png.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+shimmer-contract.workspace = true
+shimmer-core.workspace = true
+shimmer-export.workspace = true
+shimmer-io.workspace = true
+# 结果的数据形状在协议里定义（唯一的一份）
+shimmer-remote.workspace = true
+
+[lints]
+workspace = true

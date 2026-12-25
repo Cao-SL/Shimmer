@@ -6,8 +6,7 @@
 //! 本版能做的：
 //! - 冲洗设置：RAW 的白平衡（拍摄时的 / 自定义色温和色调）。其余冲洗设置（自动白平衡、高光重建、
 //!   相机配置选择、镜头校正）跳过并报告。
-//! - 图层：调整图层里的 `adjust.whiteBalance`（相对）、`adjust.tone`、`adjust.color`；像素图层
-//!   （PNG 资产，按 `center`、`scale`、`rotation` 摆放）；九种混合模式、不透明度。
+//! - 图层：调整图层里 [`IMPLEMENTED`] 列出的操作（白平衡是相对的）；像素图层（PNG 资产，按 `center`、`scale`、`rotation` 摆放）；九种混合模式、不透明度。
 //! - 蒙版：位图（PNG 灰度资产）的加、减、反相、羽化。其他形状（画笔、渐变、亮度范围、颜色范围）
 //!   在 N11 做，遇到时整层跳过并报告（只画一部分蒙版会把调整用到不该用的地方）。
 //! - 输出几何（裁剪、旋转、翻转）和扩展画布：还没有，跳过并报告。
@@ -31,9 +30,20 @@ use crate::blend::BlendMode;
 use crate::color;
 use crate::mask::{Bitmap, Mask, MaskOp, MaskPart, MaskRaster, MaskShape};
 use crate::source::{Plane, SourceColor};
+use crate::tools::{BlackWhite, Calibration, Curves, Grading, Grain, Hsl, Points, Tools};
 
-/// 内核有算法的操作类型。接入引擎时用它调用 `Registry::set_implemented`。
-pub const IMPLEMENTED: [&str; 3] = ["adjust.whiteBalance", "adjust.tone", "adjust.color"];
+/// 内核有算法的操作类型，按处理的先后排。接入引擎时用它调用 `Registry::set_implemented`。
+pub const IMPLEMENTED: [&str; 9] = [
+    "adjust.whiteBalance",
+    "adjust.calibration",
+    "adjust.tone",
+    "adjust.curve",
+    "adjust.color",
+    "adjust.hsl",
+    "adjust.blackWhite",
+    "adjust.colorGrading",
+    "adjust.grain",
+];
 
 /// 冲洗设置在编译结果里占的"图层"编号（不与文档编号冲突：文档编号不能含空格）
 pub const DEVELOP_LAYER: &str = "develop white balance";
@@ -178,6 +188,7 @@ fn gray_to_plane(b: &Bitmap) -> Plane {
 /// 一层编译好的结果
 pub(crate) struct Compiled {
     pub uniform: LayerUniform,
+    pub tools: Option<Tools>,
     pub mask: Option<Arc<MaskRaster>>,
     pub pixels: Option<Arc<Plane>>,
     /// 这一层内容的指纹（不含在表里的位置），图层结果缓存用
@@ -195,8 +206,24 @@ fn skip(out: &mut Vec<Skipped>, layer: Option<&str>, op: Option<&str>, code: &'s
 }
 
 fn number(op: &Operation, name: &str) -> f32 {
-    op.params.get(name).and_then(ParamValue::as_f64).map_or(0.0, |v| v as f32)
+    number_or(op, name, 0.0)
 }
+
+/// 没有给的参数用登记的默认值 `default`
+fn number_or(op: &Operation, name: &str, default: f32) -> f32 {
+    op.params.get(name).and_then(ParamValue::as_f64).map_or(default, |v| v as f32)
+}
+
+/// 没有给的曲线返回空的点列（按直线处理）
+fn points(op: &Operation, name: &str) -> Points {
+    match op.params.get(name) {
+        Some(ParamValue::Points(p)) => p.clone(),
+        _ => Points::new(),
+    }
+}
+
+/// HSL、黑白的参数名里八种颜色的写法，顺序与登记表一致
+const BAND_NAMES: [&str; 8] = ["Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta"];
 
 fn hash_f(h: &mut impl Hasher, v: f32) {
     v.to_bits().hash(h);
@@ -291,11 +318,11 @@ fn develop(doc: &EditDocument, source: &SourceColor, layers: &mut Vec<Compiled>,
     if let Some((temperature, tint)) = target {
         let adj = Adjustments { white_balance: Some(WhiteBalance { temperature, tint }), ..Default::default() };
         let mut u = LayerUniform::identity();
-        u.set_adjustments(&adj, WbMode::Absolute, source);
+        let tools = u.set_adjustments(&adj, WbMode::Absolute, source);
         let mut h = DefaultHasher::new();
         DEVELOP_LAYER.hash(&mut h);
         bytemuck::bytes_of(&u).hash(&mut h);
-        layers.push(Compiled { uniform: u, mask: None, pixels: None, hash: h.finish() });
+        layers.push(Compiled { uniform: u, tools, mask: None, pixels: None, hash: h.finish() });
     }
     if d.decode.highlights.as_str() != "clip" {
         skip(skipped, None, None, "notImplemented", format!("develop.decode.highlights.{}", d.decode.highlights));
@@ -329,13 +356,15 @@ fn compile_layer(
     u.blend = blend.code();
     u.opacity = if layer.opacity.is_finite() { layer.opacity.clamp(0.0, 1.0) as f32 } else { 1.0 };
     let mut pixels = None;
+    let mut tools = None;
     match content {
         LayerContent::Adjustment(list) => {
             let adj = adjustments(layer, &list.operations, skipped);
-            if adj == Adjustments::default() {
+            tools = u.set_adjustments(&adj, WbMode::Relative, source);
+            if u.flags == 0 {
+                // 所有调整都是"不变"：整层跳过，不花时间
                 return None;
             }
-            u.set_adjustments(&adj, WbMode::Relative, source);
         }
         LayerContent::Retouch(list) => {
             for op in list.operations.iter().filter(|o| o.enabled) {
@@ -371,11 +400,14 @@ fn compile_layer(
     }
     layer.id.hash(&mut h);
     bytemuck::bytes_of(&u).hash(&mut h);
-    Some(Compiled { uniform: u, mask, pixels, hash: h.finish() })
+    if let Some(t) = &tools {
+        t.hash_into(&mut h);
+    }
+    Some(Compiled { uniform: u, tools, mask, pixels, hash: h.finish() })
 }
 
-/// 调整图层里的操作 → 一组调整。同一种调整只有一份（契约规则 2），顺序由内核固定（白平衡 → 影调 → 色彩，
-/// 与登记表的 `order` 一致）。
+/// 调整图层里的操作 → 一组调整。同一种调整只有一份（契约规则 2），顺序由内核固定（见 [`adjust`]，
+/// 与登记表的 `order` 一致），与操作在文档里的先后无关。
 fn adjustments(layer: &DocLayer, ops: &[Operation], skipped: &mut Vec<Skipped>) -> Adjustments {
     let id = Some(layer.id.as_str());
     let mut adj = Adjustments::default();
@@ -386,7 +418,7 @@ fn adjustments(layer: &DocLayer, ops: &[Operation], skipped: &mut Vec<Skipped>) 
             skip(skipped, id, Some(&op.id), code, format!("{}@{}", op.op_type, op.op_version));
             continue;
         }
-        let n = |name| number(op, name);
+        let n = |name: &str| number(op, name);
         match op.op_type.as_str() {
             "adjust.whiteBalance" => {
                 let wb = WhiteBalance { temperature: n("temperature"), tint: n("tint") };
@@ -412,6 +444,45 @@ fn adjustments(layer: &DocLayer, ops: &[Operation], skipped: &mut Vec<Skipped>) 
                 if c != ColorAdjust::default() {
                     adj.color = Some(c);
                 }
+            }
+            "adjust.calibration" => {
+                let each = |suffix: &str| ["red", "green", "blue"].map(|c| n(&format!("{c}{suffix}")));
+                adj.calibration = Some(Calibration {
+                    shadow_tint: n("shadowTint"),
+                    hue: each("Hue"),
+                    saturation: each("Saturation"),
+                });
+            }
+            "adjust.curve" => {
+                adj.curves =
+                    Some(Curves { rgb: points(op, "rgb"), channels: ["red", "green", "blue"].map(|c| points(op, c)) });
+            }
+            "adjust.hsl" => {
+                let each = |prefix: &str| BAND_NAMES.map(|c| n(&format!("{prefix}{c}")));
+                adj.hsl = Some(Hsl { hue: each("hue"), saturation: each("saturation"), luminance: each("luminance") });
+            }
+            "adjust.blackWhite" => {
+                adj.black_white =
+                    Some(BlackWhite { amount: n("amount"), mix: BAND_NAMES.map(|c| n(&c.to_lowercase())) });
+            }
+            "adjust.colorGrading" => {
+                let each =
+                    |suffix: &str| ["shadows", "midtones", "highlights", "global"].map(|r| n(&format!("{r}{suffix}")));
+                adj.grading = Some(Grading {
+                    hue: each("Hue"),
+                    saturation: each("Saturation"),
+                    luminance: each("Luminance"),
+                    blending: number_or(op, "blending", Grading::default().blending),
+                    balance: n("balance"),
+                });
+            }
+            "adjust.grain" => {
+                let d = Grain::default();
+                adj.grain = Some(Grain {
+                    amount: n("amount"),
+                    size: number_or(op, "size", d.size),
+                    roughness: number_or(op, "roughness", d.roughness),
+                });
             }
             _ => unreachable!("IMPLEMENTED 里的类型都在上面"),
         }
@@ -531,6 +602,12 @@ pub mod build {
         }
     }
 
+    /// 给一步操作加上曲线参数
+    pub fn with_points(mut op: Operation, curves: &[(&str, &[[f64; 2]])]) -> Operation {
+        op.params.extend(curves.iter().map(|&(k, p)| (k.to_owned(), ParamValue::Points(p.to_vec()))));
+        op
+    }
+
     /// 调整图层
     pub fn adjustment_layer(id: &str, operations: Vec<Operation>) -> Layer {
         let mut l = Layer::base();
@@ -602,7 +679,7 @@ mod tests {
     fn 不认识和没有算法的都报告() {
         let mut doc = EditDocument::new();
         doc.layers.push(tone_layer("L1", 1.0));
-        doc.layers[1].operations_mut().unwrap().push(operation("op9", "adjust.curve", &[]));
+        doc.layers[1].operations_mut().unwrap().push(operation("op9", "adjust.detail", &[]));
         let mut l = tone_layer("L2", 1.0);
         l.blend_mode = DocBlend::parse("hardMix");
         doc.layers.push(l);

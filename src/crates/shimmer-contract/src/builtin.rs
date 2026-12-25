@@ -80,7 +80,8 @@ pub(crate) fn operations() -> Vec<OperationSpec> {
         value: ParamKind::Curve { default: vec![[0.0, 0.0], [1.0, 1.0]], max_points: 16 },
     };
 
-    let hsl_colors = [
+    // HSL 和黑白混合器共用的八种颜色
+    let color_bands = [
         ("red", "红色", "red"),
         ("orange", "橙色", "orange"),
         ("yellow", "黄色", "yellow"),
@@ -94,7 +95,7 @@ pub(crate) fn operations() -> Vec<OperationSpec> {
     for (prop, prop_zh, prop_en) in
         [("hue", "色相", "hue"), ("saturation", "饱和度", "saturation"), ("luminance", "明亮度", "luminance")]
     {
-        for (color, zh, en) in hsl_colors {
+        for (color, zh, en) in color_bands {
             let cap = format!("{}{}", color[..1].to_uppercase(), &color[1..]);
             hsl.push(slider(
                 &format!("{prop}{cap}"),
@@ -105,6 +106,54 @@ pub(crate) fn operations() -> Vec<OperationSpec> {
                 ),
             ));
         }
+    }
+
+    let mut black_white = vec![amount(
+        "amount",
+        ("强度", "Amount"),
+        ("0 是原来的彩色，100 是完全黑白，中间是半彩色", "0 keeps the original colours, 100 is fully black and white"),
+        100.0,
+    )];
+    for (color, zh, en) in color_bands {
+        black_white.push(slider(
+            color,
+            (zh, &capitalize(en)),
+            (
+                &format!("转成黑白时{zh}一带的明暗，负值变暗，正值变亮；强度为 0 时不起作用"),
+                &format!("How bright {en} tones become in black and white; has no effect while the amount is 0"),
+            ),
+        ));
+    }
+
+    let mut calibration = vec![slider(
+        "shadowTint",
+        ("阴影色调", "Shadow tint"),
+        (
+            "只调最暗处的偏色，负值偏绿，正值偏品红",
+            "Tints the darkest areas only; negative is greener, positive more magenta",
+        ),
+    )];
+    for (color, zh, en, zh_down, zh_up, en_down, en_up) in [
+        ("red", "红", "red", "洋红", "黄", "magenta", "yellow"),
+        ("green", "绿", "green", "黄", "青", "yellow", "cyan"),
+        ("blue", "蓝", "blue", "青", "洋红", "cyan", "magenta"),
+    ] {
+        calibration.push(slider(
+            &format!("{color}Hue"),
+            (&format!("{zh}原色色相"), &format!("{} hue", capitalize(en))),
+            (
+                &format!("整张图里{zh}色成分的色相，负值偏{zh_down}，正值偏{zh_up}；灰色不变"),
+                &format!("Hue of the {en} component everywhere; negative towards {en_down}, positive towards {en_up}; greys stay neutral"),
+            ),
+        ));
+        calibration.push(slider(
+            &format!("{color}Saturation"),
+            (&format!("{zh}原色饱和度"), &format!("{} saturation", capitalize(en))),
+            (
+                &format!("整张图里{zh}色成分的浓淡；灰色不变"),
+                &format!("Strength of the {en} component everywhere; greys stay neutral"),
+            ),
+        ));
     }
 
     let mut grading = Vec::new();
@@ -181,6 +230,19 @@ pub(crate) fn operations() -> Vec<OperationSpec> {
                     1.0,
                 ),
             ],
+        ),
+        op(
+            "adjust.calibration",
+            Adjustment,
+            15,
+            true,
+            NoTarget,
+            ("原色校准", "Calibration"),
+            (
+                "调整红、绿、蓝三原色的位置，修正相机的整体偏色或做整体风格；灰色不变",
+                "Shifts the red, green and blue primaries to correct a camera's colour or set an overall look; greys stay neutral",
+            ),
+            calibration,
         ),
         op(
             "adjust.tone",
@@ -283,6 +345,19 @@ pub(crate) fn operations() -> Vec<OperationSpec> {
             hsl,
         ),
         op(
+            "adjust.blackWhite",
+            Adjustment,
+            55,
+            true,
+            NoTarget,
+            ("黑白", "Black & white"),
+            (
+                "转成黑白，并按原来的颜色分别调明暗；之后的颜色分级仍可以给黑白照片染色",
+                "Converts to black and white with per-colour brightness; color grading afterwards can still tone the result",
+            ),
+            black_white,
+        ),
+        op(
             "adjust.colorGrading",
             Adjustment,
             60,
@@ -376,6 +451,46 @@ pub(crate) fn operations() -> Vec<OperationSpec> {
                     "texture",
                     ("保留纹理", "Texture"),
                     ("越高越多地保留毛孔等细节", "Higher values keep more pores and fine texture"),
+                    Unit::None,
+                    (0.0, 100.0),
+                    (0.0, 100.0),
+                    50.0,
+                    1.0,
+                ),
+            ],
+        ),
+        op(
+            "adjust.grain",
+            Adjustment,
+            90,
+            true,
+            NoTarget,
+            ("颗粒", "Grain"),
+            (
+                "加胶片一样的颗粒。同一张照片、同样的参数，每次出来的颗粒都一样",
+                "Adds film-like grain; the same photo and settings always give the same grain",
+            ),
+            vec![
+                amount(
+                    "amount",
+                    ("数量", "Amount"),
+                    ("颗粒的明显程度，0 没有颗粒", "How visible the grain is; 0 adds none"),
+                    100.0,
+                ),
+                number(
+                    "size",
+                    ("大小", "Size"),
+                    ("颗粒的粗细，按原图像素计", "Size of the grain, measured in source pixels"),
+                    Unit::None,
+                    (0.0, 100.0),
+                    (0.0, 100.0),
+                    25.0,
+                    1.0,
+                ),
+                number(
+                    "roughness",
+                    ("粗糙度", "Roughness"),
+                    ("越高颗粒越不均匀", "Higher values make the grain more irregular"),
                     Unit::None,
                     (0.0, 100.0),
                     (0.0, 100.0),

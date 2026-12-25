@@ -147,11 +147,15 @@ pub fn decode(t: &Thumbnail) -> Option<Pixels> {
     ok.then_some(Pixels { width: info.width, height: info.height, rgba })
 }
 
-/// 改过的照片在缓存键里的"版本"：文档内容、程序版本（渲染结果可能随版本变）。
+/// 改过的照片在缓存键里的"版本"：文档内容、程序版本、内核的渲染版本（算法改了，同一份文档的画面会变）。
 /// 最高位固定为 1，不会和 [`THUMB_VERSION`] 撞上。
 pub fn edited_version(doc: &EditDocument) -> u32 {
+    version_of(doc, shimmer_core::RENDER_VERSION)
+}
+
+fn version_of(doc: &EditDocument, render: u32) -> u32 {
     let mut h = DefaultHasher::new();
-    (THUMB_VERSION, crate::VERSION).hash(&mut h);
+    (THUMB_VERSION, crate::VERSION, render).hash(&mut h);
     serde_json::to_string(doc).unwrap_or_default().hash(&mut h);
     h.finish() as u32 | 0x8000_0000
 }
@@ -212,6 +216,15 @@ mod tests {
         let t = d.make_thumbnail(&mut Mem(png), 60).unwrap();
         assert_eq!((t.width, t.height), (60, 40));
         assert!(d.make_thumbnail(&mut Mem(vec![7; 5000]), 60).is_err());
+    }
+
+    #[test]
+    fn 渲染版本变了键就变() {
+        let doc = EditDocument::new();
+        let now = shimmer_core::RENDER_VERSION;
+        assert_eq!(edited_version(&doc), version_of(&doc, now));
+        assert_ne!(edited_version(&doc), version_of(&doc, now - 1));
+        assert_ne!(edited_version(&doc), version_of(&doc, now + 1));
     }
 
     #[test]

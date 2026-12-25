@@ -267,6 +267,9 @@
 .slider-row.is-wide {
   grid-template-columns: var(--size-label-wide) minmax(0, 1fr) var(--size-value);
 }
+.slider-row.is-long {
+  grid-template-columns: var(--size-label-long) minmax(0, 1fr) var(--size-value);
+}
 .slider-row.is-disabled {
   opacity: var(--opacity-disabled);
 }
@@ -296,6 +299,13 @@
     var(--color-accent) var(--fill-to),
     var(--color-track) var(--fill-to)
   );
+}
+/* 滑轨本身带颜色（HSL、全局色相）：不画填充，位置看滑块 */
+.slider.has-ramp::-webkit-slider-runnable-track {
+  background: var(--ramp);
+}
+.slider.has-ramp::-moz-range-track {
+  background: var(--ramp);
 }
 .slider::-webkit-slider-thumb {
   -webkit-appearance: none;
@@ -768,4 +778,127 @@
 }
 .toast-close:hover {
   background: var(--color-surface-hover);
+}
+
+/* ---------- 曲线编辑器、色轮 ---------- */
+.curve-editor,
+.tool-pages {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.tool-pages {
+  gap: 0;
+}
+.tool-pages > .seg {
+  margin-bottom: var(--space-1);
+}
+.curve-editor > .seg,
+.tool-pages > .seg {
+  display: flex;
+}
+.curve-editor .seg-item,
+.tool-pages .seg-item {
+  flex: 1;
+  padding: 0 var(--space-1);
+}
+.curve-editor.is-disabled .curve,
+.wheel-box.is-disabled {
+  opacity: var(--opacity-disabled);
+}
+.curve {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  overflow: visible;
+  border: var(--border-width) solid var(--color-border-control);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  touch-action: none;
+  cursor: crosshair;
+}
+.curve-grid,
+.curve-diagonal,
+.curve-line {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+.curve-grid {
+  stroke: var(--color-border-subtle);
+  stroke-width: var(--border-width);
+}
+.curve-diagonal {
+  stroke: var(--color-border-strong);
+  stroke-width: var(--border-width);
+  stroke-dasharray: 3 3;
+}
+.curve-line {
+  stroke: var(--curve-color, var(--color-text-primary));
+  stroke-width: 2;
+}
+.curve-point {
+  fill: var(--color-surface-raised);
+  stroke: var(--curve-color, var(--color-text-primary));
+  stroke-width: 2;
+  vector-effect: non-scaling-stroke;
+  cursor: move;
+}
+.curve-point.is-selected {
+  fill: var(--curve-color, var(--color-text-primary));
+}
+.curve-point:focus {
+  outline: none;
+}
+/* 曲线图按约三倍放大显示，焦点框的粗细先缩回来 */
+.curve-point:focus-visible {
+  outline: calc(var(--focus-width) / 3) solid var(--color-accent);
+  outline-offset: calc(var(--border-width) / 2);
+}
+.curve-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.curve-foot .hint {
+  flex: 1;
+  min-width: 0;
+}
+.wheels {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+.wheel-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.wheel-name {
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+.wheel {
+  position: relative;
+  width: var(--size-wheel);
+  height: var(--size-wheel);
+  border-radius: var(--radius-full);
+  background: var(--wheel-center), var(--wheel-conic);
+  touch-action: none;
+  cursor: crosshair;
+}
+.wheel-puck {
+  position: absolute;
+  left: var(--puck-x);
+  top: var(--puck-y);
+  width: var(--size-puck);
+  height: var(--size-puck);
+  transform: translate(-50%, -50%);
+  border-radius: var(--radius-full);
+  background: var(--color-thumb);
+  box-shadow: var(--shadow-thumb);
+  pointer-events: none;
 }

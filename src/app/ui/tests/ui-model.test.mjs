@@ -135,13 +135,26 @@ test('参数：显示带正负号，输入框接受各种减号和逗号', () =>
   assert.equal(clampParam(12, exposure), 10)
 })
 
-test('调整面板只放有算法、能用在调整图层、全是数值参数的操作，按登记顺序', () => {
+test('调整面板只放有算法、能用在调整图层、参数都有控件的操作，按登记顺序', () => {
   const specs = panelSpecs(FAKE_REGISTRY.operations)
   assert.deepEqual(
     specs.map((s) => s.type),
-    ['adjust.whiteBalance', 'adjust.tone', 'adjust.color'],
-    '曲线要专用控件、细节没有算法、修复不能放进调整图层',
+    [
+      'adjust.whiteBalance',
+      'adjust.calibration',
+      'adjust.tone',
+      'adjust.curve',
+      'adjust.color',
+      'adjust.hsl',
+      'adjust.blackWhite',
+      'adjust.colorGrading',
+      'adjust.grain',
+    ],
+    '细节没有算法、修复不能放进调整图层',
   )
+  // 有面板表示不了的参数（选项、资产）的操作不出现
+  const choice = { ...specs[0], params: [{ ...specs[0].params[0], value: { type: 'bool', default: false } }] }
+  assert.deepEqual(panelSpecs([choice]), [])
   for (const s of specs) assert.ok(s.implemented && s.layerKinds.includes('adjustment'))
   assert.deepEqual(specs.map((s) => s.order), [...specs.map((s) => s.order)].sort((a, b) => a - b))
 })

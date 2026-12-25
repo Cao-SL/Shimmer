@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "渐变图，阴影色调 +100（偏品红）",
+  "id": "calibration/shadow_tint",
+  "render_version": 4,
+  "size": [
+    256,
+    187
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

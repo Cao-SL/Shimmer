@@ -7,6 +7,10 @@ rust-version.workspace = true
 publish.workspace = true
 license-file.workspace = true
 
+[features]
+# 处理器、内存、显卡型号和驱动（device_info.rs）。只有测试版打开（ARCH-20261216-02）
+device-info = ["windows/Win32_Graphics_Dxgi", "windows/Win32_Graphics_Dxgi_Common", "windows/Win32_System_SystemInformation"]
+
 [dependencies]
 anyhow.workspace = true
 log.workspace = true

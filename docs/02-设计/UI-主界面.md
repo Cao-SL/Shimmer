@@ -21,7 +21,9 @@ src/app/ui/src/
 │   ├── editor.ts        编辑页：文档、登记表、修改队列、撤销重做、预览和直方图请求
 │   ├── settings.ts      本机设置的格式、版本和解析
 │   ├── grid.ts          筛选排序、虚拟滚动的计算、方向键移动
-│   ├── params.ts        由登记表生成调整面板、参数的显示和输入
+│   ├── params.ts        由登记表生成调整面板、参数的显示和输入、分组默认收起哪些
+│   ├── curve.ts         曲线的插值（与内核同一算法）和加点、挪点、删点
+│   ├── wheel.ts         色轮上的位置和（色相、浓度）的换算
 │   ├── export.ts        导出：设置的默认值和解析、导出窗口、各批的进展
 │   ├── zoom.ts          画布缩放和平移的计算
 │   ├── histogram.ts     直方图的纵轴
@@ -139,10 +141,26 @@ src/app/ui/src/
 
 ## 3. 调整面板由登记表生成
 
-- 面板上出现的操作：`implemented` 为真、`layerKinds` 含 `adjustment`、参数全是数值的；按 `order` 排序。曲线、HSL、色轮这类需要专用控件的不出现（N11）。
+- 面板上出现的操作：`implemented` 为真、`layerKinds` 含 `adjustment`、参数都是数值或曲线的；按 `order` 排序。
 - 一个操作是一个分组：组名取操作的 `name`，每个数值参数一个滑块，标签取参数的 `label`（按界面语言取 `zh` 或 `en`），范围取 `softMin`～`softMax`（滑轨）和 `min`～`max`（输入框能输入的范围），默认值 `default`、步长 `step` 取登记表。
 - 读数的小数位数跟步长走；两头对称的参数（建议范围一负一正）显示正负号。单位（`unit`）现在不显示，曝光等的含义靠标签说明。
 - 以后内核加一种调整，面板里自动出现，不用改界面代码。
+- 白平衡、影调、色彩默认展开，后来加的都默认收起，面板不会一下子变得很长。本机设置的 `collapsedGroups` 只记和默认不同的：默认展开的记操作类型（收起了），默认收起的记 `open:<操作类型>`（展开了）；以前的设置照旧有效。
+
+### 3.1 有专门排法的工具（`CORE-20261225-02`）
+
+参数、名称、范围仍然来自登记表，只是控件换了（`screens/editor/tools.tsx`）。原色校准、黑白、颗粒用普通滑块。
+
+| 工具 | 排法 |
+|---|---|
+| 曲线 | 上面四个切换（整体、红、绿、蓝；改过的带圆点），下面一块方图（`ui/CurveEditor.tsx`）：四格网格、对角线、曲线、控制点。点空白处加点，按住可以接着拖；拖点改形状，横向不越过左右两个点；双击点或按 `Delete` 删点，首尾两个点能挪不能删（端点之外是平的，删掉它那一段画面会突然变成一片）。图下方是选中的点的"输入、输出"读数（0～255）和加点、删点、复位三个按钮。画的线与内核算的是同一条 |
+| HSL | 色相、饱和度、明亮度三页切换（改过的页带圆点），每页八条滑块，滑轨是对应颜色的渐变 |
+| 颜色分级 | 阴影、中间调、高光三个色轮（`ui/ColorWheel.tsx`）：方向是颜色（右边是红，逆时针黄、绿、青、蓝、洋红）、离中心越远越浓，双击回到中心（只算一步撤销）；下面依次是各段的明亮度、"全局"的色相（带色相渐变）、饱和度、明亮度、混合、平衡 |
+
+- **撤销**：一次拖动、一次连续按键（停手 700 毫秒算结束）各是一步，规则与滑块相同（`ui/gesture.ts`）。按下时加的点和接着的拖动算同一步。拖动中画面用低一档的清晰度，松手后补清晰的。
+- **键盘**：曲线上的点用 `Tab` 走到，方向键每次挪一格（1/255），按住 `Shift` 挪十格；加点用"加一个点"按钮，落在最宽的一段中间、正好在曲线上。色轮左右键改颜色、上下键改浓度，按住 `Shift` 一次十格。这些控件拿到焦点时方向键不翻照片。
+- **修改记录里的摘要**：数值照旧；曲线写"3 个点"这样的点数。
+- 假数据层对六种工具都有近似的画面反应，只求方向对，与内核的算法无关。
 
 ## 4. 本机设置
 
@@ -155,7 +173,7 @@ src/app/ui/src/
   "appearance": "system",
   "recent": [{ "id": "<项目编号>", "openedAt": "<ISO 8601>" }],
   "grid": { "sort": "name", "minRating": 0, "flag": "all", "showOther": true, "thumbSize": 180 },
-  "collapsedGroups": ["<操作类型>"],
+  "collapsedGroups": ["<操作类型，或 open:操作类型，见第 3 节>"],
   "inspectorOpen": true,
   "export": { "version": 1, "format": "jpeg", "…": "见 IO-导出.md 第 8 节" }
 }
@@ -206,7 +224,7 @@ src/app/ui/src/
 | 直方图 | `measure`，`metrics: [{metric: "histogram", bins: 256}]` |
 | 错误码 | 契约的 30 个错误码都有中英文说明；不认识的错误码（来自更新的内核）显示"出错了（错误码 …）" |
 
-假数据层（`backend/fake/engine.ts`）按同一份契约实现，`tests/fake-backend.test.mjs` 用契约示例（`示例/operation-interface/basic-session.*`、`edit-document/minimal.json`、`operation-registry.v1.0.json`）核对：同一串命令得到同样的回复、历史和文档（错误说明的文字除外）。
+假数据层（`backend/fake/engine.ts`）按同一份契约实现，`tests/fake-backend.test.mjs` 用契约示例（`示例/operation-interface/basic-session.*`、`edit-document/minimal.json`、`operation-registry.v1.1.json`）核对：同一串命令得到同样的回复、历史和文档（错误说明的文字除外）。
 
 ### 6.2 打开照片和实时预览（外壳 `view_cmd.rs`）
 
@@ -215,7 +233,7 @@ src/app/ui/src/
 | `view_open_cancel(photoId)` | 不等了：正在打开的这张停下来 |
 | `view_open(projectId, photoId, progress)` | 进展走 Channel（`connecting`、`copying`、`decoding`，本机硬盘上的照片不报）。解码一张照片（先查解码缓存），返回尺寸、RAW 的拍摄白平衡和范围、解码提示。外壳只留一张打开的照片，后来的打开取消前面没解完的（回 `cancelled`）。打不开时回 `photoUnopenable` 带原因代码，界面显示"这张照片打不开"和原因（`open.reason.*`），修改记录照样能看。解码提示是解码层的中文句子（跟着解码结果存进缓存），界面按句子换成当前语言（`openWarning.ts`，测试核对解码层源码里的每一句都有）；不认识的句子显示一句通用说明 |
 | `view_preview(doc, request)` | `region`（原图坐标 0～1 的矩形）、输出宽高（像素）、`layers`（`"none"` 只做冲洗、看原图，`"all"` 全部，或处理到某个图层为止） |
-| `view_thumbnail(projectId, photoId, variantId, longEdge)` | 没改过的照片：RAW 用相机内嵌的预览图，没有时整张解码；改过的由内核按编辑文档渲染，同一时间只渲染一张。都进缩略图缓存，改过的键里带文档内容。整张解码的大图在慢机器上要等，最多 90 秒 |
+| `view_thumbnail(projectId, photoId, variantId, longEdge)` | 没改过的照片：RAW 用相机内嵌的预览图，没有时整张解码；改过的由内核按编辑文档渲染，同一时间只渲染一张。都进缩略图缓存，改过的键里带文档内容、程序版本和内核的渲染版本。整张解码的大图在慢机器上要等，最多 90 秒 |
 | `engine_info`、`engine_subscribe` | 用的是显卡还是处理器、原因，以及变化时的事件 |
 | `cache_info`、`cache_clear`、`originals_clear` | 解码缓存和缩略图缓存合计，另列原图副本的已用和上限；`cache_clear` 不删副本 |
 | `io_configure` | 副本上限、多久看一次位置。设置读得懂时启动后告诉外壳一次，改了再告诉；读不懂时不告诉，免得按错的上限删副本 |
