@@ -34,10 +34,10 @@ export function useGesture<T>(value: T, onChange: (v: T, gesture: string | null)
     clear(settleTimer)
     settleTimer.current = setTimeout(() => id.current === null && setLocal(null), SETTLE_MS)
   }
-  const begin = (byPointer: boolean) => {
+  const begin = (byPointer: boolean, gesture?: string) => {
     clear(keyTimer)
     if (id.current) return
-    id.current = newGesture()
+    id.current = gesture ?? newGesture()
     pointer.current = byPointer
     if (byPointer) onGesture?.(true)
   }
@@ -66,10 +66,11 @@ export function useGesture<T>(value: T, onChange: (v: T, gesture: string | null)
       send(v)
       keyTimer.current = setTimeout(end, KEY_IDLE_MS)
     },
-    /** 单独的一次修改（按钮加点、删点、复位） */
-    once(v: T) {
+    /** 单独的一次修改（按钮加点、删点、复位）。给了合并键时与用同一个键的上一次修改合成一步 */
+    once(v: T, gesture: string | null = null) {
       end()
-      send(v)
+      setLocal({ v })
+      onChange(v, gesture)
       settle()
     },
   }

@@ -1,7 +1,8 @@
 // 曲线编辑器：整体、红、绿、蓝四条，点一下空白处加点（按住接着拖），拖点改形状，双击点或按 Delete 删点。
+// 首尾两个点能挪不能删。
 // 键盘：Tab 走到一个点，方向键挪动（按住 Shift 一次挪十格），Delete 删除；"加点"按钮在最宽的一段中间加一个。
 import { type CSSProperties, type KeyboardEvent, type PointerEvent, useRef, useState } from 'react'
-import { addInWidestGap, addPoint, type CurvePoint, type CurvePoints, curvePath, movePoint, removePoint, samePoints } from '../model/curve.ts'
+import { addInWidestGap, addPoint, type CurvePoint, type CurvePoints, canRemove, curvePath, movePoint, removePoint, samePoints } from '../model/curve.ts'
 import { IconButton, Segmented, cx } from './controls.tsx'
 import { useT } from './context.tsx'
 import { useGesture } from './gesture.ts'
@@ -24,6 +25,8 @@ const GRID = [25, 50, 75]
 /** 一格：输入、输出按 0～255 显示 */
 const STEP = 1 / 255
 const shown255 = (v: number) => Math.round(v * 255)
+/** 点的半径（SVG 单位，不是像素，所以不用尺寸 token） */
+const RADIUS = 2.4
 /** 点到已有的点附近算选中它（占宽度的比例） */
 const HIT = 0.045
 const DOUBLE_CLICK_MS = 600
@@ -178,7 +181,7 @@ function CurveBox({
             className={cx('curve-point', i === index && 'is-selected')}
             cx={p[0] * BOX}
             cy={(1 - p[1]) * BOX}
-            r={2.4}
+            r={RADIUS}
             role="slider"
             tabIndex={disabled ? -1 : 0}
             aria-disabled={disabled || undefined}
@@ -198,7 +201,7 @@ function CurveBox({
         <IconButton label={t('curve.add')} className="sm" disabled={disabled || points.length >= channel.max} onClick={add}>
           <Icon.plus />
         </IconButton>
-        <IconButton label={t('curve.remove')} className="sm" disabled={disabled || index === null || points.length <= 2} onClick={() => index !== null && remove(index)}>
+        <IconButton label={t('curve.remove')} className="sm" disabled={disabled || index === null || !canRemove(points, index)} onClick={() => index !== null && remove(index)}>
           <Icon.trash />
         </IconButton>
         <IconButton

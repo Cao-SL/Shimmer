@@ -82,9 +82,12 @@ export function movePoint(points: CurvePoints, index: number, x: number, y: numb
   return points.map((p, i): CurvePoint => (i === index ? [nx, round(clamp(y, 0, 1))] : [p[0], p[1]]))
 }
 
-/** 删一个点；至少留两个 */
+/** 能不能删：首尾两个点不能删。端点之外的曲线是平的，删掉端点，那一段的画面会突然变成一片 */
+export const canRemove = (points: CurvePoints, index: number) => index > 0 && index < points.length - 1
+
+/** 删一个点；首尾两个点不删 */
 export function removePoint(points: CurvePoints, index: number): CurvePoint[] | null {
-  if (points.length <= 2 || index < 0 || index >= points.length) return null
+  if (!canRemove(points, index)) return null
   return points.filter((_, i) => i !== index).map((p): CurvePoint => [p[0], p[1]])
 }
 

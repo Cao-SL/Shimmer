@@ -6,6 +6,7 @@ import { AppModel } from '../src/model/app.ts'
 import { EditorModel } from '../src/model/editor.ts'
 import { addInWidestGap, addPoint, curveFunction, curvePath, MIN_GAP, movePoint, removePoint, samePoints } from '../src/model/curve.ts'
 import { changedParams, defaultParams, isGroupOpen, opCurve, toggleGroup } from '../src/model/params.ts'
+import { PressChain } from '../src/model/press.ts'
 import { tintAt, tintKey, tintPosition } from '../src/model/wheel.ts'
 import { FakeBackend } from '../src/backend/fake/index.ts'
 import { FAKE_REGISTRY } from '../src/backend/fake/registry.ts'
@@ -37,13 +38,15 @@ test('曲线加点：按横坐标插进去，太近、到上限时不加', () =>
   assert.ok(points.every((p, i) => i === 0 || p[0] > points[i - 1][0]))
 })
 
-test('曲线挪点不越过邻居，删点至少留两个', () => {
+test('曲线挪点不越过邻居，首尾两个点删不掉', () => {
   const p = [[0, 0], [0.5, 0.5], [1, 1]]
   assert.deepEqual(movePoint(p, 1, 2, -1)[1], [1 - MIN_GAP, 0])
   assert.deepEqual(movePoint(p, 1, -2, 0.25)[1], [MIN_GAP, 0.25])
   assert.deepEqual(movePoint(p, 0, 0.2, 0.1)[0], [0.2, 0.1])
   assert.deepEqual(removePoint(p, 1), LINE)
+  for (const i of [-1, 0, 2, 3]) assert.equal(removePoint(p, i), null, `第 ${i} 个`)
   assert.equal(removePoint(LINE, 0), null)
+  assert.equal(removePoint(LINE, 1), null)
   assert.ok(samePoints(p, structuredClone(p)) && !samePoints(p, LINE))
   assert.match(curvePath(LINE), /^M0\.00 100\.00L.*L100\.00 0\.00$/)
 })
@@ -140,6 +143,39 @@ test('拖一次曲线上的点、拖一次色轮，撤销各是一步；停用�
     await ed.idle()
     assert.equal(opOf(ed, type), undefined, type)
   }
+  app.dispose()
+})
+
+test('双击色轮复位只有一步撤销；挪远了、隔久了的按下各算各的', async () => {
+  const { app, ed } = await open()
+  let n = 0
+  const chain = new PressChain(() => `c${++n}`)
+  const set = (hue, saturation, gesture) => ed.setParams('base', 'adjust.colorGrading', { shadowsHue: hue, shadowsSaturation: saturation }, gesture)
+  const shown = () => {
+    const p = opOf(ed, 'adjust.colorGrading')?.params
+    return p && [p.shadowsHue, p.shadowsSaturation]
+  }
+  set(200, 50, 'before')
+  await ed.idle()
+  // 第一下跳到鼠标处，第二下手抖了一个像素又改一次，然后双击复位
+  set(315, 57, chain.press(100, 100, 0))
+  set(316, 57, chain.press(101, 100, 180))
+  set(0, 0, chain.current())
+  await ed.idle()
+  assert.deepEqual(shown(), [0, 0])
+  ed.undo()
+  await ed.idle()
+  assert.deepEqual(shown(), [200, 50], '撤销一次就回到双击之前')
+
+  const a = chain.press(10, 10, 5000)
+  assert.notEqual(chain.press(40, 10, 5100), a, '离得远')
+  const b = chain.press(40, 10, 5200)
+  assert.notEqual(chain.press(40, 10, 6300), b, '隔得久')
+  const c = chain.press(40, 10, 6400)
+  chain.move(44, 10)
+  assert.equal(chain.current(), c)
+  chain.move(60, 10)
+  assert.notEqual(chain.press(40, 10, 6500), c, '中间拖动过')
   app.dispose()
 })
 

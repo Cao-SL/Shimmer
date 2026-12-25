@@ -815,11 +815,11 @@
 }
 .curve-grid {
   stroke: var(--color-border-subtle);
-  stroke-width: 1;
+  stroke-width: var(--border-width);
 }
 .curve-diagonal {
   stroke: var(--color-border-strong);
-  stroke-width: 1;
+  stroke-width: var(--border-width);
   stroke-dasharray: 3 3;
 }
 .curve-line {

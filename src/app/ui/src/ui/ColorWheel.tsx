@@ -1,6 +1,8 @@
-// 色轮：方向是颜色、离中心的远近是浓度。拖动改两个数，合成一步撤销；双击回到中心。
+// 色轮：方向是颜色、离中心的远近是浓度。拖动改两个数，合成一步撤销；双击回到中心，也是一步。
 // 键盘：左右改颜色、上下改浓度，按住 Shift 一次十格。
-import { type CSSProperties, type PointerEvent, useRef } from 'react'
+import { type CSSProperties, type PointerEvent, useRef, useState } from 'react'
+import { newGesture } from '../model/editor.ts'
+import { PressChain } from '../model/press.ts'
 import { type Tint, tintAt, tintKey, tintPosition } from '../model/wheel.ts'
 import { cx } from './controls.tsx'
 import { useT } from './context.tsx'
@@ -24,6 +26,7 @@ export function ColorWheel({
   const t = useT()
   const ref = useRef<HTMLDivElement>(null)
   const dragging = useRef(false)
+  const [presses] = useState(() => new PressChain(newGesture))
   const g = useGesture<Tint>(value, onChange, onGesture)
   const now = g.shown
   const at = tintPosition(now)
@@ -58,14 +61,18 @@ export function ColorWheel({
           if (disabled || e.button !== 0) return
           e.currentTarget.setPointerCapture(e.pointerId)
           dragging.current = true
-          g.begin(true)
+          g.begin(true, presses.press(e.clientX, e.clientY, e.timeStamp))
           send(read(e))
         }}
-        onPointerMove={(e) => dragging.current && send(read(e))}
+        onPointerMove={(e) => {
+          if (!dragging.current) return
+          presses.move(e.clientX, e.clientY)
+          send(read(e))
+        }}
         onPointerUp={up}
         onLostPointerCapture={up}
         onBlur={() => !dragging.current && g.end()}
-        onDoubleClick={() => !disabled && g.once(initial)}
+        onDoubleClick={() => !disabled && g.once(initial, presses.current())}
         onKeyDown={(e) => {
           const next = disabled ? null : tintKey(now, e.key, e.shiftKey)
           if (!next) return

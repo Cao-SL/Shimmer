@@ -214,6 +214,7 @@ class Page {
       ArrowRight: [39, 'ArrowRight'],
       ArrowDown: [40, 'ArrowDown'],
       Delete: [46, 'Delete'],
+      Backspace: [8, 'Backspace'],
       '\\': [220, 'Backslash', '\\'],
     }
     let [code, name, text] = K[key] ?? []
@@ -1281,7 +1282,28 @@ async function taskTools(page, report) {
     check(rgb(u).length === 3 && rgb(u)[1][1] === 0.5, `连续按键应当是一步：${JSON.stringify(rgb(u))}`)
     return s
   })
-  await step('色轮：拖一次是一步，双击复位，方向键能调', async () => {
+  await step('曲线：首尾两个点删不掉，双击、按键、按钮都一样', async () => {
+    await open(['adjust.curve'])
+    await drag('.curve', [0.5, 0.5], [0.5, 0.3])
+    await sleep(700)
+    for (const [x, y] of [[0, 1], [1, 0]]) {
+      const p = await page.at('.curve', x, y)
+      for (const clickCount of [1, 2]) for (const type of ['mousePressed', 'mouseReleased']) await page.mouse(type, p, { clickCount })
+      await sleep(700)
+    }
+    check(rgb(await state()).length === 3, '双击删掉了首尾的点')
+    for (const i of [0, 2]) {
+      await page.eval(`document.querySelector('.curve [data-point="${i}"]').focus(), true`)
+      await sleep(100)
+      check(await page.eval(`document.querySelectorAll('.curve-foot button')[1].disabled`), `选中第 ${i + 1} 个点时"删点"按钮还能按`)
+      for (const k of ['Delete', 'Backspace']) await page.key(k)
+      await sleep(200)
+    }
+    const s = rgb(await state())
+    check(s.length === 3 && s[0][0] === 0 && s[2][0] === 1, `按键删掉了首尾的点：${JSON.stringify(s)}`)
+    return s
+  })
+  await step('色轮：拖一次是一步，双击复位也是一步，方向键能调', async () => {
     await open(['adjust.colorGrading'])
     await drag('.wheel', [0.5, 0.5], [0.5, 0.25])
     let g = (await state()).ops['adjust.colorGrading']
@@ -1301,6 +1323,8 @@ async function taskTools(page, report) {
     await sleep(300)
     g = (await state()).ops['adjust.colorGrading']
     check(g.highlightsSaturation === 0, `双击没有复位：${JSON.stringify(g)}`)
+    g = (await undo()).ops['adjust.colorGrading']
+    check(g?.highlightsHue === 10 && g.highlightsSaturation === 20, `撤销一次没有回到双击之前：${JSON.stringify(g)}`)
     return got
   })
   await step('HSL：三页各八条，拖一条是一步', async () => {
