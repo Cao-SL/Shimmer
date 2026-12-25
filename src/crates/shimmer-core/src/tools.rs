@@ -144,6 +144,8 @@ const TINT_GREEN: f32 = 0.12;
 const TINT_RED_BLUE: f32 = 0.252_668_6;
 /// 阴影色调只作用在编码值小于它的地方，平滑减到 0
 const TINT_RANGE: f32 = 0.5;
+/// 亮度到这里就一定不起作用（比 0.5^2.2 稍大一点），不用求幂
+const TINT_END: f32 = 0.2177;
 
 // ---------- 曲线 ----------
 
@@ -354,7 +356,7 @@ pub fn from_lab([l, a, b]: [f32; 3]) -> [f32; 3] {
 // ---------- 按色相的查找表（HSL、黑白共用） ----------
 
 /// 色相一圈分多少格
-pub const HUE_STEPS: usize = 512;
+pub const HUE_STEPS: usize = 1024;
 
 /// 八种颜色在 sRGB 编码值里的代表色，它们在感知刻度上的色相就是各段的中心
 const BAND_COLORS: [[f32; 3]; BANDS] = [
@@ -368,7 +370,8 @@ const BAND_COLORS: [[f32; 3]; BANDS] = [
     [1.0, 0.0, 1.0],
 ];
 
-/// 色相拉到头时挪到离相邻颜色多近：1 是正好变成相邻的颜色
+/// 色相拉到头时朝相邻颜色挪多远（占两者间隔的几份）。过渡最陡处的斜率是 1.5，所以两种颜色的转角之差
+/// 不超过间隔的 1 / 1.5 时，输出的色相才不会倒退；相邻两种颜色对着拉时，两边的转角合起来也按这个数限制
 const HUE_REACH: f64 = 0.6;
 /// 明亮度拉到头时明度乘 2^±0.4，相当于亮度 ±1.2 档
 const HSL_LUMINANCE: f64 = 0.4;
@@ -434,10 +437,20 @@ fn hue_table(hsl: &Hsl, bw: &BlackWhite) -> Vec<[f32; 4]> {
     let centers = band_centers();
     let gap = |i: usize| (centers[(i + 1) % BANDS] - centers[i]).rem_euclid(2.0 * PI);
     // 每种颜色的色相最多挪多少弧度
-    let turn: [f64; BANDS] = std::array::from_fn(|i| {
+    let mut turn: [f64; BANDS] = std::array::from_fn(|i| {
         let h = signed(hsl.hue[i]);
         h * HUE_REACH * if h > 0.0 { gap(i) } else { gap((i + BANDS - 1) % BANDS) }
     });
+    // 相邻两种颜色对着拉（前一种往后、后一种往前），合起来超过上限时按比例缩小，否则中间一段会翻折。
+    // 一种颜色往后挪只和后一种冲突、往前挪只和前一种冲突，所以每一对各缩各的，互不影响
+    for i in 0..BANDS {
+        let j = (i + 1) % BANDS;
+        let (limit, both) = (HUE_REACH * gap(i), turn[i] - turn[j]);
+        if turn[i] > 0.0 && turn[j] < 0.0 && both > limit {
+            turn[i] *= limit / both;
+            turn[j] *= limit / both;
+        }
+    }
     let mut out: Vec<[f32; 4]> = (0..HUE_STEPS)
         .map(|k| {
             let w = band_weights(&centers, diamond_angle(k as f64 * 4.0 / HUE_STEPS as f64));
@@ -614,9 +627,14 @@ impl GrainView {
             return c;
         }
         let (px, py) = (source_pixel(u, size[0]), source_pixel(v, size[1]));
-        let n = self.weight[0] * grain_field(px, py, self.inv_cell[0], GRAIN_TURN[0], GRAIN_SEEDS[0])
-            + self.weight[1] * grain_hash(px as i32, py as i32, GRAIN_SEEDS[1])
-            + self.weight[2] * grain_field(px, py, self.inv_cell[1], GRAIN_TURN[1], GRAIN_SEEDS[2]);
+        let mut n = self.weight[0] * grain_field(px, py, self.inv_cell[0], GRAIN_TURN[0], GRAIN_SEEDS[0]);
+        // 粗糙度为 0 时后两层没有份量，不用算
+        if self.weight[1] != 0.0 {
+            n += self.weight[1] * grain_hash(px as i32, py as i32, GRAIN_SEEDS[1]);
+        }
+        if self.weight[2] != 0.0 {
+            n += self.weight[2] * grain_field(px, py, self.inv_cell[1], GRAIN_TURN[1], GRAIN_SEEDS[2]);
+        }
         // 中间调最明显，纯黑和纯白没有颗粒
         let g = y.powf(1.0 / CURVE_GAMMA as f32);
         let k = (g + n * 4.0 * g * (1.0 - g)).max(0.0).powf(CURVE_GAMMA as f32) / y;
@@ -721,7 +739,11 @@ impl Tools {
 
     /// 阴影色调：只在暗部，亮度不变
     pub fn shadow_tint(&self, c: [f32; 3]) -> [f32; 3] {
-        let g = color::luminance(c).max(0.0).powf(1.0 / CURVE_GAMMA as f32);
+        let y = color::luminance(c);
+        if y >= TINT_END {
+            return c;
+        }
+        let g = y.max(0.0).powf(1.0 / CURVE_GAMMA as f32);
         let w = 1.0 - ramp(g, [0.0, 1.0 / TINT_RANGE]);
         if w <= 0.0 {
             return c;

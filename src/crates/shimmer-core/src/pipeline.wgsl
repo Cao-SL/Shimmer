@@ -173,14 +173,15 @@ const T_SPLIT: u32 = 14u;
 const T_GRAIN_CELL: u32 = 18u;
 const T_GRAIN_WEIGHT: u32 = 20u;
 const T_HUE: u32 = 24u;
-const HUE_STEPS: u32 = 512u;
-const T_CURVE: u32 = 2076u;
+const HUE_STEPS: u32 = 1024u;
+const T_CURVE: u32 = 4124u;
 const T_CURVE_LEN: u32 = 1028u;
 const CURVE_STEPS: u32 = 1024u;
 
 const TINT_GREEN: f32 = 0.12;
 const TINT_RED_BLUE: f32 = 0.2526686;
 const TINT_RANGE: f32 = 0.5;
+const TINT_END: f32 = 0.2177;
 const VIVID: f32 = 0.1;
 const GRADE_BLACK: f32 = 0.25;
 
@@ -200,7 +201,11 @@ fn ramp(x: f32, start: f32, inv: f32) -> f32 {
 }
 
 fn shadow_tint(t: u32, c: vec3<f32>) -> vec3<f32> {
-    let g = powf(max(lum(c), 0.0), 1.0 / GAMMA);
+    let y = lum(c);
+    if (y >= TINT_END) {
+        return c;
+    }
+    let g = powf(max(y, 0.0), 1.0 / GAMMA);
     let w = 1.0 - ramp(g, 0.0, 1.0 / TINT_RANGE);
     if (w <= 0.0) {
         return c;
@@ -389,9 +394,13 @@ fn grain(t: u32, c: vec3<f32>, u: f32, v: f32) -> vec3<f32> {
     let px = floor(u * view.size.x + 0.01);
     let py = floor(v * view.size.y + 0.01);
     let w = t + T_GRAIN_WEIGHT;
-    let n = table[w] * grain_field(px, py, table[t + T_GRAIN_CELL], vec2<f32>(0.8910065, 0.4539905), 0x5a170b2du)
-        + table[w + 1u] * grain_hash(i32(px), i32(py), 0x1c4e93f7u)
-        + table[w + 2u] * grain_field(px, py, table[t + T_GRAIN_CELL + 1u], vec2<f32>(0.70710677, -0.70710677), 0x7d316ac5u);
+    var n = table[w] * grain_field(px, py, table[t + T_GRAIN_CELL], vec2<f32>(0.8910065, 0.4539905), 0x5a170b2du);
+    if (table[w + 1u] != 0.0) {
+        n = n + table[w + 1u] * grain_hash(i32(px), i32(py), 0x1c4e93f7u);
+    }
+    if (table[w + 2u] != 0.0) {
+        n = n + table[w + 2u] * grain_field(px, py, table[t + T_GRAIN_CELL + 1u], vec2<f32>(0.70710677, -0.70710677), 0x7d316ac5u);
+    }
     let g = powf(y, 1.0 / GAMMA);
     return c * (powf(max(g + n * 4.0 * g * (1.0 - g), 0.0), GAMMA) / y);
 }

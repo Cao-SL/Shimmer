@@ -93,9 +93,11 @@ pub fn prepare(
 
 /// 每组工具的颗粒在这块画面上的系数，顺序与 `Prepared::tools` 相同。画面 `w`×`h`，在整张图上占 `region`。
 pub fn grain_views(prep: &Prepared, region: Region, w: u32, h: u32) -> Vec<GrainView> {
+    // 分块出图时每块都应当正好是 1，但 `region` 是 f32，行数除不尽时会差一个末位
+    let one = |p: f64| if (p - 1.0).abs() < 1e-4 { 1.0 } else { p };
     let pitch = [
-        f64::from(region.w) * f64::from(prep.size[0]) / f64::from(w.max(1)),
-        f64::from(region.h) * f64::from(prep.size[1]) / f64::from(h.max(1)),
+        one(f64::from(region.w) * f64::from(prep.size[0]) / f64::from(w.max(1))),
+        one(f64::from(region.h) * f64::from(prep.size[1]) / f64::from(h.max(1))),
     ];
     prep.tools.iter().map(|t| t.grain_view(pitch)).collect()
 }

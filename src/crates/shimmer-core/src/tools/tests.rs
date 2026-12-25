@@ -337,6 +337,82 @@ fn hsl_全部拉到头也没有断层() {
     }
 }
 
+/// 沿色相走一圈，输出的色相不能倒退：倒退就是翻折，相邻的两种颜色会被换成相反的次序。
+/// 直接看查表的结果（逐像素用的就是它），饱和度同时变化时也要成立
+#[test]
+fn hsl_色相怎么拉都不翻折() {
+    let mut cases: Vec<([f32; BANDS], [f32; BANDS])> = Vec::new();
+    for i in 0..BANDS {
+        let j = (i + 1) % BANDS;
+        for (a, b) in [(100.0, -100.0), (100.0, 0.0), (0.0, -100.0), (100.0, 100.0), (100.0, -40.0), (30.0, -100.0)] {
+            for (sa, sb) in [(0.0, 0.0), (100.0, -100.0), (-100.0, 100.0), (-100.0, -90.0), (-90.0, -100.0)] {
+                let (mut hue, mut sat) = ([0.0; BANDS], [0.0; BANDS]);
+                (hue[i], hue[j], sat[i], sat[j]) = (a, b, sa, sb);
+                cases.push((hue, sat));
+            }
+        }
+    }
+    for s in [100.0f32, -100.0] {
+        let alternate: [f32; BANDS] = std::array::from_fn(|i| if i % 2 == 0 { s } else { -s });
+        cases.extend([(alternate, [0.0; BANDS]), (alternate, alternate), (alternate, alternate.map(|v| -v))]);
+    }
+    const N: usize = 3600;
+    for (hue, saturation) in cases {
+        let h = Hsl { hue, saturation, ..Default::default() };
+        let (tools, _) = Tools::compile(ToolParams { hsl: Some(&h), ..Default::default() }).unwrap();
+        let mut last: Option<f64> = None;
+        for k in 0..=N {
+            let angle = -PI + 2.0 * PI * k as f64 / N as f64;
+            let [p, q, ..] = tools.hue_at(angle.cos() as f32, angle.sin() as f32).map(f64::from);
+            // 几乎成了灰色，色相没有意义
+            if p.hypot(q) < 0.02 {
+                last = None;
+                continue;
+            }
+            let now = angle + q.atan2(p);
+            if let Some(last) = last {
+                assert!(now > last, "{hue:?} {saturation:?}：{angle:.3} 处色相倒退 {:.6}", last - now);
+            }
+            last = Some(now);
+        }
+    }
+}
+
+/// 同一件事看画面：一圈颜色从左到右排开，红橙对着拉到头，CPU 和 GPU 的画面里色相都不倒退
+#[test]
+fn hsl_对着拉时画面里的色相不倒退() {
+    let _one = crate::gpu::one_software_device_at_a_time();
+    let (w, h) = (720u32, 4u32);
+    let mut v = Vec::with_capacity((w * h * 4) as usize);
+    for _ in 0..h {
+        for x in 0..w {
+            let t = x as f32 / w as f32 * std::f32::consts::TAU;
+            let c = from_lab([0.6, 0.06 * t.cos(), 0.06 * t.sin()]);
+            v.extend([c[0], c[1], c[2], 1.0]);
+        }
+    }
+    let both = Both::new(Pyramid::build(Arc::new(SourceImage::from_rgba_f32(w, h, v).unwrap())).unwrap());
+    let names = ["Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta"];
+    for i in 0..BANDS {
+        let (a, b) = (format!("hue{}", names[i]), format!("hue{}", names[(i + 1) % BANDS]));
+        let op = operation("h", "adjust.hsl", &[(a.as_str(), 100.0), (b.as_str(), -100.0)]);
+        let (cpu, gpu) = both.render(vec![vec![op]]);
+        for (device, out) in [("CPU", Some(cpu)), ("GPU", gpu)] {
+            let Some(out) = out else { continue };
+            let hue = |x: u32| {
+                let p = out[x as usize];
+                let [_, a, b] = to_lab(srgb([p[0], p[1], p[2]]));
+                b.atan2(a)
+            };
+            for x in 0..w {
+                let d = (hue((x + 1) % w) - hue(x) + 3.0 * std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+                    - std::f32::consts::PI;
+                assert!(d > 0.0, "{device} {a} 对 {b}：第 {x} 列色相倒退 {d}");
+            }
+        }
+    }
+}
+
 // ---------- 黑白 ----------
 
 #[test]
@@ -794,6 +870,124 @@ fn 全尺寸出图缩小后与预览一致() {
         let d = compare::diff(w / K, h / K, &preview, &shrunk);
         eprintln!("{name}：预览与导出后缩小 {d:?}");
         assert!(d.max_abs_8bit <= 2.0 && d.mean_de <= 0.2 && d.ssim >= 0.995, "{name}：{d:?}");
+    }
+}
+
+/// 行数除不尽时，块的高度换算回来有末位误差，不能让某一块的颗粒强度差一点
+#[test]
+fn 除不尽的分块_颗粒强度每块都一样() {
+    let source = SourceImage::from_rgba_f32(4, 4, vec![0.18; 64]).unwrap();
+    let doc = Both::doc(vec![vec![samples().pop().unwrap()]]);
+    let mut prep = prepare(&doc, &source, &Assets::new(), None).unwrap();
+    for h in [300u32, 683, 1001, 3000, 4672, 7001, 9000] {
+        prep.size = [6000.0, h as f32];
+        let whole = crate::pipeline::grain_views(&prep, crate::source::Region::FULL, 6000, h);
+        for rows in [7u32, 100, 256, 300, 1000] {
+            for y in (0..h).step_by(rows as usize) {
+                let n = rows.min(h - y);
+                let region = crate::source::Region { x: 0.0, y: y as f32 / h as f32, w: 1.0, h: n as f32 / h as f32 };
+                let tile = crate::pipeline::grain_views(&prep, region, 6000, n);
+                assert_eq!(tile, whole, "高 {h}，每块 {rows} 行，从第 {y} 行起的 {n} 行");
+            }
+        }
+    }
+}
+
+/// 着色器里的布局常量是手写的另一份。这里直接读源码比对，没有显卡也能发现对不上
+#[test]
+fn 着色器的布局常量与这里一致() {
+    let wgsl = include_str!("../pipeline.wgsl");
+    let constants: std::collections::BTreeMap<&str, usize> = wgsl
+        .lines()
+        .filter_map(|l| l.strip_prefix("const ")?.split_once(": u32 = "))
+        .filter_map(|(name, v)| Some((name, v.trim_end().trim_end_matches(';').trim_end_matches('u').parse().ok()?)))
+        .collect();
+    // 前面零散的几个系数没有单独的常量：每个系数填一个认得出的数，看它排在哪里
+    let grade = GradeTable {
+        range: std::array::from_fn(|i| std::array::from_fn(|k| 100.0 + (i * 3 + k) as f32)),
+        split: std::array::from_fn(|i| std::array::from_fn(|k| 200.0 + (i * 2 + k) as f32)),
+    };
+    let tools = Tools {
+        tint: 1.0,
+        bw: 2.0,
+        curves: [None, None, None],
+        hue: vec![[300.0; 4]; HUE_STEPS + 1],
+        grade,
+        grain: None,
+    };
+    let block = tools.gpu_block(&GrainView { inv_cell: [400.0, 401.0], weight: [500.0, 501.0, 502.0] });
+    assert_eq!(block.len(), GPU_BLOCK);
+    let at = |v: f32| block.iter().position(|x| *x == v).unwrap();
+    let want = [
+        ("T_TINT", at(1.0)),
+        ("T_BW", at(2.0)),
+        ("T_RANGE", at(100.0)),
+        ("T_SPLIT", at(200.0)),
+        ("T_GRAIN_CELL", at(400.0)),
+        ("T_GRAIN_WEIGHT", at(500.0)),
+        ("T_HUE", GPU_HUE),
+        ("T_CURVE", GPU_CURVE),
+        ("T_CURVE_LEN", GPU_CURVE_LEN),
+        ("HUE_STEPS", HUE_STEPS),
+        ("CURVE_STEPS", CURVE_STEPS),
+        ("FLAG_TINT", FLAG_TINT as usize),
+        ("FLAG_CURVE", FLAG_CURVE as usize),
+        ("FLAG_HSL", FLAG_HSL as usize),
+        ("FLAG_BW", FLAG_BW as usize),
+        ("FLAG_GRADING", FLAG_GRADING as usize),
+        ("FLAG_GRAIN", FLAG_GRAIN as usize),
+    ];
+    for (name, v) in want {
+        assert_eq!(constants.get(name), Some(&v), "{name}");
+    }
+    assert_eq!(at(300.0), GPU_HUE);
+    // 着色器里新加了布局常量，这里也要跟着加
+    for name in constants.keys().filter(|n| n.starts_with("T_")) {
+        assert!(want.iter().any(|(n, _)| n == name), "{name} 没有核对");
+    }
+}
+
+/// 提前返回、跳过不起作用的颗粒层都只是省时间：和老老实实算完的结果逐位相同
+#[test]
+fn 省掉的计算不改结果() {
+    let bits = |c: [f32; 3]| c.map(f32::to_bits);
+    let mut pixels: Vec<[f32; 3]> = HARD.to_vec();
+    pixels.extend((0..4000).map(|k| {
+        let y = 0.3 * k as f32 / 4000.0;
+        [y * 1.1, y, y * 0.7]
+    }));
+    // 分界附近一个数一个数地试
+    pixels.extend((0..2000u32).map(|k| [f32::from_bits(TINT_END.to_bits() - 1000 + k); 3]));
+    let c = Calibration { shadow_tint: 80.0, ..Default::default() };
+    let (tools, _) = Tools::compile(ToolParams { calibration: Some(&c), ..Default::default() }).unwrap();
+    for &p in &pixels {
+        let g = color::luminance(p).max(0.0).powf(1.0 / CURVE_GAMMA as f32);
+        let w = 1.0 - ramp(g, [0.0, 1.0 / TINT_RANGE]);
+        let k = tools.tint * w;
+        let want = if w <= 0.0 {
+            p
+        } else {
+            [p[0] * (1.0 + k * TINT_RED_BLUE), p[1] * (1.0 - k * TINT_GREEN), p[2] * (1.0 + k * TINT_RED_BLUE)]
+        };
+        assert_eq!(bits(tools.shadow_tint(p)), bits(want), "{p:?}");
+    }
+    for roughness in [0.0f32, 60.0] {
+        let g = Grain { amount: 90.0, size: 40.0, roughness };
+        let (tools, _) = Tools::compile(ToolParams { grain: Some(&g), ..Default::default() }).unwrap();
+        let view = tools.grain_view([1.0, 1.0]);
+        assert_eq!(view.weight[1] == 0.0 && view.weight[2] == 0.0, roughness == 0.0);
+        for k in 0..3000u32 {
+            let (px, py) = ((k * 7 % 640) as f32, (k * 13 % 480) as f32);
+            let p = [0.02 + 0.9 * k as f32 / 3000.0; 3];
+            let y = color::luminance(p);
+            let n = view.weight[0] * grain_field(px, py, view.inv_cell[0], GRAIN_TURN[0], GRAIN_SEEDS[0])
+                + view.weight[1] * grain_hash(px as i32, py as i32, GRAIN_SEEDS[1])
+                + view.weight[2] * grain_field(px, py, view.inv_cell[1], GRAIN_TURN[1], GRAIN_SEEDS[2]);
+            let e = y.powf(1.0 / CURVE_GAMMA as f32);
+            let s = (e + n * 4.0 * e * (1.0 - e)).max(0.0).powf(CURVE_GAMMA as f32) / y;
+            let got = view.apply(p, (px + 0.5) / 640.0, (py + 0.5) / 480.0, [640.0, 480.0]);
+            assert_eq!(bits(got), bits(p.map(|v| v * s)), "{roughness} {px} {py}");
+        }
     }
 }
 
