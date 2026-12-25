@@ -1,0 +1,1184 @@
+{
+  "$defs": {
+    "AppInfo": {
+      "properties": {
+        "commit": {
+          "description": "编译时的提交号；不在 Git 检出目录里编译时没有",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dirty": {
+          "description": "编译时工作区有没有没提交的改动",
+          "type": "boolean"
+        },
+        "profile": {
+          "description": "debug / release",
+          "type": "string"
+        },
+        "rawDecoder": {
+          "description": "LibRaw 版本；没有带 RAW 解码时为 null",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "renderVersion": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "dirty",
+        "profile",
+        "renderVersion"
+      ],
+      "type": "object"
+    },
+    "ArtifactArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "结果里 `artifacts` 列出的名字。只在那张表里查，不是文件路径",
+          "type": "string"
+        },
+        "offset": {
+          "default": 0,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "run": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "run",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ArtifactChunk": {
+      "description": "一段产物。`offset + data 的长度 == total` 时取完了。",
+      "properties": {
+        "data": {
+          "description": "Base64",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "offset": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "offset",
+        "total",
+        "data"
+      ],
+      "type": "object"
+    },
+    "ArtifactInfo": {
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "sha256": {
+          "description": "SHA-256，十六进制",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "bytes",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "Detail": {
+      "oneOf": [
+        {
+          "description": "没跑起来",
+          "properties": {
+            "kind": {
+              "const": "none",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "cases": {
+              "items": {
+                "$ref": "#/$defs/GoldenCase"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "golden",
+              "type": "string"
+            },
+            "worstCase": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "worstMaxAbs8bit": {
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "kind",
+            "cases",
+            "worstMaxAbs8bit"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`measurement` 是界面测量程序的原样结果",
+          "properties": {
+            "kind": {
+              "const": "drag",
+              "type": "string"
+            },
+            "measurement": true
+          },
+          "required": [
+            "kind",
+            "measurement"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "formats": {
+              "items": {
+                "$ref": "#/$defs/ExportTiming"
+              },
+              "type": "array"
+            },
+            "height": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "export",
+              "type": "string"
+            },
+            "prepareMs": {
+              "format": "double",
+              "type": "number"
+            },
+            "width": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "width",
+            "height",
+            "prepareMs",
+            "formats"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "DeviceInfo": {
+      "properties": {
+        "arch": {
+          "type": "string"
+        },
+        "cpu": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gpus": {
+          "items": {
+            "$ref": "#/$defs/GpuInfo"
+          },
+          "type": "array"
+        },
+        "logicalCores": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "memoryBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "os": {
+          "description": "系统和版本",
+          "type": "string"
+        }
+      },
+      "required": [
+        "os",
+        "arch",
+        "logicalCores",
+        "gpus"
+      ],
+      "type": "object"
+    },
+    "ErrorCode": {
+      "description": "稳定的错误码。`message` 只给人看。",
+      "oneOf": [
+        {
+          "const": "unsupportedVersion",
+          "description": "协议主版本不同",
+          "type": "string"
+        },
+        {
+          "const": "badMessage",
+          "description": "报文格式不对",
+          "type": "string"
+        },
+        {
+          "const": "pairingClosed",
+          "description": "现在没有开放配对（没有配对码，或已经用过）",
+          "type": "string"
+        },
+        {
+          "const": "codeExpired",
+          "description": "配对码过期",
+          "type": "string"
+        },
+        {
+          "const": "codeVoided",
+          "description": "猜错次数太多，配对码作废",
+          "type": "string"
+        },
+        {
+          "const": "wrongCode",
+          "description": "配对码不对",
+          "type": "string"
+        },
+        {
+          "const": "notPaired",
+          "description": "没有配对过，或已经被撤销",
+          "type": "string"
+        },
+        {
+          "const": "authFailed",
+          "description": "对方没有证明自己有长期密钥",
+          "type": "string"
+        },
+        {
+          "const": "sessionExpired",
+          "description": "会话到期，重新连接",
+          "type": "string"
+        },
+        {
+          "const": "unknownCommand",
+          "description": "命令没有登记",
+          "type": "string"
+        },
+        {
+          "const": "levelDenied",
+          "description": "命令超出允许的级别",
+          "type": "string"
+        },
+        {
+          "const": "badArgs",
+          "description": "参数不对",
+          "type": "string"
+        },
+        {
+          "const": "busy",
+          "description": "已经有一项测试在跑",
+          "type": "string"
+        },
+        {
+          "const": "unknownRun",
+          "description": "没有这次运行，或它还没有结果",
+          "type": "string"
+        },
+        {
+          "const": "unknownArtifact",
+          "description": "没有这份产物",
+          "type": "string"
+        },
+        {
+          "const": "tooManyConnections",
+          "description": "同时连着的太多",
+          "type": "string"
+        },
+        {
+          "const": "auditUnavailable",
+          "description": "审计日志写不进去，拒绝执行",
+          "type": "string"
+        },
+        {
+          "const": "storage",
+          "description": "设备上的存储出错",
+          "type": "string"
+        },
+        {
+          "const": "internal",
+          "description": "设备内部错误",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "更新版本的设备发来的、这个版本不认识的错误码",
+          "type": "string"
+        }
+      ]
+    },
+    "ExportTiming": {
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "format": {
+          "type": "string"
+        },
+        "ms": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "format",
+        "ms",
+        "bytes"
+      ],
+      "type": "object"
+    },
+    "Finish": {
+      "description": "客户端的第二条报文：证明自己算出了同样的密钥。之后全部加密。",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "OPAQUE 的第三条消息（CredentialFinalization）",
+          "properties": {
+            "kind": {
+              "const": "pair",
+              "type": "string"
+            },
+            "opaque": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "opaque"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "confirm": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "connect",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "confirm"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "GoldenCase": {
+      "properties": {
+        "cpuMs": {
+          "format": "double",
+          "type": "number"
+        },
+        "error": {
+          "description": "这个用例没能渲染出来的原因",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gpuMs": {
+          "format": "double",
+          "type": "number"
+        },
+        "id": {
+          "type": "string"
+        },
+        "maxAbs8bit": {
+          "description": "GPU 与同一台机器上的 CPU 相比",
+          "format": "float",
+          "type": "number"
+        },
+        "maxDe": {
+          "format": "double",
+          "type": "number"
+        },
+        "meanDe": {
+          "format": "double",
+          "type": "number"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "ssim": {
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "passed",
+        "maxAbs8bit",
+        "meanDe",
+        "maxDe",
+        "ssim",
+        "gpuMs",
+        "cpuMs"
+      ],
+      "type": "object"
+    },
+    "GpuInfo": {
+      "properties": {
+        "backend": {
+          "type": "string"
+        },
+        "dedicatedMemoryBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "driver": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "software": {
+          "description": "软件渲染（没有真的显卡）",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "backend",
+        "software"
+      ],
+      "type": "object"
+    },
+    "Hello": {
+      "additionalProperties": false,
+      "description": "客户端的第一条报文。二进制内容用 Base64。",
+      "properties": {
+        "magic": {
+          "type": "string"
+        },
+        "open": {
+          "$ref": "#/$defs/Open"
+        },
+        "version": {
+          "$ref": "#/$defs/Version"
+        }
+      },
+      "required": [
+        "magic",
+        "version",
+        "open"
+      ],
+      "type": "object"
+    },
+    "HelloReply": {
+      "description": "设备的第一条应答。",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "OPAQUE 的第二条消息（CredentialResponse）",
+          "properties": {
+            "kind": {
+              "const": "pair",
+              "type": "string"
+            },
+            "opaque": {
+              "type": "string"
+            },
+            "version": {
+              "$ref": "#/$defs/Version"
+            }
+          },
+          "required": [
+            "kind",
+            "version",
+            "opaque"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "confirm": {
+              "type": "string"
+            },
+            "ephemeral": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "connect",
+              "type": "string"
+            },
+            "nonce": {
+              "type": "string"
+            },
+            "version": {
+              "$ref": "#/$defs/Version"
+            }
+          },
+          "required": [
+            "kind",
+            "version",
+            "ephemeral",
+            "nonce",
+            "confirm"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "不接受。这条是明文、没有认证，只用来给人看原因；客户端不据此改动任何东西",
+          "properties": {
+            "code": {
+              "$ref": "#/$defs/ErrorCode"
+            },
+            "kind": {
+              "const": "refused",
+              "type": "string"
+            },
+            "version": {
+              "$ref": "#/$defs/Version"
+            }
+          },
+          "required": [
+            "kind",
+            "version",
+            "code"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Level": {
+      "description": "能力级别，高的包含低的。只有这两级：操作界面、看用户内容、执行命令、远程安装都没有。",
+      "oneOf": [
+        {
+          "const": "observe",
+          "description": "只读信息",
+          "type": "string"
+        },
+        {
+          "const": "test",
+          "description": "运行内置测试",
+          "type": "string"
+        }
+      ]
+    },
+    "LogsArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "lines": {
+          "default": 200,
+          "description": "最近多少行，1～2000",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "LogsInfo": {
+      "properties": {
+        "lines": {
+          "description": "从旧到新。像路径、密钥的内容已经换成占位",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "lines"
+      ],
+      "type": "object"
+    },
+    "Open": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "配对：OPAQUE 的第一条消息（CredentialRequest）",
+          "properties": {
+            "kind": {
+              "const": "pair",
+              "type": "string"
+            },
+            "opaque": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "opaque"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "已配对，建立一次连接：客户端编号、临时公钥、随机数",
+          "properties": {
+            "clientId": {
+              "type": "string"
+            },
+            "ephemeral": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "connect",
+              "type": "string"
+            },
+            "nonce": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "clientId",
+            "ephemeral",
+            "nonce"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PairInfo": {
+      "additionalProperties": false,
+      "description": "配对成功后，客户端在加密通道里报上自己的名字。",
+      "properties": {
+        "name": {
+          "description": "给设备主人看的名字",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "Paired": {
+      "description": "设备登记好之后的答复。长期密钥两边各自导出，不在报文里。",
+      "properties": {
+        "clientId": {
+          "type": "string"
+        },
+        "level": {
+          "$ref": "#/$defs/Level"
+        }
+      },
+      "required": [
+        "clientId",
+        "level"
+      ],
+      "type": "object"
+    },
+    "RemoteError": {
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "RendererChoice": {
+      "description": "要求用哪种渲染设备。要求了硬件却没有时，测试算失败，不会悄悄换成软件渲染。",
+      "oneOf": [
+        {
+          "enum": [
+            "hardware"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "software",
+          "description": "系统的软件渲染器；没有显卡的机器上用来走通流程",
+          "type": "string"
+        }
+      ]
+    },
+    "RendererInfo": {
+      "properties": {
+        "reason": {
+          "description": "用 CPU 的原因代码；用显卡时为 null",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "renderer": {
+          "description": "界面现在用的：`gpu` 或 `cpu`",
+          "type": "string"
+        }
+      },
+      "required": [
+        "renderer"
+      ],
+      "type": "object"
+    },
+    "Request": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "default": null
+        },
+        "cmd": {
+          "type": "string"
+        },
+        "id": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "cmd"
+      ],
+      "type": "object"
+    },
+    "Response": {
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RemoteError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "id": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "result": true
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "RunArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "run": {
+          "description": "`testStart` 给出的编号",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run"
+      ],
+      "type": "object"
+    },
+    "RunInfo": {
+      "properties": {
+        "done": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "run": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/RunState"
+        },
+        "suite": {
+          "type": "string"
+        },
+        "total": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "run",
+        "suite",
+        "state",
+        "done",
+        "total"
+      ],
+      "type": "object"
+    },
+    "RunState": {
+      "oneOf": [
+        {
+          "enum": [
+            "running",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "passed",
+          "description": "跑完了，全部通过",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "有不通过的，或者没能跑起来。原因在报告的 `reason`",
+          "type": "string"
+        }
+      ]
+    },
+    "StatusInfo": {
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/Level"
+        },
+        "pairedClients": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "protocol": {
+          "$ref": "#/$defs/Version"
+        },
+        "running": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "正在跑的测试"
+        },
+        "sessionSecondsLeft": {
+          "description": "本次会话还剩多少秒",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sessions": {
+          "description": "现在连着的会话数（含自己）",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "protocol",
+        "level",
+        "sessionSecondsLeft",
+        "sessions",
+        "pairedClients"
+      ],
+      "type": "object"
+    },
+    "TestReport": {
+      "description": "一次运行的完整结果。",
+      "properties": {
+        "artifacts": {
+          "items": {
+            "$ref": "#/$defs/ArtifactInfo"
+          },
+          "type": "array"
+        },
+        "detail": {
+          "$ref": "#/$defs/Detail"
+        },
+        "reason": {
+          "description": "没通过的原因：建不出设备、着色器编译失败、几个用例超出容差……",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "renderer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GpuInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "实际用的渲染设备。没建起来时为 null"
+        },
+        "seconds": {
+          "format": "double",
+          "type": "number"
+        },
+        "state": {
+          "$ref": "#/$defs/RunState",
+          "description": "不会是 `running`"
+        },
+        "suite": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "suite",
+        "state",
+        "seconds",
+        "detail",
+        "artifacts"
+      ],
+      "type": "object"
+    },
+    "TestSpec": {
+      "description": "要跑的一组测试。全部只用程序生成的图。",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "金样：每个用例在 GPU 和 CPU 上各渲染一次并比较，GPU 的输出图可以取回",
+          "properties": {
+            "filter": {
+              "description": "只跑编号以它开头的用例，如 `tone/`",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "renderer": {
+              "$ref": "#/$defs/RendererChoice",
+              "default": "hardware"
+            },
+            "suite": {
+              "const": "golden",
+              "type": "string"
+            }
+          },
+          "required": [
+            "suite"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "拖动延迟：在设备上开一个测量窗口，界面自己来回拖滑块",
+          "properties": {
+            "renderer": {
+              "$ref": "#/$defs/RendererChoice",
+              "default": "hardware"
+            },
+            "repeats": {
+              "default": 5,
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "seconds": {
+              "default": 5,
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "suite": {
+              "const": "drag",
+              "type": "string"
+            }
+          },
+          "required": [
+            "suite"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "大图导出计时：程序生成的大图导出成各种格式，写在程序自己的数据目录里，量完就删",
+          "properties": {
+            "megapixels": {
+              "default": 24,
+              "description": "百万像素，1～100",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "suite": {
+              "const": "export",
+              "type": "string"
+            }
+          },
+          "required": [
+            "suite"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Version": {
+      "additionalProperties": false,
+      "properties": {
+        "major": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "minor": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "major",
+        "minor"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "协议 1.0。由 src/crates/shimmer-remote/src/proto.rs 的类型生成，不要手改；每个属性对应一种报文或一条命令的参数、结果",
+  "properties": {
+    "app_info": {
+      "$ref": "#/$defs/AppInfo"
+    },
+    "artifact_args": {
+      "$ref": "#/$defs/ArtifactArgs"
+    },
+    "artifact_chunk": {
+      "$ref": "#/$defs/ArtifactChunk"
+    },
+    "device_info": {
+      "$ref": "#/$defs/DeviceInfo"
+    },
+    "finish": {
+      "$ref": "#/$defs/Finish"
+    },
+    "hello": {
+      "$ref": "#/$defs/Hello"
+    },
+    "hello_reply": {
+      "$ref": "#/$defs/HelloReply"
+    },
+    "logs_args": {
+      "$ref": "#/$defs/LogsArgs"
+    },
+    "logs_info": {
+      "$ref": "#/$defs/LogsInfo"
+    },
+    "pair_info": {
+      "$ref": "#/$defs/PairInfo"
+    },
+    "paired": {
+      "$ref": "#/$defs/Paired"
+    },
+    "renderer_info": {
+      "$ref": "#/$defs/RendererInfo"
+    },
+    "request": {
+      "$ref": "#/$defs/Request"
+    },
+    "response": {
+      "$ref": "#/$defs/Response"
+    },
+    "run_args": {
+      "$ref": "#/$defs/RunArgs"
+    },
+    "run_info": {
+      "$ref": "#/$defs/RunInfo"
+    },
+    "status_info": {
+      "$ref": "#/$defs/StatusInfo"
+    },
+    "test_report": {
+      "$ref": "#/$defs/TestReport"
+    },
+    "test_spec": {
+      "$ref": "#/$defs/TestSpec"
+    }
+  },
+  "required": [
+    "hello",
+    "hello_reply",
+    "finish",
+    "pair_info",
+    "paired",
+    "request",
+    "response",
+    "logs_args",
+    "test_spec",
+    "run_args",
+    "artifact_args",
+    "status_info",
+    "device_info",
+    "app_info",
+    "renderer_info",
+    "logs_info",
+    "run_info",
+    "test_report",
+    "artifact_chunk"
+  ],
+  "title": "浮光远程调试协议",
+  "type": "object"
+}

@@ -15,6 +15,8 @@ mod export_cmd; // IO-20261216-03：导出
 mod local; // UI-20261216-02：本机设置和打开过的项目
 mod photo; // CORE-20261216-02：打开照片
 mod project_cmd; // IO-20261216-02
+#[cfg(feature = "remote-debug")]
+mod remote_cmd; // ARCH-20261216-02：远程调试，只在测试版
 mod thumbs; // UI-20261216-02：缩略图
 mod tokens;
 mod view_cmd; // UI-20261216-02：正式界面的打开照片、预览、测量、缩略图
@@ -107,6 +109,9 @@ struct Shell {
     presenter: Arc<dyn PreviewPresenter<Wry>>,
     lang: Option<String>,
     bench: Option<Bench>,
+    /// 用的是不是系统的软件渲染（`--renderer software`），测量结果里要写明（ARCH-20261216-02）
+    #[cfg(feature = "bench")]
+    software: bool,
     #[cfg(debug_assertions)]
     startup_photo: Option<PathBuf>,
 }
@@ -182,8 +187,12 @@ fn log_error(message: String) {
 
 #[cfg(feature = "bench")]
 #[tauri::command(async)]
-fn bench_save(app: AppHandle, shell: State<Shell>, result: serde_json::Value) -> Result<(), String> {
+fn bench_save(app: AppHandle, shell: State<Shell>, mut result: serde_json::Value) -> Result<(), String> {
     let bench = shell.bench.as_ref().ok_or("没有在测量模式下启动")?;
+    // ARCH-20261216-02：写明实际用的渲染设备。用 CPU 时 software 是 null（没有用上 GPU）
+    let renderer = shell.engine.renderer();
+    result["software"] = renderer.starts_with("GPU").then_some(shell.software).into();
+    result["renderer"] = renderer.into();
     let body = serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?;
     std::fs::write(&bench.out, body).map_err(|e| format!("写不了结果文件：{e}"))?;
     app.exit(0);
@@ -195,6 +204,12 @@ fn rgb((r, g, b): (u8, u8, u8)) -> Color {
 }
 
 fn main() {
+    // ARCH-20261216-02：只打印版本、提交号、带不带 RAW 解码就退出，自动构建打完测试版后用它核对
+    #[cfg(feature = "remote-debug")]
+    if std::env::args().nth(1).as_deref() == Some("--app-info") {
+        println!("{}", serde_json::json!(remote_cmd::app_info(remote_cmd::libraw_version())));
+        return;
+    }
     let (args, unknown) = parse_args(std::env::args().skip(1));
     let renderer = match args.renderer.as_deref() {
         Some("cpu") => None,
@@ -263,7 +278,20 @@ fn main() {
         export_cmd::export_dismiss,
         export_cmd::export_reveal,
         export_cmd::export_subscribe,
-        bench_save
+        bench_save,
+        // ARCH-20261216-02：远程调试（remote-debug 开关包含 bench，所以只加在这一份里）
+        #[cfg(feature = "remote-debug")]
+        remote_cmd::remote_debug_state,
+        #[cfg(feature = "remote-debug")]
+        remote_cmd::remote_debug_open,
+        #[cfg(feature = "remote-debug")]
+        remote_cmd::remote_debug_close,
+        #[cfg(feature = "remote-debug")]
+        remote_cmd::remote_debug_new_code,
+        #[cfg(feature = "remote-debug")]
+        remote_cmd::remote_debug_revoke,
+        #[cfg(feature = "remote-debug")]
+        remote_cmd::remote_debug_audit,
     ]);
     #[cfg(not(feature = "bench"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
@@ -330,6 +358,8 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(close::Closing::default())
         .on_window_event(close::on_window_event);
+    #[cfg(feature = "remote-debug")]
+    let builder = builder.on_window_event(remote_cmd::on_window_event);
     let result = builder
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -368,12 +398,16 @@ fn main() {
                 presenter,
                 lang: args.lang.clone(),
                 bench: args.bench.clone(),
+                #[cfg(feature = "bench")]
+                software: renderer == Some(AdapterChoice::Software),
                 #[cfg(debug_assertions)]
                 startup_photo: args.open.clone(),
             });
             // IO-20261216-02：项目库，并给 edit_command 装上按照片和修法找文档；UI-20261216-02：加上打开照片、预览、缩略图
             project_cmd::manage(app, &data, args.data_dir.is_some(), renderer)?;
             export_cmd::manage(app, &data, args.data_dir.is_some()); // IO-20261216-03
+            #[cfg(feature = "remote-debug")]
+            remote_cmd::manage(app, &data); // ARCH-20261216-02：只登记，不监听、不开线程
 
             // 网页出错没能调用 window_ready 时，也要让用户看到窗口
             std::thread::spawn(move || {
