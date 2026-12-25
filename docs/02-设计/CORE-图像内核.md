@@ -204,10 +204,10 @@
 "看"类命令的口径（`viewer.rs`）：区域按原图归一化坐标（0～1），超出返回 `invalidValue`；预览 GPU 优先、出错改用 CPU，输出 sRGB 8 位；量数固定走 CPU、区域取样长边不超过 1024。直方图是 sRGB 编码值，第 i 格是 round(v × (格数 − 1)) == i 的像素数，亮度用编码值的 Rec.709 系数；平均颜色的 `linear` 是做完图层、加显示曲线之前的工作空间线性值，`srgb8` 是它加显示曲线（RAW）后转 sRGB 的 8 位值；过曝是任一通道线性值 ≥ 1 的比例（显示曲线之前），欠曝是三通道 sRGB 编码值都 ≤ 0.5/255 的比例。
 ## 10. 金样
 
-- 位置：`testdata/golden/<场景>/<用例>/case.json` + `reference.png`（程序生成的用例另有 `document.json`，即所用的契约编辑文档，测试时逐字节核对）。`case.json` 写用例说明、渲染版本、尺寸、位深和容差。
-- 场景：`tone`、`white_balance`、`color`、`calibration`、`curve`、`hsl`、`black_white`、`color_grading`、`grain`、`tools`（几种工具叠在一起）、`layers`、`blend`、`mask`、`color_management`（程序生成的图，长边 256、16 位）；`samples`（真实样张的默认观感，长边 1024、8 位，样张不入库；比较前先把结果量化到 8 位，与 8 位参考图同一把尺子）。
+- 位置：`testdata/golden/<场景>/<用例>/case.json` + `reference.png`（程序生成的用例和 `samples_tools` 另有 `document.json`，即所用的契约编辑文档，测试时逐字节核对）。`case.json` 写用例说明、渲染版本、尺寸、位深和容差。
+- 场景：`tone`、`white_balance`、`color`、`calibration`、`curve`、`hsl`、`black_white`、`color_grading`、`grain`、`tools`（几种工具叠在一起）、`layers`、`blend`、`mask`、`color_management`（程序生成的图，长边 256、16 位）；`samples`（真实样张的默认观感，长边 1024、8 位，样张不入库；比较前先把结果量化到 8 位，与 8 位参考图同一把尺子）；`samples_tools`（四张真实样张各用一种常见的调色：胶片感、带色调的黑白、压暗天空加暖绿、S 曲线，规格同 `samples`）。
 - 指标：8 位下逐像素最大误差、平均 ΔE2000、SSIM。程序生成：2 / 0.2 / 0.995；样张：4 / 0.3 / 0.99。
-- 运行：`cargo test -p shimmer-core --test golden`；样张：设 `SHIMMER_SAMPLES_DIR`，`cargo test -p shimmer-decode --release --test samples -- --ignored`。
+- 运行：`cargo test -p shimmer-core --test golden`；样张：设 `SHIMMER_SAMPLES_DIR`，`cargo test -p shimmer-decode --release --test samples -- --ignored`，调色工具的样张用例把 `samples` 换成 `samples_tools`。
 - 对比页：设 `SHIMMER_GOLDEN_REPORT=<目录>`（放在 `.tmp\<ChangeId>\` 下），生成 `index.html`，每个用例并排参考图、新结果、差异热图；同时写出调整前的图 `before.png`。
 - 更新参考图：只能逐个列出，`SHIMMER_GOLDEN_UPDATE=scene/case,...`；`missing` 只补没有参考图的用例。没有"全部更新"。更新须按验证分级规范的受控流程，附新旧对比页给负责人看。
 
