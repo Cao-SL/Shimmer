@@ -91,6 +91,19 @@ fn 审计日志() {
     }
 }
 
+/// Windows 之外密钥不加密存，文件只能本人读写。每次连接都会重写这个文件，重写后也一样。
+#[cfg(unix)]
+#[test]
+fn 密钥文件只有本人能读写() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::new(Level::Observe, |_| {});
+    let mode = || std::fs::metadata(rig.dir.0.join("remote/clients.json")).unwrap().permissions().mode() & 0o777;
+    let p = rig.pair();
+    assert_eq!(mode(), 0o600);
+    rig.connect(&p).call::<StatusInfo>("status", Value::Null).unwrap();
+    assert_eq!(mode(), 0o600);
+}
+
 /// 审计日志写不了就不执行。
 #[test]
 fn 审计日志写不进去_请求不执行() {
@@ -123,6 +136,28 @@ fn 两个客户端同时用_一个断开不影响另一个() {
     rig.s().revoke(&a.client_id).unwrap();
     assert!(sa.call::<Value>("status", Value::Null).is_err());
     sb.call::<StatusInfo>("status", Value::Null).unwrap();
+}
+
+/// 撤销一个客户端，它启动的测试也停下；别人启动的不动。
+#[test]
+fn 撤销时取消它启动的测试() {
+    let rig = Rig::new(Level::Test, |_| {});
+    let a = rig.pair();
+    rig.s().new_code().unwrap();
+    let b = rig.pair();
+    let cancelled = |r: &Rig| {
+        let run = Call::TestCancel(RunArgs { run: "r1".into() });
+        r.device.calls.lock().unwrap().iter().filter(|c| **c == run).count()
+    };
+    let mut sa = rig.connect(&a);
+    sa.call::<RunInfo>("testStart", json!({"suite": "golden"})).unwrap();
+    rig.s().revoke(&b.client_id).unwrap();
+    assert_eq!(cancelled(&rig), 0, "撤销没有启动测试的客户端，测试照跑");
+    // 启动它的客户端已经断开也一样要停
+    drop(sa);
+    rig.eventually("断开", |r| r.s().view().connected.is_empty());
+    rig.s().revoke(&a.client_id).unwrap();
+    assert_eq!(cancelled(&rig), 1);
 }
 
 /// 关闭以后端口马上放开、连着的断开；重新打开后配对过的不用再配对。

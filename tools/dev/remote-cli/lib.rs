@@ -31,12 +31,15 @@ pub const USAGE: &str = "用法：shimmer-remote [--config <配置目录>] <命�
   logs <设备> [--lines <行数>]
   test <设备> golden [--renderer hardware|software] [--filter <编号开头>] [--out <目录>] [--no-wait]
   test <设备> drag   [--renderer hardware|software] [--repeats <次>] [--seconds <秒>] [--out <目录>] [--no-wait]
-  test <设备> export [--megapixels <百万像素>] [--out <目录>] [--no-wait]
+  test <设备> export [--megapixels <百万像素，1～60>] [--out <目录>] [--no-wait]
   result <设备> <运行编号> [--out <目录>]
   cancel <设备> <运行编号>
   golden-compare <--out 的目录> [--golden <参考图目录>]   把取回的图和仓库里的参考图比
   call <设备> <协议命令> [<参数 JSON>]                     原样发一条请求
-配对码不给时从标准输入读。--out 把报告写成 report.json，产物按名字存在旁边。";
+配对码最好不写在 --code 里：命令行会留在终端的历史记录里。不给时从标准输入读一行。--out 把报告写成 report.json，产物按名字存在旁边。";
+
+/// 一次运行的全部产物最多取这么多。仓库里全部金样参考图加起来约 9 MB
+const MAX_ARTIFACTS: u64 = 256 << 20;
 
 pub struct Done {
     pub output: Value,
@@ -252,6 +255,10 @@ impl Cli {
         let report: TestReport = s.call("testResult", json!({ "run": run }))?;
         if let Some(out) = self.flag("out") {
             let root = WritableRoot::cache(absolute(out)?);
+            // 单份的上限在 Session::artifact 里；这里防的是份数很多，写满磁盘
+            if report.artifacts.iter().map(|a| a.bytes).fold(0, u64::saturating_add) > MAX_ARTIFACTS {
+                return Err(fail("protocol", "产物合起来太大，没有取"));
+            }
             for a in &report.artifacts {
                 let bytes = s.artifact(run, a)?;
                 save(fs, &root, artifact_name(a)?, bytes)?;

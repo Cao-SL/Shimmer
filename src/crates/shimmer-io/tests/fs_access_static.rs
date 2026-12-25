@@ -62,6 +62,11 @@ const ALLOWED: &[(&str, Scope, &str)] = &[
         "ARCH-20261216-02：测试版的审计日志一条一条往后追加，访问层只有整文件原子写；文件名固定，在程序自己的数据目录里",
     ),
     (
+        "crates/shimmer-remote/src/store.rs",
+        Lines(&["std::fs::set_permissions(path.as_path(), Permissions::from_mode(0o600))"]),
+        "ARCH-20261216-02：非 Windows 上把存密钥的文件设成只有本人能读写，访问层没有设权限的接口；只改自己刚写的那个文件",
+    ),
+    (
         "crates/shimmer-selftest/build.rs",
         File,
         "ARCH-20261216-02：构建脚本，只在编译时读仓库里的金样用例，把它们编进测试版，不在产品的运行路径上",

@@ -99,7 +99,7 @@ function AuditList() {
                 <tr key={e.seq}>
                   <td className="num">{when(e.time, locale)}</td>
                   <td>{e.client?.name ?? '—'}</td>
-                  <td>{e.event === 'request' ? e.cmd : r(`event.${e.event}` as RemoteKey)}</td>
+                  <td>{e.event === 'request' ? e.cmd : r(`event.${e.event}` as RemoteKey, { n: e.count ?? 1 })}</td>
                   <td>
                     {r(`outcome.${e.outcome}` as RemoteKey)}
                     {e.code && ` · ${e.code}`}
@@ -163,6 +163,7 @@ export function RemotePanel() {
             <div className="srow-text">
               <b>{r('scope.title')}</b>
               <span className="hint">{r('scope.hint')}</span>
+              {scope === 'lan' && <span className="hint">{r('scope.warn')}</span>}
             </div>
             <div className="srow-control">
               <Segmented

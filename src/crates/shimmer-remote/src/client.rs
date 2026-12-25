@@ -109,6 +109,9 @@ fn decode32(s: &str) -> Result<[u8; 32]> {
     decode(s)?.try_into().map_err(|_| ClientError::Protocol("报文格式不对".into()))
 }
 
+/// 一份产物最多收这么大。现在最大的是一张 256 像素的 16 位 PNG，不到 0.5 MB；留够以后放大图的余地
+pub const MAX_ARTIFACT: u64 = 16 << 20;
+
 /// 配对得到的东西，要存起来
 pub struct NewPairing {
     pub client_id: String,
@@ -207,7 +210,12 @@ impl Session {
     }
 
     /// 取一份产物的全部内容，并核对长度和 SHA-256。
+    ///
+    /// 长度由设备说了算，所以先看上限，再逐段核对没有多给：设备是恶意的也耗不尽开发机的内存。
     pub fn artifact(&mut self, run: &str, info: &ArtifactInfo) -> Result<Vec<u8>> {
+        if info.bytes > MAX_ARTIFACT {
+            return Err(ClientError::Protocol(format!("产物太大（{} 字节），没有取", info.bytes)));
+        }
         let mut out = Vec::new();
         while (out.len() as u64) < info.bytes {
             let args = serde_json::json!({"run": run, "name": info.name, "offset": out.len()});
@@ -215,6 +223,9 @@ impl Session {
             let data = decode(&c.data)?;
             if data.is_empty() || c.offset != out.len() as u64 {
                 return Err(ClientError::Protocol("产物没有取全".into()));
+            }
+            if (out.len() + data.len()) as u64 > info.bytes {
+                return Err(ClientError::Protocol("产物比说的多".into()));
             }
             out.extend(data);
         }

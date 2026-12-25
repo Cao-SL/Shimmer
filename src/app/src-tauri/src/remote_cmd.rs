@@ -20,7 +20,7 @@ use shimmer_remote::{
         AppInfo, ArtifactChunk, Call, DEFAULT_PORT, DeviceInfo, ErrorCode, GpuInfo, Level, LogsInfo, RemoteError,
         RendererInfo, RunInfo,
     },
-    scrub::scrub,
+    scrub::{local_names, scrub},
     server::{Config, Device, Limits, Scope, Server, ServerView},
     store::{ClientStore, ClientView},
 };
@@ -219,8 +219,7 @@ impl AppDevice {
 
     /// 最近的日志，传出去之前再过滤一遍
     fn log_lines(&self, max: usize) -> Vec<String> {
-        let names: Vec<String> =
-            ["USERNAME", "USER", "COMPUTERNAME", "HOSTNAME"].iter().filter_map(|k| std::env::var(k).ok()).collect();
+        let names = local_names();
         let mut text = String::new();
         // 只有这两个固定的文件名
         for name in [logging::OLD_FILE_NAME, logging::FILE_NAME] {
@@ -241,6 +240,7 @@ pub fn app_info(raw_decoder: Option<String>) -> AppInfo {
         profile: if cfg!(debug_assertions) { "debug" } else { "release" }.into(),
         raw_decoder,
         render_version: shimmer_core::RENDER_VERSION,
+        rustc: option_env!("SHIMMER_RUSTC").map(Into::into),
     }
 }
 

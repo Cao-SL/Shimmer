@@ -156,7 +156,7 @@ pub enum ErrorCode {
     LevelDenied,
     /// 参数不对
     BadArgs,
-    /// 已经有一项测试在跑
+    /// 已经有一项测试在跑，或者请求太频繁
     Busy,
     /// 没有这次运行，或它还没有结果
     UnknownRun,
@@ -293,7 +293,7 @@ impl Call {
                 range("repeats", (*repeats).into(), 1.0, 30.0)?;
                 range("seconds", (*seconds).into(), 1.0, 30.0)
             }
-            Self::TestStart(TestSpec::Export { megapixels }) => range("megapixels", (*megapixels).into(), 1.0, 100.0),
+            Self::TestStart(TestSpec::Export { megapixels }) => range("megapixels", (*megapixels).into(), 1.0, 60.0),
             Self::TestStatus(a) | Self::TestResult(a) | Self::TestCancel(a) => name("run", &a.run, ""),
             Self::TestArtifact(a) => {
                 name("run", &a.run, "")?;
@@ -342,7 +342,7 @@ pub enum TestSpec {
     },
     /// 大图导出计时：程序生成的大图导出成各种格式，写在程序自己的数据目录里，量完就删
     Export {
-        /// 百万像素，1～100
+        /// 百万像素，1～60
         #[serde(default = "default_megapixels")]
         megapixels: u32,
     },
@@ -447,6 +447,8 @@ pub struct AppInfo {
     /// LibRaw 版本；没有带 RAW 解码时为 null
     pub raw_decoder: Option<String>,
     pub render_version: u32,
+    /// 编译用的 `rustc --version`；编译时问不到就没有
+    pub rustc: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

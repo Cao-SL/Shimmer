@@ -65,12 +65,23 @@ fn read_exact(s: &mut TcpStream, buf: &mut [u8], deadline: Instant) -> Result<()
     Ok(())
 }
 
-/// 收一条。`idle` 是等第一个字节的期限，`whole` 是从看到长度起收完整条的期限。
+/// 收一条。`idle` 是等第一个字节的期限，`whole` 是从看到第一个字节起收完整条的期限。
 /// 期限按整条算，不按每次读算，所以一个字节一个字节地慢慢发也拖不长。
 pub fn read_frame(s: &mut TcpStream, max: usize, idle: Instant, whole: Duration) -> Result<Vec<u8>, WireError> {
-    let mut head = [0u8; 4];
-    read_exact(s, &mut head[..1], idle)?;
-    let deadline = Instant::now() + whole;
+    let mut first = [0];
+    read_exact(s, &mut first, idle)?;
+    read_rest(s, max, first, Instant::now() + whole)
+}
+
+/// 收一条，等第一个字节和收完都算在同一个截止时刻里。握手用它：晚开口也不会多得时间。
+pub fn read_frame_by(s: &mut TcpStream, max: usize, deadline: Instant) -> Result<Vec<u8>, WireError> {
+    let mut first = [0];
+    read_exact(s, &mut first, deadline)?;
+    read_rest(s, max, first, deadline)
+}
+
+fn read_rest(s: &mut TcpStream, max: usize, first: [u8; 1], deadline: Instant) -> Result<Vec<u8>, WireError> {
+    let mut head = [first[0], 0, 0, 0];
     read_exact(s, &mut head[1..], deadline)?;
     let len = u32::from_be_bytes(head) as usize;
     if len == 0 || len > max {

@@ -4,6 +4,7 @@
 .DESCRIPTION
   产出 <OutDir>\Shimmer-Test\：shimmer.exe、shimmer-decode-worker.exe、启动测试版.cmd、说明.txt。
   启动脚本把数据放在程序旁边的 data 目录，不和发布版混用。
+  编译器是 nightly 时拒绝：curve25519-dalek 的已知公告只在 nightly 上有影响（设计文档第 3 节）。用的 rustc 版本写进程序和说明。
   编完核对：程序和界面里搜得到远程调试（和发布版检查用同一套特征）；解码子进程报告自己带 LibRaw。
   本地运行时经过编译锁、用共用的编译目录；GitHub 上直接编。界面依赖要先装好（verify.ps1 的 ui-deps）。
   注意：编译目录里的 release\shimmer.exe 会变成测试版，要发布版就重新编。
@@ -20,6 +21,11 @@ $isCI = [bool]$env:CI
 $LibRaw = (Resolve-Path $LibRaw).Path
 New-Item -ItemType Directory -Force $OutDir | Out-Null
 $OutDir = (Resolve-Path $OutDir).Path
+
+$rustc = (& rustc --version | Out-String).Trim()
+if ($LASTEXITCODE -or -not $rustc) { throw '找不到 rustc，编不了测试版' }
+# curve25519-dalek 看到 nightly 就启用 AVX-512 实现，那份实现有安全公告（RUSTSEC-2026-0620）
+if ($rustc -match 'nightly') { throw "编译器是 $rustc。测试版不能用 nightly 编：它会启用 curve25519-dalek 有安全公告的实现（RUSTSEC-2026-0620）。换成正式版再编" }
 
 $saved = @{}
 function Set-BuildEnv([string]$Name, [string]$Value) {
@@ -69,7 +75,8 @@ Invoke-Step '确认是测试版' { node (Join-Path $PSScriptRoot 'check-release-
 $info = & (Join-Path $app 'shimmer.exe') --app-info | Out-String | ConvertFrom-Json
 $version = $info.rawDecoder
 if (-not $version) { throw "主程序报告没有 RAW 解码：$($info | ConvertTo-Json -Compress)" }
-Write-Host "主程序报告：带 LibRaw $version，提交 $($info.commit)，有没提交的改动：$($info.dirty)"
+if ($info.rustc -ne $rustc) { throw "主程序是用 $($info.rustc) 编的，和检查过的 $rustc 不同" }
+Write-Host "主程序报告：带 LibRaw $version，编译器 $rustc，提交 $($info.commit)，有没提交的改动：$($info.dirty)"
 
 # 批处理文件用系统代码页读，内容只用 ASCII
 [IO.File]::WriteAllText((Join-Path $app '启动测试版.cmd'), "@start `"`" `"%~dp0shimmer.exe`" --data-dir `"%~dp0data`"`r`n", [Text.Encoding]::ASCII)
@@ -78,6 +85,7 @@ $commit = & git -C $repo rev-parse HEAD
 浮光 测试版（带远程调试，只用来测试）
 提交：$commit
 LibRaw：$version
+编译器：$rustc
 
 1. 解压到本机磁盘的一个文件夹，双击"启动测试版.cmd"。数据放在旁边的 data 文件夹，删掉文件夹就清干净了。
 2. 程序没有签名，Windows 可能提示"已保护你的电脑"，点"更多信息"再点"仍要运行"。

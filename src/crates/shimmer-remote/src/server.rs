@@ -3,7 +3,7 @@
 //! 标准库的阻塞 TCP 加线程：一个线程接受连接，每个连接一个线程，数量有上限。[`Server`] 存在就是开着，
 //! 丢掉它（或 [`Server::stop`]）就断开全部连接、释放端口。没有建 [`Server`] 时本包什么也不做。
 use crate::{
-    audit::{self, Audit, Event, Note, Outcome},
+    audit::{self, Audit, Event, Note, Outcome, Window},
     crypto::{self, Channel, Ephemeral, PairingCode, Share, Side},
     net,
     proto::*,
@@ -54,6 +54,8 @@ pub struct Limits {
     pub message: Duration,
     /// 同时最多几个连接（含正在验证的）
     pub connections: usize,
+    /// 每个客户端每分钟最多几条请求，连接一次也算一条。按客户端算，断开重连不会重新开始
+    pub requests_per_minute: u32,
 }
 
 impl Default for Limits {
@@ -66,6 +68,8 @@ impl Default for Limits {
             handshake: Duration::from_secs(10),
             message: Duration::from_secs(20),
             connections: 8,
+            // 命令行每 0.5 秒问一次进度，再取回全部金样图，也用不到一半
+            requests_per_minute: 600,
         }
     }
 }
@@ -169,6 +173,10 @@ struct Shared {
     generation: AtomicU64,
     conns: Mutex<HashMap<u64, Conn>>,
     next_conn: AtomicU64,
+    /// 每个客户端这一分钟发了多少请求
+    quotas: Mutex<HashMap<String, Window>>,
+    /// 最近一次测试的运行编号，和启动它的客户端
+    started: Mutex<Option<(String, String)>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -219,6 +227,8 @@ impl Server {
             generation: AtomicU64::new(0),
             conns: Mutex::default(),
             next_conn: AtomicU64::new(0),
+            quotas: Mutex::default(),
+            started: Mutex::default(),
         });
         shared.new_code()?;
         let accept = std::thread::Builder::new()
@@ -259,10 +269,11 @@ impl Server {
         self.shared.new_code()
     }
 
-    /// 撤销一个客户端：删掉它的密钥，正连着的立刻断开。
+    /// 撤销一个客户端：删掉它的密钥，正连着的立刻断开，它启动的测试也停下。
     pub fn revoke(&self, id: &str) -> Result<bool, RemoteError> {
         let removed = self.shared.store.remove(id)?;
         self.shared.close_conns(|c| c.client.as_deref() == Some(id));
+        self.shared.cancel_test_of(id);
         if let Some(c) = &removed {
             self.shared.audit.record(Note::new(Event::Revoked, Outcome::Ok).client(Some(who(c))))?;
         }
@@ -285,6 +296,7 @@ impl Server {
         // 接受线程已经结束，不会再有新连接进来
         self.shared.close_conns(|_| true);
         self.shared.device.stopped();
+        self.shared.flush(true);
         let _ = self.shared.audit.record(Note::new(Event::ServiceStopped, Outcome::Ok));
         log::info!("远程调试：已关闭");
     }
@@ -377,6 +389,42 @@ impl Shared {
         }
     }
 
+    /// 停下这个客户端启动的测试。已经跑完的再取消一次没有影响。
+    fn cancel_test_of(&self, client: &str) {
+        let mine = lock(&self.started).take_if(|(_, by)| by.as_str() == client);
+        if let Some((run, _)) = mine {
+            let _ = catch_unwind(AssertUnwindSafe(|| self.device.call(Call::TestCancel(RunArgs { run }))));
+        }
+    }
+
+    /// 这个客户端的请求是不是太频繁了。超过的不逐条记，一分钟并成一条。
+    fn too_fast(&self, client: &audit::Client) -> bool {
+        let note = Note::new(Event::Request, Outcome::Denied).client(Some(client.clone())).code(ErrorCode::Busy);
+        let mut quotas = lock(&self.quotas);
+        let w = quotas.entry(client.id.clone()).or_default();
+        let merged = w.roll(false);
+        let ok = w.admit(self.limits.requests_per_minute, note).is_some();
+        drop(quotas);
+        if let Some(n) = merged {
+            let _ = self.audit.record(n);
+        }
+        !ok
+    }
+
+    /// 写出合并的记录。
+    fn flush(&self, now: bool) {
+        self.audit.flush(now);
+        let mut merged = Vec::new();
+        lock(&self.quotas).retain(|_, w| {
+            let done = now || w.over();
+            merged.extend(w.roll(now));
+            !done
+        });
+        for n in merged {
+            let _ = self.audit.record(n);
+        }
+    }
+
     fn status(&self, session_ends: Instant) -> StatusInfo {
         StatusInfo {
             protocol: VERSION,
@@ -390,7 +438,12 @@ impl Shared {
 }
 
 fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
+    let mut flushed = Instant::now();
     while !shared.stop.load(Ordering::SeqCst) {
+        if flushed.elapsed() > Duration::from_secs(1) {
+            shared.flush(false);
+            flushed = Instant::now();
+        }
         let (stream, peer) = match listener.accept() {
             Ok(x) => x,
             Err(_) => {
@@ -496,8 +549,7 @@ impl Connection<'_> {
 
     /// 握手阶段收一条。期限按整个握手算，慢慢发的占不了多久。
     fn read_plain(&mut self, deadline: Instant) -> Option<Vec<u8>> {
-        let left = deadline.saturating_duration_since(Instant::now());
-        wire::read_frame(&mut self.stream, wire::MAX_HANDSHAKE, deadline, left).ok()
+        wire::read_frame_by(&mut self.stream, wire::MAX_HANDSHAKE, deadline).ok()
     }
 
     fn write_plain(&mut self, v: &impl Serialize) -> bool {
@@ -550,9 +602,8 @@ impl Connection<'_> {
             return Err(ErrorCode::PairingClosed);
         }
         // 到这里对方已经证明知道配对码，下面都走加密通道
-        let left = deadline.saturating_duration_since(Instant::now());
-        let sealed = wire::read_frame(&mut self.stream, wire::MAX_HANDSHAKE, deadline, left)
-            .map_err(|_| ErrorCode::BadMessage)?;
+        let sealed =
+            wire::read_frame_by(&mut self.stream, wire::MAX_HANDSHAKE, deadline).map_err(|_| ErrorCode::BadMessage)?;
         let info: PairInfo = paired
             .channel
             .open(&sealed)
@@ -619,6 +670,9 @@ impl Connection<'_> {
             return reject(shared, Event::ConnectRejected, Some(ErrorCode::NotPaired));
         }
         let me = who(&client);
+        if shared.too_fast(&me) {
+            return;
+        }
         if shared.audit.record(Note::new(Event::Connected, Outcome::Ok).client(Some(me.clone()))).is_err() {
             return;
         }
@@ -670,6 +724,10 @@ impl Connection<'_> {
                     self.send(&mut channel, &Response { id: 0, result: None, error: Some(e) });
                     return;
                 }
+                r if shared.too_fast(client) => {
+                    let e = RemoteError::new(ErrorCode::Busy, "请求太频繁，过一分钟再试");
+                    (r.map_or(0, |r| r.id), Err(e))
+                }
                 Ok(r) => (r.id, self.execute(r, ends, client)),
                 Err(_) => {
                     let n = Note::new(Event::Request, Outcome::Denied).code(ErrorCode::BadMessage);
@@ -705,6 +763,7 @@ impl Connection<'_> {
             _ => name.to_owned(),
         };
         let note = |o| Note::new(Event::Request, o).client(Some(client.clone())).cmd(name.clone());
+        let is_start = matches!(call, Call::TestStart(_));
         let seq = audit.record(note(Outcome::Started))?;
         let result = match call {
             Call::Status => serde_json::to_value(self.shared.status(ends))
@@ -712,6 +771,15 @@ impl Connection<'_> {
             call => catch_unwind(AssertUnwindSafe(|| self.shared.device.call(call)))
                 .unwrap_or_else(|_| Err(RemoteError::new(ErrorCode::Internal, "设备上执行时出错"))),
         };
+        if let (Ok(v), true) = (&result, is_start)
+            && let Some(run) = v["run"].as_str()
+        {
+            *lock(&self.shared.started) = Some((run.to_owned(), client.id.clone()));
+            // 正好这时被撤销：撤销是先删记录再停测试，两边交错也漏不掉
+            if !self.shared.store.contains(&client.id) {
+                self.shared.cancel_test_of(&client.id);
+            }
+        }
         let done = match &result {
             Ok(_) => note(Outcome::Ok),
             Err(e) => note(Outcome::Failed).code(e.code),

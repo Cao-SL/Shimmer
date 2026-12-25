@@ -51,4 +51,6 @@ export interface Entry {
   readonly client?: { readonly id: string; readonly name: string }
   readonly cmd?: string
   readonly code?: string
+  /** 只有 suppressed 有：合并了几条 */
+  readonly count?: number
 }

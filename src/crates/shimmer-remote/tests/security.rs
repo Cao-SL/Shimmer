@@ -4,7 +4,7 @@ mod support;
 use base64::{Engine, prelude::BASE64_STANDARD};
 use serde_json::{Value, json};
 use shimmer_remote::{
-    audit::{Event, Outcome},
+    audit::{Entry, Event, Outcome},
     client::{ClientError, Session, pair},
     crypto::{Key, PairingClient, random},
     proto::*,
@@ -403,6 +403,7 @@ fn 带路径的参数到不了设备() {
         ("testStart", json!({"suite": "golden", "filter": "..\\"})),
         ("testStart", json!({"suite": "export", "megapixels": 24, "out": "D:/"})),
         ("testStart", json!({"suite": "export", "megapixels": 1e9})),
+        ("testStart", json!({"suite": "export", "megapixels": 61})),
     ];
     for (cmd, args) in bad {
         let e = s.call::<Value>(cmd, args.clone()).unwrap_err();
@@ -452,6 +453,20 @@ fn 超大报文和慢速连接() {
     rig.eventually("记进审计", |r| r.count(Event::Tampered, Outcome::Denied) == 1);
 }
 
+/// 期限从连上算起：快到期才发第一个字节，不能再多拖一倍。
+#[test]
+fn 握手期限不因为晚开口而变长() {
+    let rig = Rig::new(Level::Observe, |l| l.handshake = Duration::from_millis(1500));
+    use std::io::{Read, Write};
+    let start = std::time::Instant::now();
+    let mut s = raw(&rig);
+    std::thread::sleep(Duration::from_millis(1200));
+    s.write_all(&[0]).unwrap();
+    assert!(matches!(s.read(&mut [0; 8]), Ok(0) | Err(_)));
+    let took = start.elapsed();
+    assert!(took >= Duration::from_millis(1300) && took < Duration::from_millis(2300), "{took:?}");
+}
+
 #[test]
 fn 连接数有上限_腾出来就恢复() {
     let rig = Rig::new(Level::Observe, |l| {
@@ -493,4 +508,49 @@ fn 乱七八糟的开头() {
     s.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
     assert!(matches!(s.read(&mut [0; 8]), Ok(0) | Err(_)));
     rig.pair();
+}
+
+/// 已配对的客户端请求太频繁：拒绝，不逐条记，断开重连也不重新算；别的客户端不受影响。
+#[test]
+fn 请求太频繁就拒绝_合并成一条记录() {
+    let mut rig = Rig::new(Level::Observe, |l| l.requests_per_minute = 20);
+    let a = rig.pair();
+    rig.s().new_code().unwrap();
+    let b = rig.pair();
+    let mut s = rig.connect(&a);
+    for _ in 0..19 {
+        s.call::<StatusInfo>("status", Value::Null).unwrap();
+    }
+    for _ in 0..50 {
+        let ClientError::Device(e) = s.call::<Value>("status", Value::Null).unwrap_err() else { panic!() };
+        assert_eq!(e.code, ErrorCode::Busy);
+    }
+    drop(s);
+    let again = Session::connect(&rig.addr(), &a.client_id, &a.key);
+    assert!(again.and_then(|mut s| s.call::<Value>("status", Value::Null)).is_err(), "重连不重新开始算");
+    rig.connect(&b).call::<StatusInfo>("status", Value::Null).unwrap();
+    assert_eq!(rig.count(Event::Request, Outcome::Ok), 20);
+    // 关服务时把还没写的合并记录写出来
+    rig.server.take().unwrap().stop();
+    let text = std::fs::read_to_string(rig.dir.0.join("remote/audit.jsonl")).unwrap();
+    let merged: Vec<Entry> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let merged: Vec<_> = merged.iter().filter(|e| e.event == Event::Suppressed).collect();
+    assert_eq!(merged.len(), 1);
+    assert_eq!((merged[0].count, merged[0].code), (Some(51), Some(ErrorCode::Busy)));
+    assert_eq!(merged[0].client.as_ref().unwrap().id, a.client_id);
+}
+
+// ---------------------------------------------------------------- 开发机防着设备
+
+/// 恶意的设备报一个很大的长度，或者给的比说的多：不照单全收，免得耗尽开发机的内存。
+#[test]
+fn 产物太大或比说的多就不收() {
+    let rig = Rig::new(Level::Test, |_| {});
+    let mut s = rig.connect(&rig.pair());
+    let info = |bytes| ArtifactInfo { name: "a.png".into(), bytes, sha256: String::new() };
+    let e = s.artifact("r1", &info(1 << 40)).unwrap_err();
+    assert!(matches!(&e, ClientError::Protocol(m) if m.contains("太大")), "{e:?}");
+    assert!(rig.device.calls.lock().unwrap().is_empty(), "一段都不取");
+    let e = s.artifact("r1", &info(100)).unwrap_err();
+    assert!(matches!(&e, ClientError::Protocol(m) if m.contains("比说的多")), "{e:?}");
 }

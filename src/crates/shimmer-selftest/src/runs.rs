@@ -3,7 +3,11 @@ use crate::{Artifact, Finished, drag, export, golden};
 use sha2::{Digest, Sha256};
 use shimmer_export::job::Env;
 use shimmer_io::{CancelToken, ExportDir, Opts, WritablePath, WritableRoot};
-use shimmer_remote::{proto::*, store::hex};
+use shimmer_remote::{
+    proto::*,
+    scrub::{local_names, scrub},
+    store::hex,
+};
 use std::{
     collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -105,6 +109,19 @@ impl Runs {
 
     fn finish(&self, run: &str, f: Finished) {
         let Finished { mut report, artifacts } = f;
+        // 底层库的报错里可能带路径，和日志一样过滤
+        let names = local_names();
+        let clean = |s: &mut Option<String>| {
+            if let Some(s) = s {
+                *s = scrub(s, &names);
+            }
+        };
+        clean(&mut report.reason);
+        match &mut report.detail {
+            Detail::Golden { cases, .. } => cases.iter_mut().for_each(|c| clean(&mut c.error)),
+            Detail::Export { formats, .. } => formats.iter_mut().for_each(|f| clean(&mut f.error)),
+            Detail::Drag { .. } | Detail::None => {}
+        }
         report.artifacts = artifacts
             .iter()
             .map(|(name, b)| ArtifactInfo {
@@ -259,6 +276,46 @@ mod tests {
         assert_eq!(get("a/c.png", 0).unwrap_err().code, ErrorCode::UnknownArtifact);
         assert_eq!(r.status("nope").unwrap_err().code, ErrorCode::UnknownRun);
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// 底层库的报错里可能带路径，传回去之前遮掉
+    #[test]
+    fn 失败原因里的路径遮掉() {
+        let (r, dir) = runs();
+        let i = r
+            .start_with("golden", |_, _| {
+                let t = Instant::now();
+                let mut f = Finished::failed("golden", t, r"编译不过 D:\某某 (1)\a.wgsl");
+                let case = |error| GoldenCase {
+                    id: "tone/a".into(),
+                    passed: false,
+                    max_abs_8bit: 0.0,
+                    mean_de: 0.0,
+                    max_de: 0.0,
+                    ssim: 0.0,
+                    gpu_ms: 0.0,
+                    cpu_ms: 0.0,
+                    error,
+                };
+                let cases = vec![case(Some(r"读 \\nas\某某\x".into())), case(None)];
+                f.report.detail = Detail::Golden { worst_max_abs_8bit: 0.0, worst_case: None, cases };
+                f
+            })
+            .unwrap();
+        let text = serde_json::to_string(&wait(&r, &i.run)).unwrap();
+        assert!(text.contains("编译不过 [路径]") && text.contains("读 [路径]") && !text.contains("某某"), "{text}");
+        let i = r
+            .start_with("export", |_, _| {
+                let mut f = Finished::failed("export", Instant::now(), "x");
+                let one =
+                    ExportTiming { format: "jpg 8".into(), ms: 0.0, bytes: 0, error: Some(r"写 E:\某某\y".into()) };
+                f.report.detail = Detail::Export { width: 1, height: 1, prepare_ms: 0.0, formats: vec![one] };
+                f
+            })
+            .unwrap();
+        let text = serde_json::to_string(&wait(&r, &i.run)).unwrap();
+        assert!(text.contains("写 [路径]") && !text.contains("某某"), "{text}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -20,6 +20,12 @@ fn remote_debug() {
     unsafe { std::env::set_var("TAURI_CONFIG", CONFIG) };
     println!("cargo:rustc-env=TAURI_CONFIG={CONFIG}");
 
+    // 编译器版本：测试版要能查出是不是用正式版编的（设计文档第 3 节）
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    if let Ok(o) = std::process::Command::new(rustc).arg("--version").output() {
+        println!("cargo:rustc-env=SHIMMER_RUSTC={}", String::from_utf8_lossy(&o.stdout).trim());
+    }
+
     // 提交号。源码任何一处变了都重新问一遍，免得"有没有没提交的改动"是旧的
     let git = |args: &[&str]| {
         let out = std::process::Command::new("git").args(args).output().ok()?;

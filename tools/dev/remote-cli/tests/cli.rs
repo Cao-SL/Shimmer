@@ -36,7 +36,8 @@ impl Device for Fake {
                 dirty: false,
                 profile: "debug".into(),
                 raw_decoder: None,
-                render_version: 1
+                render_version: 1,
+                rustc: None
             }),
             Call::RendererInfo => json!(RendererInfo { renderer: "cpu".into(), reason: Some("x".into()) }),
             Call::Logs(a) => json!(LogsInfo { lines: vec!["行".into(); a.lines as usize] }),

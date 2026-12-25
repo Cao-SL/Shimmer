@@ -54,7 +54,17 @@ fn save<T: Serialize>(fs: &Fs, path: &WritablePath, value: &T) -> Result<(), Rem
         }
         fs.write_atomic(path, data, Opts::default()).wait()
     };
-    write().map_err(|e| storage(format!("写不了配对记录：{}", e.kind().label())))
+    write().map_err(|e| storage(format!("写不了配对记录：{}", e.kind().label())))?;
+    #[cfg(unix)]
+    owner_only(path).map_err(|e| storage(format!("设不了配对记录的权限：{}", e.kind())))?;
+    Ok(())
+}
+
+/// 除了 Windows，密钥是不加密存的，文件只给本人读写。
+#[cfg(unix)]
+fn owner_only(path: &WritablePath) -> std::io::Result<()> {
+    use std::{fs::Permissions, os::unix::fs::PermissionsExt};
+    std::fs::set_permissions(path.as_path(), Permissions::from_mode(0o600))
 }
 
 trait Versioned {

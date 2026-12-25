@@ -29,6 +29,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "rustc": {
+          "description": "编译用的 `rustc --version`；编译时问不到就没有",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "version": {
           "type": "string"
         }
@@ -321,7 +328,7 @@
         },
         {
           "const": "busy",
-          "description": "已经有一项测试在跑",
+          "description": "已经有一项测试在跑，或者请求太频繁",
           "type": "string"
         },
         {
@@ -1057,7 +1064,7 @@
           "properties": {
             "megapixels": {
               "default": 24,
-              "description": "百万像素，1～100",
+              "description": "百万像素，1～60",
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
