@@ -164,7 +164,7 @@ fn relink(p: &Project, to: &Path) -> RelinkReport {
     let mut last = (0, 0);
     let r = p.relink_folder(&SourcePath::new(to), &CancelToken::new(), &mut |done, total| last = (done, total));
     let r = r.unwrap();
-    assert_eq!(last, (r.total, r.total), "进度走到头");
+    assert!(last.0 == last.1 && last.1 >= r.total, "进度走到头：{last:?}");
     r
 }
 
@@ -235,6 +235,51 @@ fn 整批重新关联_内容变了的和不见了的分开说() {
     check(&p);
     assert_eq!(p.location(), LocationState::Online);
     assert_eq!(snapshot(&new), before, "只读新文件夹");
+}
+
+/// 照片来自两个文件夹：一个在暂时断开的共享目录上，一个改了名。重新关联改了名的那个，另一个里的一点都不能动
+#[test]
+fn 重新关联时_别的文件夹里离线的照片一点都不变() {
+    let b = Bed::new("relink-others");
+    let (nas, two) = (b.folder("NAS/甲"), b.folder("乙"));
+    let mut files = Vec::new();
+    for (i, f) in
+        [nas.join("IMG_1.JPG"), nas.join("IMG_2.JPG"), two.join("IMG_1.JPG"), two.join("IMG_3.JPG")].iter().enumerate()
+    {
+        std::fs::write(f, bytes(i as u64 + 1, 3000)).unwrap();
+        files.push(SourcePath::new(f));
+    }
+    let p = b.lib.open_photos(&files).unwrap();
+    scan(&p);
+    let on_nas = |path: &str| path.contains("NAS");
+    let others = || {
+        let file = p.project_file();
+        let photos: Vec<_> = file.photos.iter().filter(|x| on_nas(&x.path)).cloned().collect();
+        let ids: Vec<String> = photos.iter().map(|x| x.id.clone()).collect();
+        let sources: Vec<_> = file.sources.iter().filter(|s| on_nas(&s.path)).map(|s| s.path.clone()).collect();
+        let status: Vec<_> = p.describe(&ids).into_iter().map(|v| (v.status, v.status_reason)).collect();
+        (photos, sources, status)
+    };
+    edit(&p, &others().0[0].id, 0.3);
+
+    b.faults.add_rule(offline());
+    let moved = b.dir.path().join("乙改名");
+    std::fs::rename(&two, &moved).unwrap();
+    scan(&p);
+    p.check_locations();
+    let before = others();
+    assert_eq!(before.2, vec![(PhotoStatus::Offline, Some(ErrorKind::Offline)); 2]);
+    let r = relink(&p, &moved);
+    assert_eq!((r.total, r.matched, r.missing.len()), (2, 2, 0), "只说改了名的那个文件夹");
+    assert_eq!(others(), before, "路径、来源、状态都没动");
+    assert_eq!(p.location(), LocationState::Offline, "共享目录还断着");
+
+    b.faults.clear_rules();
+    assert!(p.check_locations(), "共享目录回来了");
+    scan(&p);
+    let v = views(&p);
+    assert!(v.len() == 4 && v.iter().all(|v| v.status == PhotoStatus::Ok), "{v:?}");
+    assert_eq!(p.location(), LocationState::Online);
 }
 
 #[test]

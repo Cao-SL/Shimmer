@@ -108,16 +108,17 @@ impl Shared {
         }
     }
 
-    /// 照片整批挪到了新文件夹：原来的位置不用再看了。
-    pub(super) fn moved_to(&self, dir: &Path) {
-        let before = {
+    /// 原来在 `from`（路径键）的照片整批挪到了新文件夹：原来的位置不用再看了。别的位置照旧。
+    pub(super) fn moved(&self, from: &str, to: &Path) {
+        let (before, state) = {
             let mut l = lock(&self.locations);
             let before = l.overall();
-            l.0 = HashMap::from([(path_key(dir), (dir.to_path_buf(), LocationState::Online))]);
-            before
+            l.0.remove(from);
+            l.0.insert(path_key(to), (to.to_path_buf(), LocationState::Online));
+            (before, l.overall())
         };
-        if before != LocationState::Online {
-            self.emit(ProjectEvent::Location { project_id: self.project_id.clone(), state: LocationState::Online });
+        if before != state {
+            self.emit(ProjectEvent::Location { project_id: self.project_id.clone(), state });
         }
     }
 }

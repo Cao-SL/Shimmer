@@ -1,6 +1,8 @@
 //! 整批重新关联（`IO-20261216-01` 第三段）：照片文件夹改了名、挪了地方或盘符变了，用户指出新的文件夹，按指纹自动配对。
 //!
-//! 哪些照片参加：项目的照片文件夹里的全部，加上别处现在找不到的（散图只有后一种）。每张这样找：
+//! 一次只换一个文件夹（**原来的文件夹**）。照片来自几个文件夹时（散图），各个文件夹分开配，配上最多的那个就是用户要换的；
+//! 别的文件夹里的照片哪怕现在离线，路径、来源、状态也一律不动：它们可能只是在一个暂时断开的共享目录上。
+//! 参加的是照片文件夹里的全部照片；散图是那个文件夹里现在找不到的。每张这样找：
 //! 1. 新文件夹里同名的文件（不分大小写），指纹认得出是同一张 → 配上；
 //! 2. 没有同名的、或同名的内容不一样：在剩下的文件里找大小和指纹都相同的（换过名字）→ 配上；
 //! 3. 有同名的但内容变了 → **不套用原来的修改**：新文件以后作为新照片出现，原来那一条留着，修改还在；
@@ -38,6 +40,17 @@ pub struct RelinkReport {
     /// 改了没有（一张都没配上时没有改）
     pub applied: bool,
 }
+
+/// 原来在同一个文件夹里、参加配对的照片。
+struct Group {
+    /// 原来的文件夹（[`path_key`]）
+    folder: String,
+    photos: Vec<PhotoEntry>,
+    all_offline: bool,
+}
+
+/// 这一组像不像用户要换的那个文件夹，大的更像：配上了没有、是不是别的文件夹、是不是都离线、配上几张。
+type Rank = (bool, bool, bool, usize);
 
 struct Found {
     path: PathBuf,
@@ -79,13 +92,13 @@ fn list(fs: &Fs, dir: &SourcePath, cancel: &CancelToken) -> Result<Vec<Found>, I
     }
 }
 
-/// 给每张照片找新位置，见模块说明。`progress` 收到（核对过的张数，总数）。
+/// 给每张照片找新位置，见模块说明。`progress` 收到核对过的张数。
 fn pair_up(
     fs: &Fs,
     photos: &[PhotoEntry],
     found: &[Found],
     cancel: &CancelToken,
-    progress: &mut dyn FnMut(usize, usize),
+    progress: &mut dyn FnMut(usize),
 ) -> Result<Vec<Outcome>, IoError> {
     let opts = || Opts::default().cancel(cancel);
     let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
@@ -95,7 +108,7 @@ fn pair_up(
     let mut used: HashSet<usize> = HashSet::new();
     let mut out = Vec::with_capacity(photos.len());
     for (n, p) in photos.iter().enumerate() {
-        progress(n, photos.len());
+        progress(n);
         let old = Path::new(&p.path);
         let mut result = Outcome::Missing;
         // 只差大小写的同名文件里，写法完全相同的先看
@@ -162,11 +175,38 @@ fn pair_up(
             }
         }
     }
-    progress(photos.len(), photos.len());
     Ok(out)
 }
 
+fn parent_key(p: &PhotoEntry) -> String {
+    Path::new(&p.path).parent().map(path_key).unwrap_or_default()
+}
+
 impl Project {
+    /// 可能要重新关联的照片，按现在记着的文件夹分开。
+    fn groups(&self) -> Vec<Group> {
+        self.with_state(|st| {
+            let sources = st.file.sources.iter().filter(|s| s.kind == PhotoSourceKind::Folder);
+            let folders: HashSet<String> = sources.map(|s| path_key(Path::new(&s.path))).collect();
+            let mut at: HashMap<String, usize> = HashMap::new();
+            let mut groups: Vec<Group> = Vec::new();
+            for p in &st.file.photos {
+                let folder = parent_key(p);
+                let offline = matches!(st.status.get(&p.id), Some((PhotoStatus::Offline, _)));
+                if !offline && !folders.contains(&folder) {
+                    continue;
+                }
+                let i = *at.entry(folder.clone()).or_insert_with(|| {
+                    groups.push(Group { folder, photos: Vec::new(), all_offline: true });
+                    groups.len() - 1
+                });
+                groups[i].all_offline &= offline;
+                groups[i].photos.push(p.clone());
+            }
+            groups
+        })
+    }
+
     /// 整批重新关联到 `folder`，见模块说明（阻塞，在后台线程里调）。改完之后请重新扫描一遍：
     /// 新文件夹里多出来的照片由扫描加进来。
     pub fn relink_folder(
@@ -183,17 +223,26 @@ impl Project {
         if meta.kind != crate::FileKind::Dir || is_package(folder.as_path()) || fs.is_owned(folder.as_path()) {
             return Err(ProjectError::new(ProjectErrorCode::InvalidValue, "这不是照片文件夹"));
         }
-        let old_folders: HashSet<String> = self.with_state(|st| {
-            let folders = st.file.sources.iter().filter(|s| s.kind == PhotoSourceKind::Folder);
-            folders.map(|s| path_key(Path::new(&s.path))).collect()
-        });
-        let parent_key = |p: &PhotoEntry| Path::new(&p.path).parent().map(path_key).unwrap_or_default();
-        let photos: Vec<PhotoEntry> = self.with_state(|st| {
-            let offline = |p: &PhotoEntry| matches!(st.status.get(&p.id), Some((PhotoStatus::Offline, _)));
-            st.file.photos.iter().filter(|p| old_folders.contains(&parent_key(p)) || offline(p)).cloned().collect()
-        });
+        let groups = self.groups();
         let found = list(fs, folder, cancel).map_err(io)?;
-        let outcomes = pair_up(fs, &photos, &found, cancel, progress).map_err(io)?;
+        let to = path_key(folder.as_path());
+        let all = groups.iter().map(|g| g.photos.len()).sum();
+        let mut done = 0;
+        let mut best: Option<(Rank, Group, Vec<Outcome>)> = None;
+        for g in groups {
+            let outcomes = pair_up(fs, &g.photos, &found, cancel, &mut |n| progress(done + n, all)).map_err(io)?;
+            done += g.photos.len();
+            let matched = outcomes.iter().filter(|o| matches!(o, Outcome::Matched { .. })).count();
+            // 本来就在新文件夹里的、现在好好的，不是用户要换的那个
+            let rank = (matched > 0, g.folder != to, g.all_offline, matched);
+            if best.as_ref().is_none_or(|(r, ..)| rank > *r) {
+                best = Some((rank, g, outcomes));
+            }
+        }
+        progress(all, all);
+        let Some((_, Group { folder: from, photos, .. }, outcomes)) = best else {
+            return Ok(RelinkReport::default());
+        };
 
         let mut report = RelinkReport { total: photos.len(), ..RelinkReport::default() };
         for (p, o) in photos.iter().zip(&outcomes) {
@@ -208,7 +257,7 @@ impl Project {
         if report.matched == 0 {
             return Ok(report);
         }
-        self.apply(folder, &old_folders, &photos, outcomes)?;
+        self.apply(folder, &from, &photos, outcomes)?;
         report.applied = true;
         log::info!(
             "重新关联：{} 张里配上 {}，内容变了 {}，没找到 {}，读不了 {}",
@@ -224,7 +273,7 @@ impl Project {
     fn apply(
         &self,
         folder: &SourcePath,
-        old_folders: &HashSet<String>,
+        from: &str,
         photos: &[PhotoEntry],
         outcomes: Vec<Outcome>,
     ) -> Result<(), ProjectError> {
@@ -270,7 +319,7 @@ impl Project {
             let mut seen = HashSet::new();
             for s in &mut st.file.sources {
                 let key = path_key(Path::new(&s.path));
-                if s.kind == PhotoSourceKind::Folder && old_folders.contains(&key) {
+                if s.kind == PhotoSourceKind::Folder && key == from {
                     s.path = text(folder.as_path());
                 } else if let Some(to) = renamed.get(&key) {
                     s.path = to.clone();
@@ -289,7 +338,7 @@ impl Project {
             sh.set_statuses(st, gone, PhotoStatus::Offline, Some(ErrorKind::NotFound));
             Ok(())
         })?;
-        sh.moved_to(folder.as_path());
+        sh.moved(from, folder.as_path());
         Ok(())
     }
 }
