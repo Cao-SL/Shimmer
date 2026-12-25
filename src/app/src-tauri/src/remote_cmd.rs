@@ -345,7 +345,7 @@ mod tests {
         assert!(last_lines(&big.repeat(1000), 2000, &[]).iter().map(String::len).sum::<usize>() <= MAX_LOG_BYTES);
     }
 
-    /// 测试版的标识常量确实进了程序（发布版的特征搜索靠它们，见 tools/dev/check-release-clean.ps1）
+    /// 在 Git 检出里编译时，提交号是完整的 40 位；没有 Git 时没有这一项
     #[test]
     fn 编译时记下了提交号() {
         if let Some(c) = option_env!("SHIMMER_COMMIT") {

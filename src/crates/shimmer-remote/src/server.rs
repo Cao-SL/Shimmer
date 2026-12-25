@@ -473,7 +473,8 @@ impl Connection<'_> {
         let Ok(head) = serde_json::from_slice::<Head>(&hello_bytes) else {
             return reject(self.shared, Event::ConnectRejected, Some(ErrorCode::BadMessage));
         };
-        if head.magic != MAGIC {
+        // black_box：不让编译器把这个短字符串拆成几个立即数，否则在程序文件里搜不到它，发布版的检查就失去意义
+        if head.magic != std::hint::black_box(MAGIC) {
             return reject(self.shared, Event::ConnectRejected, Some(ErrorCode::BadMessage));
         }
         if !head.version.compatible(VERSION) {

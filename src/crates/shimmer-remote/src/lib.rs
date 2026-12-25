@@ -1,7 +1,7 @@
 //! 远程调试通道（`ARCH-20261216-02`）：协议、配对和加密、服务端和客户端库。
 //!
 //! **只在测试版里用**：应用外壳把本包当成可选依赖，打开编译开关 `remote-debug` 才带上；发布版的程序文件里
-//! 搜不到 [`proto::MAGIC`]（`tools/dev/check-release-clean.ps1` 检查）。
+//! 搜不到 [`proto::MAGIC`]（`tools/dev/check-release-clean.mjs` 检查）。
 //!
 //! - [`proto`]：协议 1.0 的全部类型和命令表，本仓库里唯一的一份。契约见 `docs/03-规范/契约/远程调试协议.md`。
 //! - [`crypto`]：配对（OPAQUE）、连接密钥（X25519 + HKDF-SHA256）、报文加密（ChaCha20-Poly1305）。
