@@ -9,7 +9,7 @@
   - 本机文件路径：盘符路径（C:\…、D:/…）、网络共享（\\主机\…）、各系统的用户目录，里面常有用户名和照片名；
   - 每个文件不超过 1 MiB（与 shimmer-platform/src/logging.rs 的 MAX_FILE_BYTES 相同），最多两个文件（当前和上一个）。
   加 -AuditDir 时同样检查测试版的审计日志 audit*.jsonl（ARCH-20261216-02）：另查配对码样式（8 位数字），
-  客户端编号（32 个十六进制字符，不是密钥）除外；大小上限见 shimmer-remote/src/audit.rs。
+  客户端编号（32 个十六进制字符，不是密钥）和代替路径的短哈希（# 加 8 位，可能碰巧全是数字）除外；大小上限见 shimmer-remote/src/audit.rs。
   两种日志都查这台电脑的用户名和计算机名。
 .EXAMPLE
   powershell -File tools\dev\check-log.ps1 -LogDir .tmp\<ChangeId>\<RunId>\data\logs
@@ -44,7 +44,7 @@ if ($AuditDir) {
     $audit = @(Get-ChildItem $AuditDir -File -Filter 'audit*.jsonl')
     if (-not $audit) { Write-Host '目录里没有审计日志'; exit 1 }
     $files += $audit
-    $patterns['配对码样式'] = '(?<![0-9A-Za-z])\d{4} ?\d{4}(?![0-9A-Za-z])'
+    $patterns['配对码样式'] = '(?<![#0-9A-Za-z])\d{4} ?\d{4}(?![0-9A-Za-z])'
 }
 $lines = 0
 foreach ($f in $files) {
