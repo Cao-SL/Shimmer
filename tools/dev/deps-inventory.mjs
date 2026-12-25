@@ -88,6 +88,10 @@ function cargoMetadata(target) {
   return JSON.parse(out)
 }
 
+// ARCH-20261216-02：只有测试版（编译开关 remote-debug）和它的命令行工具用到的包，清单里标出来，发布版里没有它们。
+// cargo metadata 按默认配置解析，外壳到这几个包的可选依赖不在图里；它们自己是工作区成员，所以依赖都查得到。
+const TEST_EDITION_ROOTS = new Set(['shimmer-remote', 'shimmer-selftest', 'shimmer-remote-cli'])
+
 function rustDeps() {
   const all = new Map()
   const direct = new Set()
@@ -95,6 +99,9 @@ function rustDeps() {
     const meta = cargoMetadata(target)
     const members = new Set(meta.workspace_members)
     const byId = new Map(meta.packages.map((p) => [p.id, p]))
+    const nodes = new Map(meta.resolve.nodes.map((n) => [n.id, n]))
+    const release = new Set(meta.workspace_members.filter((id) => !TEST_EDITION_ROOTS.has(byId.get(id).name)))
+    for (const id of release) for (const d of nodes.get(id).deps) release.add(d.pkg)
     for (const node of meta.resolve.nodes) {
       const p = byId.get(node.id)
       if (members.has(node.id)) {
@@ -104,6 +111,7 @@ function rustDeps() {
       const key = `${p.name}@${p.version}`
       const entry = all.get(key) ?? { name: p.name, version: p.version, license: p.license ?? (p.license_file ? `见 ${p.license_file}` : ''), targets: new Set() }
       entry.targets.add(target === RUST_TARGETS[0] ? 'Windows' : 'macOS')
+      entry.release ||= release.has(node.id)
       all.set(key, entry)
     }
   }
@@ -248,9 +256,9 @@ function render(rust, npm) {
   return [
     BEGIN,
     '',
-    `### Rust 依赖（${rust.packages.length} 个，含编译工具和测试用的包）`,
+    `### Rust 依赖（${rust.packages.length} 个，含编译工具和测试用的包；其中 ${rust.packages.filter((p) => !p.release).length} 个标了"测试版"的不在发布版里）`,
     '',
-    ...table(rust.packages, ['平台', (r) => [...r.targets].sort((a, b) => b.localeCompare(a)).join('、')]),
+    ...table(rust.packages, ['平台', (r) => [...r.targets].sort((a, b) => b.localeCompare(a)).join('、') + (r.release ? '' : '（测试版）')]),
     '',
     `### 界面依赖：随产品发布（${prod.length} 个）`,
     '',

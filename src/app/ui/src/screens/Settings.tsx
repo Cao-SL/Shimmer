@@ -1,12 +1,16 @@
 // 设置页（UI-02 2.1）：语言、外观、项目存放位置、缓存大小和清理；快捷键一览；关于。
 // 0.1 没有 AI 设置。开发版多一个"开发者"分组，进状态展示页和预览测试页。
-import { useState } from 'react'
+import { Suspense, lazy, useState } from 'react'
 import type { Appearance, LanguagePref } from '../model/settings.ts'
 import type { AppInfo } from '../platform.ts'
 import { SHORTCUTS, shortcutText } from '../shortcuts.ts'
 import { formatBytes } from '../ui/bytes.ts'
 import { Banner, Button, Dialog, Segmented, Select } from '../ui/controls.tsx'
 import { useApp, useServices } from '../ui/context.tsx'
+
+// ARCH-20261216-02：测试版才有的"远程调试"一节和"测试版"字样
+const RemotePanel = __REMOTE_DEBUG__ ? lazy(() => import('../remote/index.tsx').then((m) => ({ default: m.RemotePanel }))) : null
+const Edition = __REMOTE_DEBUG__ ? lazy(() => import('../remote/index.tsx').then((m) => ({ default: m.Edition }))) : null
 
 export function SettingsScreen({ info }: { info: AppInfo | null }) {
   const { app, t, mac, locale } = useServices()
@@ -126,12 +130,23 @@ export function SettingsScreen({ info }: { info: AppInfo | null }) {
               <div className="srow-text">
                 <b>{t('app.title')}</b>
                 <span className="hint">{t('settings.aboutHint')}</span>
+                {Edition && (
+                  <Suspense fallback={null}>
+                    <Edition />
+                  </Suspense>
+                )}
               </div>
               <div className="srow-control">
                 <span className="srow-value num">{info?.version ?? t('settings.devVersion')}</span>
               </div>
             </div>
           </div>
+
+          {RemotePanel && (
+            <Suspense fallback={null}>
+              <RemotePanel />
+            </Suspense>
+          )}
 
           {showDev && (
             <div className="panel">

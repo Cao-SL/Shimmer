@@ -11,8 +11,10 @@
 //   tools     第二批调色工具：曲线、HSL、颜色分级、校准、黑白、颗粒的截图和文字检查；鼠标和键盘各操作一遍，撤销各是一步（CORE-20261225-02）
 //   perf      一万张照片的网格滚动：单元格数量、帧时间、内存（V8）
 //   mock      样稿 prototypes/ui-mock/index.html 的同尺寸截图，和正式界面并排的对照页 compare.html
+//   remote    测试版的远程调试界面：设置里的"开发者"一节、顶部标识，截图和文字检查，点标识能关掉（ARCH-20261216-02）。
+//             要点名才跑（--tasks remote），用的是 dist-remote，先设 SHIMMER_REMOTE_DEBUG=1 构建；不和其他任务混跑
 // 不下载浏览器，也不访问网络：页面由本脚本在 127.0.0.1 上提供，找不到浏览器就报错退出。
-// 用法：node tools/dev/ui-browser.mjs --out .tmp/<ChangeId>/<RunId> [--tasks shots,text,keyboard,editor,tools,export,perf,mock] [--rounds 3] [--browser <exe>]
+// 用法：node tools/dev/ui-browser.mjs --out .tmp/<ChangeId>/<RunId> [--tasks shots,text,keyboard,editor,tools,export,perf,mock | remote] [--rounds 3] [--browser <exe>]
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -21,7 +23,6 @@ import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
-const DIST = path.join(ROOT, 'src', 'app', 'ui', 'dist')
 const MOCK = path.join(ROOT, 'prototypes', 'ui-mock', 'index.html')
 const ALL_TASKS = ['shots', 'text', 'keyboard', 'editor', 'tools', 'export', 'perf', 'mock']
 
@@ -38,7 +39,9 @@ if (!outArg) {
 }
 const OUT = path.resolve(outArg)
 const tasks = (opt('tasks', ALL_TASKS.join(',')) ?? '').split(',').filter(Boolean)
-for (const t of tasks) if (!ALL_TASKS.includes(t)) throw new Error(`不认识的任务 ${t}`)
+const REMOTE = tasks.length === 1 && tasks[0] === 'remote'
+const DIST = path.join(ROOT, 'src', 'app', 'ui', REMOTE ? 'dist-remote' : 'dist')
+for (const t of tasks) if (!REMOTE && !ALL_TASKS.includes(t)) throw new Error(`不认识的任务 ${t}`)
 // perf 滚几轮：每轮从顶滚到底再滚回，停一会儿，强制垃圾回收后量一次内存
 const ROUNDS = Math.max(1, Math.floor(Number(opt('rounds', '3'))) || 3)
 
@@ -1045,6 +1048,43 @@ async function taskExport(page, report) {
   report.export = { steps, audits, invisibleFocus: invisible, pass: steps.length === 8 && steps.every((s) => s.pass) && audits.length === 0 && invisible.length === 0 }
 }
 
+async function taskRemote(page, report) {
+  const dir = path.join(OUT, 'remote')
+  await mkdir(dir, { recursive: true })
+  const audits = []
+  const problems = []
+  const click = (text) => page.eval(`(() => { const b = [...document.querySelectorAll('.settings button, .remote-bar')].find((b) => ${JSON.stringify(text)}.includes(b.textContent.trim()) || ${JSON.stringify(text)}.includes(b.getAttribute('aria-label'))); if (!b) throw new Error('没有这个按钮'); b.click(); return true })()`)
+  for (const [w, h] of [[1280, 800], [900, 700]])
+    for (const lang of ['zh-CN', 'en'])
+      for (const theme of THEMES) {
+        await page.viewport(w, h)
+        await page.fresh('#/settings', { lang, theme })
+        const view = async (name) => {
+          await sleep(300)
+          await page.eval("document.querySelector('.remote-audit, .remote-code, .remote-port')?.closest('.panel').scrollIntoView({ block: 'start' }), true")
+          await page.shot(path.join(dir, `${name}-${lang}-${theme}-${w}.png`))
+          const a = await page.eval(TEXT_AUDIT)
+          if (lang === 'zh-CN') a.cjk = []
+          audits.push({ page: name, lang, theme, width: w, ...a })
+        }
+        if (await page.eval("!!document.querySelector('.remote-bar')")) problems.push('没打开时就有标识')
+        await view('off')
+        await click(['允许远程调试', 'Allow remote debugging'])
+        await page.waitFor("!!document.querySelector('.remote-bar') && !!document.querySelector('.remote-code')", 5000, '打开后有标识和配对码')
+        await click(['查看', 'Show'])
+        await page.waitFor("!!document.querySelector('.remote-audit')", 5000, '审计日志')
+        await view('on')
+        // 标识在别的页面也在，点一下就关
+        await page.eval("location.hash = '#/', true")
+        await sleep(300)
+        await page.shot(path.join(dir, `bar-${lang}-${theme}-${w}.png`))
+        await page.eval("document.querySelector('.remote-bar').click(), true")
+        await page.waitFor("!document.querySelector('.remote-bar')", 5000, '点标识后关闭')
+      }
+  const bad = audits.flatMap((a) => [...a.cjk, ...a.overflow].map((o) => ({ page: a.page, lang: a.lang, width: a.width, ...o })))
+  report.remote = { screens: audits.length, problems, text: bad, pass: !problems.length && !bad.length }
+}
+
 async function taskPerf(page, report) {
   await page.viewport(1600, 1000)
   await page.fresh('#/grid/p-family', { lang: 'zh-CN', theme: 'dark' })
@@ -1402,6 +1442,7 @@ try {
   if (tasks.includes('editor')) await taskEditor(page, report, errors)
   if (tasks.includes('tools')) await taskTools(page, report)
   if (tasks.includes('export')) await taskExport(page, report)
+  if (REMOTE) await taskRemote(page, report)
   if (tasks.includes('perf')) await taskPerf(page, report)
   if (tasks.includes('mock')) await taskMock(page, report)
 } finally {
@@ -1414,6 +1455,6 @@ try {
   await sleep(500)
   await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }).catch(() => {})
 }
-const failed = [report.text && !report.text.pass && 'text', report.keyboard && !report.keyboard.pass && 'keyboard', report.folders && !report.folders.pass && 'folders', report.home && !report.home.pass && 'home', report.unsaved && !report.unsaved.pass && 'unsaved', report.editor && !report.editor.pass && 'editor', report.tools && !report.tools.pass && 'tools', report.export && !report.export.pass && 'export', errors.length && 'page-errors'].filter(Boolean)
-console.log(JSON.stringify({ out: OUT, text: report.text?.pass, cjk: report.text?.cjkResidue.length, overflow: report.text?.overflow.length, keyboard: report.keyboard?.pass, folders: report.folders?.pass, home: report.home?.pass, unsaved: report.unsaved?.pass, editor: report.editor?.pass, tools: report.tools?.pass, export: report.export?.pass, idle: report.perf?.idle, perf: report.perf?.passes?.map((p) => ({ p95: p.p95, cells: p.maxCells, heap: p.after.heapMB })), uiOnly: report.perf?.uiOnly?.map((p) => ({ p50: p.p50, p95: p.p95, worst: p.worst })), pageErrors: errors.length }, null, 1))
+const failed = [report.text && !report.text.pass && 'text', report.keyboard && !report.keyboard.pass && 'keyboard', report.folders && !report.folders.pass && 'folders', report.home && !report.home.pass && 'home', report.unsaved && !report.unsaved.pass && 'unsaved', report.editor && !report.editor.pass && 'editor', report.tools && !report.tools.pass && 'tools', report.export && !report.export.pass && 'export', report.remote && !report.remote.pass && 'remote', errors.length && 'page-errors'].filter(Boolean)
+console.log(JSON.stringify({ out: OUT, text: report.text?.pass, cjk: report.text?.cjkResidue.length, overflow: report.text?.overflow.length, keyboard: report.keyboard?.pass, folders: report.folders?.pass, home: report.home?.pass, unsaved: report.unsaved?.pass, editor: report.editor?.pass, tools: report.tools?.pass, export: report.export?.pass, remote: report.remote?.pass, idle: report.perf?.idle, perf: report.perf?.passes?.map((p) => ({ p95: p.p95, cells: p.maxCells, heap: p.after.heapMB })), uiOnly: report.perf?.uiOnly?.map((p) => ({ p50: p.p50, p95: p.p95, worst: p.worst })), pageErrors: errors.length }, null, 1))
 process.exit(failed.length ? 1 : 0)

@@ -1,0 +1,68 @@
+/* 远程调试（只在测试版）：顶部标识、配对码、审计日志。只用设计 token */
+.remote-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex: none;
+  width: 100%;
+  min-height: var(--size-control);
+  padding: 0 var(--space-4);
+  border: 0;
+  border-bottom: var(--border-width) solid var(--color-border-subtle);
+  background: var(--color-danger-soft);
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  text-align: left;
+}
+
+.remote-bar b {
+  font-weight: var(--weight-semibold);
+}
+
+.remote-bar-action {
+  margin-left: auto;
+  text-decoration: underline;
+}
+
+.remote-code {
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  user-select: text;
+}
+
+.remote-port {
+  width: calc(var(--size-control) * 3);
+  height: var(--size-control);
+  padding: 0 var(--space-2);
+  border: var(--border-width) solid var(--color-border-control);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-panel);
+  color: var(--color-text-primary);
+  text-align: right;
+}
+
+.remote-addresses {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  user-select: text;
+}
+
+.remote-audit {
+  max-height: calc(var(--size-card-min) * 2);
+  overflow: auto;
+  border-top: var(--border-width) solid var(--color-border-subtle);
+  padding: var(--space-2) var(--space-4) var(--space-3);
+  font-size: var(--text-xs);
+}
+
+.remote-audit table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.remote-audit td {
+  padding: var(--space-1) var(--space-2) var(--space-1) 0;
+  text-align: left;
+  vertical-align: top;
+}
