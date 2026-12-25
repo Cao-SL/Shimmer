@@ -135,7 +135,7 @@
   "relink.none": "No photos matched",
   "relink.noneBody": "None of the original photos are in this folder, so nothing was changed. Try another folder.",
   "relink.matched": "Matched {n} of {total} photos, with their edits.",
-  "relink.changed": "Contents changed, so the old edits were not applied ({n})",
+  "relink.changed": "Contents changed, so the old edits don’t apply ({n})",
   "relink.missing": "Not found ({n}); their edits are kept",
   "relink.unreadable": "Can’t be read right now, so not checked ({n})",
   "relink.more": "and {n} more",

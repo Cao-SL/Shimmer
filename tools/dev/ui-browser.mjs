@@ -182,7 +182,12 @@ class Page {
     await this.goto(`${this.base}/?run=${++this.n}#/`)
     await this.waitFor('window.__shimmer?.app.state.ready === true')
     await this.eval(`window.__shimmer.app.updateSettings({ language: ${JSON.stringify(lang)}, appearance: ${JSON.stringify(theme)} }), true`)
-    await this.eval(`location.hash = ${JSON.stringify(hash)}, true`)
+    // 机器忙时，改了地址、hashchange 还没到，界面自己的一次更新会按旧页面把地址写回首页（只有从外面改地址才会碰上）：再改一次
+    for (let i = 0; i < 20; i++) {
+      await this.eval(`location.hash = ${JSON.stringify(hash)}, true`)
+      await sleep(50)
+      if (hash === '#/' || (await this.eval('location.hash')) !== '#/') break
+    }
     await this.settle()
   }
   async settle() {

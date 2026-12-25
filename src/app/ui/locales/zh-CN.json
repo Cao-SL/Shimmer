@@ -135,7 +135,7 @@
   "relink.none": "没有配上任何照片",
   "relink.noneBody": "这个文件夹里没有原来的照片，什么都没有改。换一个文件夹试试。",
   "relink.matched": "{total} 张里配上了 {n} 张，修改都接上了。",
-  "relink.changed": "内容变了，没有套用原来的修改（{n} 张）",
+  "relink.changed": "内容变了，不套用原来的修改（{n} 张）",
   "relink.missing": "没找到（{n} 张），原来的修改会留着",
   "relink.unreadable": "现在读不了，没法核对（{n} 张）",
   "relink.more": "还有 {n} 张",
