@@ -1,6 +1,6 @@
 {
   "format": "shimmer.registry",
-  "formatVersion": "1.0",
+  "formatVersion": "1.1",
   "operations": [
     {
       "type": "adjust.whiteBalance",
@@ -58,6 +58,174 @@
             "max": 150.0,
             "softMin": -150.0,
             "softMax": 150.0,
+            "default": 0.0,
+            "step": 1.0
+          }
+        }
+      ],
+      "implemented": false
+    },
+    {
+      "type": "adjust.calibration",
+      "opVersion": 1,
+      "layerKinds": [
+        "adjustment"
+      ],
+      "order": 15,
+      "localizable": true,
+      "target": "none",
+      "name": {
+        "zh": "原色校准",
+        "en": "Calibration"
+      },
+      "description": {
+        "zh": "调整红、绿、蓝三原色的位置，修正相机的整体偏色或做整体风格；灰色不变",
+        "en": "Shifts the red, green and blue primaries to correct a camera's colour or set an overall look; greys stay neutral"
+      },
+      "params": [
+        {
+          "name": "shadowTint",
+          "label": {
+            "zh": "阴影色调",
+            "en": "Shadow tint"
+          },
+          "description": {
+            "zh": "只调最暗处的偏色，负值偏绿，正值偏品红",
+            "en": "Tints the darkest areas only; negative is greener, positive more magenta"
+          },
+          "value": {
+            "type": "number",
+            "unit": "none",
+            "min": -100.0,
+            "max": 100.0,
+            "softMin": -100.0,
+            "softMax": 100.0,
+            "default": 0.0,
+            "step": 1.0
+          }
+        },
+        {
+          "name": "redHue",
+          "label": {
+            "zh": "红原色色相",
+            "en": "Red hue"
+          },
+          "description": {
+            "zh": "整张图里红色成分的色相，负值偏洋红，正值偏黄；灰色不变",
+            "en": "Hue of the red component everywhere; negative towards magenta, positive towards yellow; greys stay neutral"
+          },
+          "value": {
+            "type": "number",
+            "unit": "none",
+            "min": -100.0,
+            "max": 100.0,
+            "softMin": -100.0,
+            "softMax": 100.0,
+            "default": 0.0,
+            "step": 1.0
+          }
+        },
+        {
+          "name": "redSaturation",
+          "label": {
+            "zh": "红原色饱和度",
+            "en": "Red saturation"
+          },
+          "description": {
+            "zh": "整张图里红色成分的浓淡；灰色不变",
+            "en": "Strength of the red component everywhere; greys stay neutral"
+          },
+          "value": {
+            "type": "number",
+            "unit": "none",
+            "min": -100.0,
+            "max": 100.0,
+            "softMin": -100.0,
+            "softMax": 100.0,
+            "default": 0.0,
+            "step": 1.0
+          }
+        },
+        {
+          "name": "greenHue",
+          "label": {
+            "zh": "绿原色色相",
+            "en": "Green hue"
+          },
+          "description": {
+            "zh": "整张图里绿色成分的色相，负值偏黄，正值偏青；灰色不变",
+            "en": "Hue of the green component everywhere; negative towards yellow, positive towards cyan; greys stay neutral"
+          },
+          "value": {
+            "type": "number",
+            "unit": "none",
+            "min": -100.0,
+            "max": 100.0,
+            "softMin": -100.0,
+            "softMax": 100.0,
+            "default": 0.0,
+            "step": 1.0
+          }
+        },
+        {
+          "name": "greenSaturation",
+          "label": {
+            "zh": "绿原色饱和度",
+            "en": "Green saturation"
+          },
+          "description": {
+            "zh": "整张图里绿色成分的浓淡；灰色不变",
+            "en": "Strength of the green component everywhere; greys stay neutral"
+          },
+          "value": {
+            "type": "number",
+            "unit": "none",
+            "min": -100.0,
+            "max": 100.0,
+            "softMin": -100.0,
+            "softMax": 100.0,
+            "default": 0.0,
+            "step": 1.0
+          }
+        },
+        {
+          "name": "blueHue",
+          "label": {
+            "zh": "蓝原色色相",
+            "en": "Blue hue"
+          },
+          "description": {
+            "zh": "整张图里蓝色成分的色相，负值偏青，正值偏洋红；灰色不变",
+            "en": "Hue of the blue component everywhere; negative towards cyan, positive towards magenta; greys stay neutral"
+          },
+          "value": {
+            "type": "number",
+            "unit": "none",
+            "min": -100.0,
+            "max": 100.0,
+            "softMin": -100.0,
+            "softMax": 100.0,
+            "default": 0.0,
+            "step": 1.0
+          }
+        },
+        {
+          "name": "blueSaturation",
+          "label": {
+            "zh": "蓝原色饱和度",
+            "en": "Blue saturation"
+          },
+          "description": {
+            "zh": "整张图里蓝色成分的浓淡；灰色不变",
+            "en": "Strength of the blue component everywhere; greys stay neutral"
+          },
+          "value": {
+            "type": "number",
+            "unit": "none",
+            "min": -100.0,
+            "max": 100.0,
+            "softMin": -100.0,
+            "softMax": 100.0,
             "default": 0.0,
             "step": 1.0
           }
@@ -922,6 +1090,216 @@
       "implemented": false
     },
     {
+      "type": "adjust.blackWhite",
+      "opVersion": 1,
+      "layerKinds": [
+        "adjustment"
+      ],
+      "order": 55,
+      "localizable": true,
+      "target": "none",
+      "name": {
+        "zh": "黑白",
+        "en": "Black & white"
+      },
+      "description": {
+        "zh": "转成黑白，并按原来的颜色分别调明暗；之后的颜色分级仍可以给黑白照片染色",
+        "en": "Converts to black and white with per-colour brightness; color grading afterwards can still tone the result"
+      },
+      "params": [
+        {
+          "name": "amount",
+          "label": {
+            "zh": "强度",
+            "en": "Amount"
+          },
+          "description": {
+            "zh": "0 是原来的彩色，100 是完全黑白，中间是半彩色",
+            "en": "0 keeps the original colours, 100 is fully black and white"
+          },
+          "value": {
+            "type": "number",
+            "unit": "none",
+            "min": 0.0,
+            "max": 100.0,
+            "softMin": 0.0,
+            "softMax": 100.0,
+            "default": 0.0,
+            "step": 1.0
+          }
+        },
+        {
+          "name": "red",
+          "label": {
+            "zh": "红色",
+            "en": "Red"
+          },
+          "description": {
+            "zh": "转成黑白时红色一带的明暗，负值变暗，正值变亮；强度为 0 时不起作用",
+            "en": "How bright red tones become in black and white; has no effect while the amount is 0"
+          },
+          "value": {
+            "type": "number",
+            "unit": "none",
+            "min": -100.0,
+            "max": 100.0,
+            "softMin": -100.0,
+            "softMax": 100.0,
+            "default": 0.0,
+            "step": 1.0
+          }
+        },
+        {
+          "name": "orange",
+          "label": {
+            "zh": "橙色",
+            "en": "Orange"
+          },
+          "description": {
+            "zh": "转成黑白时橙色一带的明暗，负值变暗，正值变亮；强度为 0 时不起作用",
+            "en": "How bright orange tones become in black and white; has no effect while the amount is 0"
+          },
+          "value": {
+            "type": "number",
+            "unit": "none",
+            "min": -100.0,
+            "max": 100.0,
+            "softMin": -100.0,
+            "softMax": 100.0,
+            "default": 0.0,
+            "step": 1.0
+          }
+        },
+        {
+          "name": "yellow",
+          "label": {
+            "zh": "黄色",
+            "en": "Yellow"
+          },
+          "description": {
+            "zh": "转成黑白时黄色一带的明暗，负值变暗，正值变亮；强度为 0 时不起作用",
+            "en": "How bright yellow tones become in black and white; has no effect while the amount is 0"
+          },
+          "value": {
+            "type": "number",
+            "unit": "none",
+            "min": -100.0,
+            "max": 100.0,
+            "softMin": -100.0,
+            "softMax": 100.0,
+            "default": 0.0,
+            "step": 1.0
+          }
+        },
+        {
+          "name": "green",
+          "label": {
+            "zh": "绿色",
+            "en": "Green"
+          },
+          "description": {
+            "zh": "转成黑白时绿色一带的明暗，负值变暗，正值变亮；强度为 0 时不起作用",
+            "en": "How bright green tones become in black and white; has no effect while the amount is 0"
+          },
+          "value": {
+            "type": "number",
+            "unit": "none",
+            "min": -100.0,
+            "max": 100.0,
+            "softMin": -100.0,
+            "softMax": 100.0,
+            "default": 0.0,
+            "step": 1.0
+          }
+        },
+        {
+          "name": "aqua",
+          "label": {
+            "zh": "浅绿色",
+            "en": "Aqua"
+          },
+          "description": {
+            "zh": "转成黑白时浅绿色一带的明暗，负值变暗，正值变亮；强度为 0 时不起作用",
+            "en": "How bright aqua tones become in black and white; has no effect while the amount is 0"
+          },
+          "value": {
+            "type": "number",
+            "unit": "none",
+            "min": -100.0,
+            "max": 100.0,
+            "softMin": -100.0,
+            "softMax": 100.0,
+            "default": 0.0,
+            "step": 1.0
+          }
+        },
+        {
+          "name": "blue",
+          "label": {
+            "zh": "蓝色",
+            "en": "Blue"
+          },
+          "description": {
+            "zh": "转成黑白时蓝色一带的明暗，负值变暗，正值变亮；强度为 0 时不起作用",
+            "en": "How bright blue tones become in black and white; has no effect while the amount is 0"
+          },
+          "value": {
+            "type": "number",
+            "unit": "none",
+            "min": -100.0,
+            "max": 100.0,
+            "softMin": -100.0,
+            "softMax": 100.0,
+            "default": 0.0,
+            "step": 1.0
+          }
+        },
+        {
+          "name": "purple",
+          "label": {
+            "zh": "紫色",
+            "en": "Purple"
+          },
+          "description": {
+            "zh": "转成黑白时紫色一带的明暗，负值变暗，正值变亮；强度为 0 时不起作用",
+            "en": "How bright purple tones become in black and white; has no effect while the amount is 0"
+          },
+          "value": {
+            "type": "number",
+            "unit": "none",
+            "min": -100.0,
+            "max": 100.0,
+            "softMin": -100.0,
+            "softMax": 100.0,
+            "default": 0.0,
+            "step": 1.0
+          }
+        },
+        {
+          "name": "magenta",
+          "label": {
+            "zh": "洋红",
+            "en": "Magenta"
+          },
+          "description": {
+            "zh": "转成黑白时洋红一带的明暗，负值变暗，正值变亮；强度为 0 时不起作用",
+            "en": "How bright magenta tones become in black and white; has no effect while the amount is 0"
+          },
+          "value": {
+            "type": "number",
+            "unit": "none",
+            "min": -100.0,
+            "max": 100.0,
+            "softMin": -100.0,
+            "softMax": 100.0,
+            "default": 0.0,
+            "step": 1.0
+          }
+        }
+      ],
+      "implemented": false
+    },
+    {
       "type": "adjust.colorGrading",
       "opVersion": 1,
       "layerKinds": [
@@ -1431,6 +1809,90 @@
           "description": {
             "zh": "越高越多地保留毛孔等细节",
             "en": "Higher values keep more pores and fine texture"
+          },
+          "value": {
+            "type": "number",
+            "unit": "none",
+            "min": 0.0,
+            "max": 100.0,
+            "softMin": 0.0,
+            "softMax": 100.0,
+            "default": 50.0,
+            "step": 1.0
+          }
+        }
+      ],
+      "implemented": false
+    },
+    {
+      "type": "adjust.grain",
+      "opVersion": 1,
+      "layerKinds": [
+        "adjustment"
+      ],
+      "order": 90,
+      "localizable": true,
+      "target": "none",
+      "name": {
+        "zh": "颗粒",
+        "en": "Grain"
+      },
+      "description": {
+        "zh": "加胶片一样的颗粒。同一张照片、同样的参数，每次出来的颗粒都一样",
+        "en": "Adds film-like grain; the same photo and settings always give the same grain"
+      },
+      "params": [
+        {
+          "name": "amount",
+          "label": {
+            "zh": "数量",
+            "en": "Amount"
+          },
+          "description": {
+            "zh": "颗粒的明显程度，0 没有颗粒",
+            "en": "How visible the grain is; 0 adds none"
+          },
+          "value": {
+            "type": "number",
+            "unit": "none",
+            "min": 0.0,
+            "max": 100.0,
+            "softMin": 0.0,
+            "softMax": 100.0,
+            "default": 0.0,
+            "step": 1.0
+          }
+        },
+        {
+          "name": "size",
+          "label": {
+            "zh": "大小",
+            "en": "Size"
+          },
+          "description": {
+            "zh": "颗粒的粗细，按原图像素计",
+            "en": "Size of the grain, measured in source pixels"
+          },
+          "value": {
+            "type": "number",
+            "unit": "none",
+            "min": 0.0,
+            "max": 100.0,
+            "softMin": 0.0,
+            "softMax": 100.0,
+            "default": 25.0,
+            "step": 1.0
+          }
+        },
+        {
+          "name": "roughness",
+          "label": {
+            "zh": "粗糙度",
+            "en": "Roughness"
+          },
+          "description": {
+            "zh": "越高颗粒越不均匀",
+            "en": "Higher values make the grain more irregular"
           },
           "value": {
             "type": "number",

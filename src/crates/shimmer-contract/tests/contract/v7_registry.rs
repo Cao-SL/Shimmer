@@ -40,6 +40,8 @@ const GATED: &[(&str, &str, &[&str])] = &[
     ("adjust.detail", "sharpenRadius", &["sharpenAmount"]),
     ("adjust.detail", "sharpenDetail", &["sharpenAmount"]),
     ("adjust.skinSmooth", "texture", &["amount"]),
+    ("adjust.grain", "size", &["amount"]),
+    ("adjust.grain", "roughness", &["amount"]),
     (
         "adjust.colorGrading",
         "blending",

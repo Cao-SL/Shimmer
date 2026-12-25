@@ -1,4 +1,4 @@
-//! 操作登记表（契约"操作登记表" v1.0，计划 2.4 第 9～11 条）。
+//! 操作登记表（契约"操作登记表" v1.1，计划 2.4 第 9～11 条）。
 //!
 //! 每种操作在这里登记一次：类型名、版本、能放在哪种图层、图层内的处理顺序、中英文名称和说明、
 //! 每个参数的类型、单位、硬范围、建议范围、默认值、步长。校验、界面滑块、命令接口、导出给大模型的
@@ -16,7 +16,10 @@ use std::collections::{BTreeMap, BTreeSet};
 /// 登记表导出文件的 `format` 字段。
 pub const REGISTRY_FORMAT: &str = "shimmer.registry";
 /// 登记表导出文件的格式版本。
-pub const REGISTRY_VERSION: FormatVersion = FormatVersion::new(1, 0);
+///
+/// - 1.0：首批登记。
+/// - 1.1（CORE-20261225-02）：新增 `adjust.calibration`、`adjust.blackWhite`、`adjust.grain`，只增不改。
+pub const REGISTRY_VERSION: FormatVersion = FormatVersion::new(1, 1);
 
 /// 中英文两种文字。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -382,6 +385,13 @@ impl Registry {
             registry.register(spec).expect("内置登记表应当合法");
         }
         registry
+    }
+
+    /// 去掉一种操作，返回原来有没有。用来模拟"还不认识它"的旧版本登记表。
+    pub fn unregister(&mut self, op_type: &str) -> bool {
+        let before = self.operations.len();
+        self.operations.retain(|o| o.op_type != op_type);
+        self.operations.len() != before
     }
 
     /// 登记一种操作。登记本身不合法（缺名称、范围不对、类型名重复等）时返回原因。

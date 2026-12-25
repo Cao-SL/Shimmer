@@ -7,7 +7,7 @@
 | 契约 | 说明 | Schema | 消费方 | 来源 |
 |---|---|---|---|---|
 | 编辑文档 | [编辑文档.md](编辑文档.md) | `edit-document.v1.0.schema.json` | 内核、工程文件、界面、AI | `CORE-20261216-01` |
-| 操作登记表 | [操作登记表.md](操作登记表.md) | `operation-registry.v1.0.schema.json` | 内核、界面、以后的 AI 工具定义 | `CORE-20261216-01` |
+| 操作登记表 | [操作登记表.md](操作登记表.md) | `operation-registry.v1.1.schema.json` | 内核、界面、以后的 AI 工具定义 | `CORE-20261216-01`、`CORE-20261225-02` |
 | 通用操作接口 | [通用操作接口.md](通用操作接口.md) | `operation-interface.v1.0.schema.json` | 界面、测试、远程调试、AI | `CORE-20261216-01` |
 | 工程文件 | [工程文件.md](工程文件.md) | `project-files.v1.0.schema.json` | 文件（N07）、导出（N09） | `CORE-20261216-01` |
 
