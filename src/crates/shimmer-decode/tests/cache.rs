@@ -431,6 +431,34 @@ fn 清空缓存_只删自己的文件_删掉废弃的临时文件() {
     assert!(other.exists() && live.exists() && !stale.exists());
 }
 
+/// 升级后旧格式的条目再也查不到，启动时清掉；现在的、更新的程序写的、认不出的都不动
+#[test]
+fn 旧格式的条目清掉_别的不动() {
+    let t = TempDir::new("outdated");
+    let dir = t.0.join("cache");
+    let cache = DecodeCache::new(dir.clone());
+    assert_eq!(cache.remove_outdated(), 0, "还没有缓存目录");
+    let (source, meta) = raw_source(300, 200, 6);
+    let p = pyramid(source);
+    let path_of = |k: &Key| dir.join(format!("{}.sdc", k.hex()));
+    let keys: Vec<Key> = (0..5).map(|i| Key::new(i, "aa", &Options::default())).collect();
+    keys.iter().for_each(|k| _ = written(cache.store(k, T0, None, &meta, &p)));
+    for (k, format) in [(&keys[0], 1u32), (&keys[1], 2), (&keys[2], 99)] {
+        rewrite_header(&path_of(k), 8, &format.to_le_bytes());
+    }
+    // 名字像、内容不是的，和太短的
+    fs::write(path_of(&keys[3]), b"NOTOURS\x01\x01\0\0\0 other").unwrap();
+    let short = dir.join(format!("{}.sdc", "ab".repeat(32)));
+    fs::write(&short, b"SHM").unwrap();
+    let other = dir.join("旧的.txt");
+    fs::write(&other, b"SHMDCAC\x01\x01\0\0\0").unwrap();
+    assert_eq!(cache.remove_outdated(), 2);
+    let there: Vec<bool> = keys.iter().map(|k| path_of(k).exists()).collect();
+    assert_eq!(there, [false, false, true, true, true]);
+    assert!(short.exists() && other.exists());
+    assert!(cache.load(&keys[4], None).unwrap().is_some());
+}
+
 #[test]
 fn 正在使用的条目删不掉也不报错() {
     let t = TempDir::new("busy");

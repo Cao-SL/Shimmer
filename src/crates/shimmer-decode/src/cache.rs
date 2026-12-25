@@ -359,6 +359,19 @@ impl DecodeCache {
         result
     }
 
+    /// 删掉旧格式（[`CACHE_FORMAT`] 比现在小）的条目，返回删掉几条。启动时在后台做一次：旧条目的键算法可能不同，
+    /// 以后再也查不到，只会占着地方。只删名字和文件头都认得出是本缓存的；更新的程序写的留着。
+    pub fn remove_outdated(&self) -> u32 {
+        let _guard = self.inner.maintenance.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok((entries, _)) = self.scan() else { return 0 };
+        let old = |path: &Path| {
+            files::head::<12>(path)
+                .is_some_and(|b| b[..8] == MAGIC && u32::from_le_bytes([b[8], b[9], b[10], b[11]]) < CACHE_FORMAT)
+        };
+        let paths: Vec<PathBuf> = entries.into_iter().map(|e| e.0).filter(|p| old(p)).collect();
+        remove_all(&paths).0
+    }
+
     /// 清空缓存：删掉全部条目和废弃的临时文件。正在被映射使用的删不掉，跳过（下次再删），不报错。
     /// 只删本缓存自己命名的文件，目录里别的文件不碰。
     pub fn clear(&self) -> Eviction {

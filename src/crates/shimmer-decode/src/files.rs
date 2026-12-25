@@ -1,14 +1,16 @@
 //! 解码缓存碰自己目录里的文件，都在这里（`cache.rs` 只管内容和规则）。
 //!
 //! 除了 `shimmer-io` 的访问层，这是产品里少数直接碰文件系统的地方，所以范围收得很窄：
-//! - 只碰**解码缓存目录**里由本缓存命名的文件，路径都由 `cache.rs` 用缓存目录加哈希文件名拼成，不接触照片；
+//! - 读写的只有**解码缓存目录**里由本缓存命名的文件，路径都由 `cache.rs` 用缓存目录加哈希文件名拼成；
+//! - 和照片有关的只有一处：[`create_dir`] 对照片所在的目录调 `canonicalize`，用来判断缓存目录是不是恰好就是它（是就不写）。
+//!   只读元数据，不打开照片；不经访问层，所以没有期限，调用方只在照片在本机硬盘上时才把目录给它；
 //! - 为什么不用访问层：整张图要按文件映射给内核（几百 MB，不占私有内存），访问层按设计没有映射接口
 //!   （网络文件映射断线时会让程序崩溃）。缓存目录在本机，没有这个问题。
 //!
 //! 登记在 `shimmer-io/tests/fs_access_static.rs` 的例外清单里。
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -27,6 +29,13 @@ pub(crate) fn map(path: &Path) -> io::Result<Option<Mapping>> {
         0 => Ok(None),
         len => Mapping::new(&file, len).map(Some),
     }
+}
+
+/// 文件开头的 `N` 个字节；不够长时为 None。
+pub(crate) fn head<const N: usize>(path: &Path) -> Option<[u8; N]> {
+    let mut b = [0; N];
+    File::open(path).ok()?.read_exact(&mut b).ok()?;
+    Some(b)
 }
 
 pub(crate) fn remove(path: &Path) -> io::Result<()> {

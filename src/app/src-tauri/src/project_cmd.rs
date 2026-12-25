@@ -852,6 +852,19 @@ pub fn manage<R: Runtime>(
     app.manage(Local(local));
     // 解码缓存放在缓存目录的 decoded 子目录（`--data-dir` 时在它里面）
     let decoded = DecodeCache::new(data.cache.join("decoded"));
+    {
+        // 升级后留下的旧格式条目，放在后台删，不拖慢启动
+        let decoded = decoded.clone();
+        let spawned = std::thread::Builder::new().name("decode-cache-outdated".into()).spawn(move || {
+            let n = decoded.remove_outdated();
+            if n > 0 {
+                log::info!("解码缓存：删掉旧格式的条目 {n} 条");
+            }
+        });
+        if let Err(e) = spawned {
+            log::warn!("起不了清理解码缓存的线程：{:?}", e.kind());
+        }
+    }
     let copies = Originals::new(fs.clone(), WritableRoot::cache(&data.cache), originals::DEFAULT_MAX_BYTES)?;
     let opener = Opener::new(fs.clone(), Some(copies), Some(decoded));
     app.manage(Views::new(opener, fs, cache, registry, renderer));
