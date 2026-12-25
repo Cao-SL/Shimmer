@@ -5,6 +5,7 @@
 //!   不带原来的名字和路径；随时可以整个删掉重来。每次复制都是一个新名字，所以晚到的删除不会删错。
 //! - 快速哈希只看头尾，看不出"大小没变、只改了中间"：原图够得着时修改时间也要相同才用（[`Originals::get`]），
 //!   不同就重新复制；够不着时用修改时间最晚的一份（[`Originals::get_any`]）。
+//! - 不要了的（[`Originals::discard`]）马上不再给人；还有人在用时文件留着，最后一处放手才删。
 //! - 复制：边读边算完整哈希，写进临时文件、落盘，再把副本读一遍核对完整哈希，最后改名换上。
 //!   原图在复制期间被改（大小或修改时间变了）时丢掉重来一次；中途断开、取消不留半截文件。
 //! - 上限：超过时删最久没用的（副本自己的修改时间就是最近使用时间，所以没有单独的索引文件，
@@ -35,6 +36,8 @@ pub const DEFAULT_MAX_BYTES: u64 = 20 << 30;
 const DIR: &str = "originals";
 const VERSION: &str = "v1";
 const EXT: &str = "orig";
+/// 没写完的临时文件留多久才算废弃
+const STALE_TEMP: Duration = Duration::from_secs(24 * 3600);
 /// 等别处把同一张照片复制完时，隔多久看一次有没有取消
 const POLL: Duration = Duration::from_millis(30);
 
@@ -125,14 +128,22 @@ impl std::fmt::Debug for Lease {
     }
 }
 
+/// 最后一处放手时，已经不在记录里的（不要了的）才真的删掉。
 impl Drop for Lease {
     fn drop(&mut self) {
-        let mut st = lock(&self.owner.state);
-        if let Some(n) = st.in_use.get_mut(&self.name) {
+        let unwanted = {
+            let mut st = lock(&self.owner.state);
+            let Some(n) = st.in_use.get_mut(&self.name) else { return };
             *n -= 1;
-            if *n == 0 {
-                st.in_use.remove(&self.name);
+            if *n > 0 {
+                return;
             }
+            st.in_use.remove(&self.name);
+            !st.entries.as_ref().is_some_and(|e| e.contains_key(&self.name))
+        };
+        if unwanted {
+            // 名字不会再用，不等它删完也不会删错
+            drop(self.owner.fs.remove_file(&self.path, Opts::default()));
         }
     }
 }
@@ -212,7 +223,7 @@ impl Originals {
         self.0.root.join(Path::new(DIR).join(VERSION))
     }
 
-    /// 第一次用时按目录里的内容建立记录，顺手清掉上次没写完的临时文件。
+    /// 第一次用时按目录里的内容建立记录，顺手清掉很久以前没写完的临时文件（新的可能是另一个浮光正在写的）。
     fn ensure_loaded(&self) {
         if lock(&self.0.state).entries.is_some() {
             return;
@@ -221,16 +232,13 @@ impl Originals {
         if let Ok(dir) = self.dir()
             && let Ok(items) = self.0.fs.list_dir(&dir, Opts::default()).wait()
         {
+            let only_here = WritableRoot::cache(dir.as_path());
+            let _ = self.0.fs.cleanup_temp_files(&only_here, STALE_TEMP, Opts::default()).wait();
             for e in items.into_iter().filter(|e| e.kind == RawKind::File) {
                 let name = e.name.to_string_lossy().into_owned();
                 if modified_of(&name).is_some() {
                     let used = e.modified.unwrap_or(SystemTime::UNIX_EPOCH);
                     found.insert(name, Entry { size: e.size.unwrap_or(0), used });
-                } else if name.starts_with('.')
-                    && name.ends_with(TEMP_SUFFIX)
-                    && let Ok(p) = dir.join(&name)
-                {
-                    let _ = self.0.fs.remove_file(&p, Opts::default()).wait();
                 }
             }
         }
@@ -297,12 +305,11 @@ impl Originals {
         }));
     }
 
-    /// 这份副本的内容不对：删掉，下次重新复制。
+    /// 这份副本的内容不对：不再给人用，下次重新复制。文件等所有在用的地方都放手后再删。
     pub fn discard(&self, lease: Lease) {
         if let Some(e) = lock(&self.0.state).entries.as_mut() {
             e.remove(&lease.name);
         }
-        let _ = self.0.fs.remove_file(&lease.path, Opts::default()).wait();
     }
 
     /// 把原图复制到本机，已经有副本时直接给。`fp` 是刚看到的指纹；`progress` 收到（已复制，总共）的字节数。

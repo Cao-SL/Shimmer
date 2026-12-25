@@ -66,6 +66,15 @@ fn set_modified(p: &Path, t: SystemTime) {
     std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
 }
 
+/// 删除是在后台做的：等一等
+fn wait_gone(p: &Path) {
+    let until = Instant::now() + Duration::from_secs(5);
+    while p.exists() {
+        assert!(Instant::now() < until, "没有删掉");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn stamp(p: &SourcePath) -> (Vec<u8>, SystemTime) {
     (std::fs::read(p.as_path()).unwrap(), std::fs::metadata(p.as_path()).unwrap().modified().unwrap())
 }
@@ -130,15 +139,19 @@ fn 超过上限按最近使用淘汰_正在用的不淘汰_重开后次序还在
     assert!(b.fetch(&o, &big).unwrap().is_none());
     assert_eq!(b.copies().len(), 3);
 
-    // 重开（内存里的记录没了）：照目录重建；没写完的临时文件清掉，不认识的不动
+    // 重开（内存里的记录没了）：照目录重建；很久以前没写完的临时文件清掉，不认识的不动。
+    // 刚写的临时文件可能是另一个浮光正在写的，留着
     drop(held);
     let dir = b.dir.path().join("cache/originals/v1");
-    std::fs::write(dir.join(".copy.abc.shimmer-tmp"), b"half").unwrap();
+    let (stale, live) = (dir.join(".copy.abc.shimmer-tmp"), dir.join(".copy.def.shimmer-tmp"));
+    std::fs::write(&stale, b"half").unwrap();
+    std::fs::write(&live, b"writing").unwrap();
+    set_modified(&stale, SystemTime::now() - Duration::from_secs(48 * 3600));
     std::fs::write(dir.join("用户自己放的.txt"), b"x").unwrap();
     drop(o);
     let o = b.originals(3 * MB as u64);
     assert_eq!(o.usage().files, 3);
-    assert!(!dir.join(".copy.abc.shimmer-tmp").exists() && dir.join("用户自己放的.txt").exists());
+    assert!(!stale.exists() && live.exists() && dir.join("用户自己放的.txt").exists());
 
     // 调小上限马上淘汰；清空后能重新复制；上限 0 不复制
     o.set_max_bytes(MB as u64);
@@ -307,4 +320,50 @@ fn 原图改过之后不给旧副本() {
     assert!(o.get(&new).is_none());
     let copy = b.fetch(&o, &photo).unwrap().unwrap();
     assert!(std::fs::read(copy.path().as_path()).unwrap() == data);
+}
+
+#[test]
+fn 不要了的副本_还有人用着就等放手再删() {
+    let b = Bed::new("originals-discard");
+    let photo = b.photo("a.arw", 1, MB);
+    let o = b.originals(100 * MB as u64);
+    let held = b.fetch(&o, &photo).unwrap().unwrap();
+    let fp = b.fingerprint(&photo);
+    o.discard(o.get(&fp).unwrap());
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(held.path().as_path().exists(), "别处还在用");
+    assert!(o.get(&fp).is_none(), "不再给新的人用");
+    // 重新复制的一份不受影响：前一份放手时删的不是它
+    let fresh = b.fetch(&o, &photo).unwrap().unwrap();
+    let old = held.path().as_path().to_path_buf();
+    drop(held);
+    wait_gone(&old);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(std::fs::read(fresh.path().as_path()).unwrap() == stamp(&photo).0);
+    assert_eq!(o.usage().files, 1);
+}
+
+/// 只放得下一份，几处同时要两张照片：拿到手的副本一定读得到、内容对
+#[test]
+fn 一边淘汰一边复制_拿到手的不会被删() {
+    let b = Bed::new("originals-race");
+    let photos: Vec<SourcePath> = (0..2).map(|i| b.photo(&format!("{i}.jpg"), i + 1, 200_000)).collect();
+    let want: Vec<Vec<u8>> = photos.iter().map(|p| stamp(p).0).collect();
+    let o = b.originals(300_000);
+    let got = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for t in 0..4usize {
+            let (o, b, photos, want, got) = (&o, &b, &photos, &want, &got);
+            s.spawn(move || {
+                for n in 0..60 {
+                    let i = (t + n) % 2;
+                    let Some(l) = b.fetch(o, &photos[i]).unwrap() else { continue };
+                    let data = std::fs::read(l.path().as_path());
+                    assert!(data.is_ok_and(|d| d == want[i]), "拿着的时候不能被删");
+                    got.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
+        }
+    });
+    assert!(got.into_inner() > 0);
 }
