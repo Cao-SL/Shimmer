@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "色卡，除黑白外八种调整都用上（同一层）",
+  "id": "tools/film_look",
+  "render_version": 4,
+  "size": [
+    256,
+    161
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

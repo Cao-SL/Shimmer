@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "渐变图，整体反相",
+  "id": "curve/inverted",
+  "render_version": 4,
+  "size": [
+    256,
+    187
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

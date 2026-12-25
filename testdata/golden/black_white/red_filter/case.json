@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "色卡，强度 100，红橙黄变亮、青蓝变暗（像加了红滤镜）",
+  "id": "black_white/red_filter",
+  "render_version": 4,
+  "size": [
+    256,
+    161
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

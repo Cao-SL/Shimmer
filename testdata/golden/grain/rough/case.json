@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "渐变图（不缩小），数量 100、大小 50、粗糙度 100",
+  "id": "grain/rough",
+  "render_version": 4,
+  "size": [
+    256,
+    192
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "色卡，强度 100，混合器不动",
+  "id": "black_white/plain",
+  "render_version": 4,
+  "size": [
+    256,
+    161
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

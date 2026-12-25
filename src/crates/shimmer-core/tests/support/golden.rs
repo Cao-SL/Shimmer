@@ -192,7 +192,7 @@ pub fn assert_all(outcomes: &[Outcome]) {
     assert_eq!(failed, 0, "{failed} 个金样不通过");
 }
 
-fn report_dir() -> Option<PathBuf> {
+pub fn report_dir() -> Option<PathBuf> {
     let d = PathBuf::from(std::env::var_os("SHIMMER_GOLDEN_REPORT")?);
     std::fs::create_dir_all(&d).ok()?;
     Some(d)

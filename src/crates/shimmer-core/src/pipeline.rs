@@ -18,6 +18,7 @@ use crate::image::{Rgba8Image, parallel_rows};
 use crate::mask::MaskRaster;
 use crate::output::{NeutralLook, OutputTransform};
 use crate::source::{Plane, Pyramid, Region, SourceImage};
+use crate::tools::{FLAG_GRAIN, FLAG_TOOLS, GrainView, Tools};
 
 /// 渲染算法的版本。任何会改变输出的改动（算法、系数、表的尺寸）都要加一；
 /// 导出记录（契约的 `ExportRecord.render_version`，N09 写入）记下渲染时的版本，金样的 `case.json` 也记它，
@@ -27,7 +28,8 @@ use crate::source::{Plane, Pyramid, Region, SourceImage};
 /// - 2：基础观感 `BASE_LOOK_EV` 0.5 → 1.1（RAW 默认更亮）；像素图层改按契约的 center/scale/rotation 摆放（`08d9dc3`）。
 /// - 3：RAW 的显示曲线换成中性曲线（CORE-20261217-01）：对亮度套 S 形曲线、三通道同比例缩放，
 ///   高光在输出空间里向同亮度的灰靠拢；原来是整体提亮 1.1 档、逐通道压高光，暗部发灰、高光的鲜艳颜色会变色相。
-pub const RENDER_VERSION: u32 = 3;
+/// - 4：新增原色校准、曲线、HSL、黑白、颜色分级、颗粒（CORE-20261225-02）。没用到它们的文档输出不变。
+pub const RENDER_VERSION: u32 = 4;
 
 /// 编译好的图层：系数、蒙版、像素，按从下到上的顺序（RAW 的自定义白平衡在最前）。关闭的图层不在里面。
 #[derive(Clone)]
@@ -35,6 +37,10 @@ pub struct Prepared {
     pub layers: Vec<LayerUniform>,
     pub masks: Vec<Arc<MaskRaster>>,
     pub pixels: Vec<Arc<Plane>>,
+    /// 第二批调色工具的系数，按 `LayerUniform::tools` 取
+    pub tools: Vec<Arc<Tools>>,
+    /// 原图的宽高（像素），颗粒按它算位置
+    pub size: [f32; 2],
     /// 输出时加 RAW 的中性显示曲线
     pub raw_look: bool,
     /// 每一层（含）以下的指纹，`prefix[i]` 对应 `layers[..=i]`
@@ -56,6 +62,8 @@ pub fn prepare(
         layers: Vec::new(),
         masks: Vec::new(),
         pixels: Vec::new(),
+        tools: Vec::new(),
+        size: [source.width as f32, source.height as f32],
         raw_look: source.is_raw(),
         prefix: Vec::new(),
         skipped: compiled.skipped,
@@ -73,11 +81,25 @@ pub fn prepare(
             u.pixels = out.pixels.len() as u32;
             out.pixels.push(p);
         }
+        if let Some(t) = c.tools {
+            u.tools = out.tools.len() as u32;
+            out.tools.push(Arc::new(t));
+        }
         out.layers.push(u);
         out.prefix.push(h.finish());
     }
     Ok(out)
 }
+
+/// 每组工具的颗粒在这块画面上的系数，顺序与 `Prepared::tools` 相同。画面 `w`×`h`，在整张图上占 `region`。
+pub fn grain_views(prep: &Prepared, region: Region, w: u32, h: u32) -> Vec<GrainView> {
+    let pitch = [
+        f64::from(region.w) * f64::from(prep.size[0]) / f64::from(w.max(1)),
+        f64::from(region.h) * f64::from(prep.size[1]) / f64::from(h.max(1)),
+    ];
+    prep.tools.iter().map(|t| t.grain_view(pitch)).collect()
+}
+
 /// 对一块像素做 `layers[from..]`。`region` 是这块在整张图上的归一化位置，蒙版和像素图层按它取样。
 pub fn apply_layers(prep: &Prepared, from: usize, plane: &mut Plane, region: Region) {
     apply_range(prep, from.min(prep.layers.len())..prep.layers.len(), plane, region);
@@ -90,15 +112,25 @@ fn apply_range(prep: &Prepared, range: std::ops::Range<usize>, plane: &mut Plane
     if layers.is_empty() {
         return;
     }
+    let grain = grain_views(prep, region, plane.width, h);
     parallel_rows(&mut plane.data, w, |row0, part| {
         for (i, row) in part.chunks_mut(w).enumerate() {
-            layers_row(prep, layers, row, row0 + i, h, region);
+            layers_row(prep, layers, &grain, row, row0 + i, h, region);
         }
     });
 }
 
 /// 一行像素（整块高 `h` 行中的第 `y` 行）依次做 `layers`。逐像素独立，在哪一遍里做结果都一样。
-fn layers_row(prep: &Prepared, layers: &[LayerUniform], row: &mut [[f32; 4]], y: usize, h: u32, region: Region) {
+/// `grain` 见 [`grain_views`]。
+fn layers_row(
+    prep: &Prepared,
+    layers: &[LayerUniform],
+    grain: &[GrainView],
+    row: &mut [[f32; 4]],
+    y: usize,
+    h: u32,
+    region: Region,
+) {
     if layers.is_empty() {
         return;
     }
@@ -126,7 +158,7 @@ fn layers_row(prep: &Prepared, layers: &[LayerUniform], row: &mut [[f32; 4]], y:
         let u = region.x + (x as f32 + 0.5) / w as f32 * region.w;
         let mut c = [px[0], px[1], px[2]];
         for l in layers {
-            c = layer_pixel(prep, l, c, u, v);
+            c = layer_pixel(prep, l, grain, c, u, v);
         }
         *px = [c[0], c[1], c[2], px[3]];
     }
@@ -138,7 +170,7 @@ fn matrix_only(l: &LayerUniform) -> bool {
 }
 
 /// 一层作用在一个像素上。(u, v) 是像素中心的归一化坐标。与 `pipeline.wgsl` 的 `layer_pixel` 对应。
-pub fn layer_pixel(prep: &Prepared, l: &LayerUniform, below: [f32; 3], u: f32, v: f32) -> [f32; 3] {
+fn layer_pixel(prep: &Prepared, l: &LayerUniform, grain: &[GrainView], below: [f32; 3], u: f32, v: f32) -> [f32; 3] {
     let mut amount = l.opacity;
     if l.mask != NO_MASK {
         amount *= prep.masks[l.mask as usize].sample(u, v);
@@ -156,7 +188,9 @@ pub fn layer_pixel(prep: &Prepared, l: &LayerUniform, below: [f32; 3], u: f32, v
         amount *= p[3].clamp(0.0, 1.0);
         [p[0], p[1], p[2]]
     } else {
-        adjust_pixel(l, below)
+        let tools = (l.flags & FLAG_TOOLS != 0).then(|| &*prep.tools[l.tools as usize]);
+        let c = adjust_pixel(l, tools, below);
+        if l.flags & FLAG_GRAIN != 0 { grain[l.tools as usize].apply(c, u, v, prep.size) } else { c }
     };
     composite(BlendMode::from_code(l.blend), below, top, amount)
 }
@@ -316,7 +350,8 @@ impl CpuPipeline {
                 // 没有可用的缓存：取样和 split 之前的图层在同一遍里做，少走一遍整图
                 // （RAW 总有一层冲洗白平衡，单独一遍在长边 1280 上要多花约一半的时间）
                 let (layers, h, region) = (&prep.layers[..split], view.height, view.region);
-                let then = |y: usize, row: &mut [[f32; 4]]| layers_row(prep, layers, row, y, h, region);
+                let grain = grain_views(prep, region, view.width, h);
+                let then = |y: usize, row: &mut [[f32; 4]]| layers_row(prep, layers, &grain, row, y, h, region);
                 let plane = source.view_then(view.region, view.width, view.height, &then)?.0;
                 start = split;
                 if n >= 2 {
@@ -490,6 +525,8 @@ mod tests {
             layers: Vec::new(),
             masks: Vec::new(),
             pixels: Vec::new(),
+            tools: Vec::new(),
+            size: [300.0, 10.0],
             raw_look: true,
             prefix: Vec::new(),
             skipped: Vec::new(),
@@ -508,11 +545,11 @@ mod tests {
         ] {
             assert!(layers.iter().all(matrix_only));
             let mut fast = row.clone();
-            layers_row(&prep, &layers, &mut fast, 3, 10, Region::FULL);
+            layers_row(&prep, &layers, &[], &mut fast, 3, 10, Region::FULL);
             for (got, px) in fast.iter().zip(&row) {
                 let mut c = [px[0], px[1], px[2]];
                 for l in &layers {
-                    c = layer_pixel(&prep, l, c, 0.5, 0.5);
+                    c = layer_pixel(&prep, l, &[], c, 0.5, 0.5);
                 }
                 let want = [c[0], c[1], c[2], px[3]];
                 assert!(got.iter().zip(&want).all(|(a, b)| a.to_bits() == b.to_bits()), "{got:?} {want:?}");

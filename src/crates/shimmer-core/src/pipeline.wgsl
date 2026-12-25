@@ -1,5 +1,5 @@
 // 三段管线的 GPU 版：一个像素一个线程，从下到上做完所有图层，再做输出段。
-// 每个函数与 CPU 版（adjust.rs、blend.rs、mask.rs、source.rs、output.rs、pipeline.rs）逐项对应，
+// 每个函数与 CPU 版（adjust.rs、tools.rs、blend.rs、mask.rs、source.rs、output.rs、pipeline.rs）逐项对应，
 // 改了一边必须改另一边，并提高 RENDER_VERSION。
 
 struct View {
@@ -24,8 +24,8 @@ struct View {
     look_neg_inv_d: f32,
     look_knee: f32,
     pad0: f32,
-    pad1: f32,
-    pad2: f32,
+    // 原图的宽高
+    size: vec2<f32>,
 }
 
 struct Layer {
@@ -46,7 +46,8 @@ struct Layer {
     opacity: f32,
     mask: u32,
     pixels: u32,
-    pad: u32,
+    // 第二批工具的系数在 table 里的起点
+    tools: u32,
     place0: vec4<f32>,
     place1: vec4<f32>,
 }
@@ -60,6 +61,7 @@ struct Layer {
 @group(0) @binding(4) var<storage, read> pixels: array<vec4<f32>>;
 // 蒙版和像素图层的位置：前 mask_count 项是蒙版，后面是像素图层；每项（起点、宽、高、0）
 @group(0) @binding(5) var<storage, read> info: array<vec4<u32>>;
+// 输出表，后面接各层第二批工具的系数（布局见 T_*）
 @group(0) @binding(6) var<storage, read> table: array<f32>;
 @group(0) @binding(7) var<storage, read_write> dst: array<vec4<f32>>;
 
@@ -70,6 +72,13 @@ const FLAG_WB: u32 = 1u;
 const FLAG_TONE: u32 = 2u;
 const FLAG_COLOR: u32 = 4u;
 const FLAG_PIXELS: u32 = 8u;
+const FLAG_TINT: u32 = 16u;
+const FLAG_CURVE: u32 = 32u;
+const FLAG_HSL: u32 = 64u;
+const FLAG_BW: u32 = 128u;
+const FLAG_GRADING: u32 = 256u;
+const FLAG_GRAIN: u32 = 512u;
+const FLAG_LAB: u32 = 448u;
 const NO_MASK: u32 = 0xffffffffu;
 
 fn powf(x: f32, y: f32) -> f32 {
@@ -154,10 +163,246 @@ fn color_pixel(l: Layer, c: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(y) + (c - vec3<f32>(y)) * f;
 }
 
+// ---------- 第二批工具（tools.rs） ----------
+
+// 一层的系数在 table 里的布局（Tools::gpu_block），都从 l.tools 算起
+const T_TINT: u32 = 0u;
+const T_BW: u32 = 1u;
+const T_RANGE: u32 = 2u;
+const T_SPLIT: u32 = 14u;
+const T_GRAIN_CELL: u32 = 18u;
+const T_GRAIN_WEIGHT: u32 = 20u;
+const T_HUE: u32 = 24u;
+const HUE_STEPS: u32 = 512u;
+const T_CURVE: u32 = 2076u;
+const T_CURVE_LEN: u32 = 1028u;
+const CURVE_STEPS: u32 = 1024u;
+
+const TINT_GREEN: f32 = 0.12;
+const TINT_RED_BLUE: f32 = 0.2526686;
+const TINT_RANGE: f32 = 0.5;
+const VIVID: f32 = 0.1;
+const GRADE_BLACK: f32 = 0.25;
+
+const LMS0 = vec3<f32>(0.6167558, 0.3601984, 0.02304581);
+const LMS1 = vec3<f32>(0.26513306, 0.6358394, 0.09902757);
+const LMS2 = vec3<f32>(0.10010263, 0.20390652, 0.69599085);
+const RGB0 = vec3<f32>(2.1399067, -1.2463895, 0.10648278);
+const RGB1 = vec3<f32>(-0.88473583, 2.163231, -0.2784951);
+const RGB2 = vec3<f32>(-0.04857375, -0.45450314, 1.5030769);
+const LAB0 = vec3<f32>(0.21045426, 0.7936178, -0.004072047);
+const LAB1 = vec3<f32>(1.9779985, -2.4285922, 0.4505937);
+const LAB2 = vec3<f32>(0.025904025, 0.78277175, -0.8086758);
+
+fn ramp(x: f32, start: f32, inv: f32) -> f32 {
+    let t = clamp((x - start) * inv, 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
+}
+
+fn shadow_tint(t: u32, c: vec3<f32>) -> vec3<f32> {
+    let g = powf(max(lum(c), 0.0), 1.0 / GAMMA);
+    let w = 1.0 - ramp(g, 0.0, 1.0 / TINT_RANGE);
+    if (w <= 0.0) {
+        return c;
+    }
+    let k = table[t + T_TINT] * w;
+    return c * vec3<f32>(1.0 + k * TINT_RED_BLUE, 1.0 - k * TINT_GREEN, 1.0 + k * TINT_RED_BLUE);
+}
+
+// CurveTable::apply：前三个数是（有没有、c = 1 处的输出、斜率），后面是表
+fn curve_channel(t: u32, c: f32) -> f32 {
+    if (table[t] == 0.0) {
+        return c;
+    }
+    let v = t + 3u;
+    if (c <= 0.0) {
+        return table[v] * table[v] + c;
+    }
+    if (c >= 1.0) {
+        return max(table[t + 1u] + (c - 1.0) * table[t + 2u], 0.0);
+    }
+    let u = sqrt(c) * f32(CURVE_STEPS);
+    let i = min(u32(u), CURVE_STEPS - 1u);
+    let a = table[v + i];
+    let b = table[v + i + 1u];
+    let r = a + (b - a) * (u - f32(i));
+    return r * r;
+}
+
+fn curve(t: u32, c: vec3<f32>) -> vec3<f32> {
+    let k = t + T_CURVE;
+    return vec3<f32>(
+        curve_channel(k, c.x),
+        curve_channel(k + T_CURVE_LEN, c.y),
+        curve_channel(k + 2u * T_CURVE_LEN, c.z),
+    );
+}
+
+fn cbrt(x: f32) -> f32 {
+    let a = abs(x);
+    if (!(a > 1e-30)) {
+        return 0.0;
+    }
+    var y = bitcast<f32>(bitcast<u32>(a) / 3u + 0x2a5137a0u);
+    for (var i = 0; i < 2; i = i + 1) {
+        let y3 = y * y * y;
+        y = y * ((y3 + 2.0 * a) / (2.0 * y3 + a));
+    }
+    if (x < 0.0) {
+        return -y;
+    }
+    return y;
+}
+
+fn to_lab(c: vec3<f32>) -> vec3<f32> {
+    let m = vec3<f32>(cbrt(dot(LMS0, c)), cbrt(dot(LMS1, c)), cbrt(dot(LMS2, c)));
+    return vec3<f32>(dot(LAB0, m), dot(LAB1, m), dot(LAB2, m));
+}
+
+fn from_lab(p: vec3<f32>) -> vec3<f32> {
+    if (p.y == 0.0 && p.z == 0.0) {
+        return vec3<f32>(p.x * p.x * p.x);
+    }
+    let m = vec3<f32>(
+        p.x + 0.3963378 * p.y + 0.21580376 * p.z,
+        p.x - 0.10556134 * p.y - 0.06385417 * p.z,
+        p.x - 0.089484185 * p.y - 1.2914855 * p.z,
+    );
+    let v = m * m * m;
+    return vec3<f32>(dot(RGB0, v), dot(RGB1, v), dot(RGB2, v));
+}
+
+fn diamond(a: f32, b: f32) -> f32 {
+    let s = abs(a) + abs(b);
+    if (!(s > 1e-12)) {
+        return 0.0;
+    }
+    let r = b / s;
+    if (a < 0.0) {
+        return 2.0 - r;
+    }
+    if (b >= 0.0) {
+        return r;
+    }
+    return 4.0 + r;
+}
+
+fn hue_entry(t: u32, i: u32) -> vec4<f32> {
+    let k = t + T_HUE + i * 4u;
+    return vec4<f32>(table[k], table[k + 1u], table[k + 2u], table[k + 3u]);
+}
+
+fn hue_at(t: u32, a: f32, b: f32) -> vec4<f32> {
+    let p = diamond(a, b) * (f32(HUE_STEPS) / 4.0);
+    let i = min(u32(p), HUE_STEPS - 1u);
+    let u = hue_entry(t, i);
+    return u + (hue_entry(t, i + 1u) - u) * (p - f32(i));
+}
+
+fn vivid(p: vec3<f32>) -> f32 {
+    return ramp(sqrt(p.y * p.y + p.z * p.z) / max(p.x, 0.2), 0.0, 1.0 / VIVID);
+}
+
+fn grade_range(t: u32, i: u32) -> vec3<f32> {
+    let k = t + T_RANGE + i * 3u;
+    return vec3<f32>(table[k], table[k + 1u], table[k + 2u]);
+}
+
+// Tools::lab：HSL → 黑白 → 颜色分级
+fn lab_tools(flags: u32, t: u32, c: vec3<f32>) -> vec3<f32> {
+    var p = to_lab(c);
+    var touched = false;
+    if ((flags & FLAG_HSL) != 0u) {
+        let h = hue_at(t, p.y, p.z);
+        if (h.x != 1.0 || h.y != 0.0 || h.z != 0.0) {
+            let k = 1.0 + h.z * vivid(p);
+            p = vec3<f32>(p.x, p.y * h.x - p.z * h.y, p.y * h.y + p.z * h.x) * k;
+            touched = true;
+        }
+    }
+    if ((flags & FLAG_BW) != 0u) {
+        let amount = table[t + T_BW];
+        let k = 1.0 + hue_at(t, p.y, p.z).w * vivid(p) * amount;
+        let keep = 1.0 - amount;
+        p = vec3<f32>(p.x * k, p.y * k * keep, p.z * k * keep);
+        touched = true;
+    }
+    if ((flags & FLAG_GRADING) != 0u) {
+        let x = clamp(p.x, 0.0, 1.0);
+        let s = t + T_SPLIT;
+        let low = ramp(x, table[s], table[s + 1u]);
+        let high = ramp(x, table[s + 2u], table[s + 3u]);
+        let sum = (1.0 - low) * grade_range(t, 0u) + (low - high) * grade_range(t, 1u) + high * grade_range(t, 2u)
+            + grade_range(t, 3u);
+        if (sum.z != 0.0) {
+            p = p * exp2(sum.z);
+        }
+        let fade = ramp(p.x, 0.0, 1.0 / GRADE_BLACK);
+        p = vec3<f32>(p.x, p.y + fade * sum.x, p.z + fade * sum.y);
+        touched = true;
+    }
+    if (touched) {
+        return from_lab(p);
+    }
+    return c;
+}
+
+fn grain_hash(x: i32, y: i32, seed: u32) -> f32 {
+    var h = (bitcast<u32>(x) * 0x9e3779b1u + bitcast<u32>(y) * 0x85ebca77u) ^ seed;
+    h = (h ^ (h >> 16u)) * 0x85ebca6bu;
+    h = (h ^ (h >> 13u)) * 0xc2b2ae35u;
+    h = h ^ (h >> 16u);
+    return (f32(h >> 8u) * (2.0 / 16777216.0) - 1.0) * 1.7320508;
+}
+
+fn spline(t: f32) -> vec3<f32> {
+    return vec3<f32>(0.5 * (1.0 - t) * (1.0 - t), 0.75 - (t - 0.5) * (t - 0.5), 0.5 * t * t);
+}
+
+fn grain_field(x: f32, y: f32, inv: f32, turn: vec2<f32>, seed: u32) -> f32 {
+    let u = (x * turn.x + y * turn.y) * inv;
+    let v = (y * turn.x - x * turn.y) * inv;
+    let fu = floor(u);
+    let fv = floor(v);
+    let wu = spline(u - fu);
+    let wv = spline(v - fv);
+    let iu = i32(fu);
+    let iv = i32(fv);
+    var sum = 0.0;
+    for (var j = 0; j < 3; j = j + 1) {
+        let row = vec3<f32>(
+            grain_hash(iu - 1, iv + j - 1, seed),
+            grain_hash(iu, iv + j - 1, seed),
+            grain_hash(iu + 1, iv + j - 1, seed),
+        );
+        sum = sum + wv[j] * dot(wu, row);
+    }
+    return sum / sqrt(dot(wu, wu) * dot(wv, wv));
+}
+
+// GrainView::apply
+fn grain(t: u32, c: vec3<f32>, u: f32, v: f32) -> vec3<f32> {
+    let y = lum(c);
+    if (!(y > 0.0 && y < 1.0)) {
+        return c;
+    }
+    let px = floor(u * view.size.x + 0.01);
+    let py = floor(v * view.size.y + 0.01);
+    let w = t + T_GRAIN_WEIGHT;
+    let n = table[w] * grain_field(px, py, table[t + T_GRAIN_CELL], vec2<f32>(0.8910065, 0.4539905), 0x5a170b2du)
+        + table[w + 1u] * grain_hash(i32(px), i32(py), 0x1c4e93f7u)
+        + table[w + 2u] * grain_field(px, py, table[t + T_GRAIN_CELL + 1u], vec2<f32>(0.70710677, -0.70710677), 0x7d316ac5u);
+    let g = powf(y, 1.0 / GAMMA);
+    return c * (powf(max(g + n * 4.0 * g * (1.0 - g), 0.0), GAMMA) / y);
+}
+
 fn adjust_pixel(l: Layer, rgb: vec3<f32>) -> vec3<f32> {
     var c = rgb;
     if ((l.flags & FLAG_WB) != 0u) {
         c = vec3<f32>(dot(l.wb0.xyz, c), dot(l.wb1.xyz, c), dot(l.wb2.xyz, c));
+    }
+    if ((l.flags & FLAG_TINT) != 0u) {
+        c = shadow_tint(l.tools, c);
     }
     if ((l.flags & FLAG_TONE) != 0u) {
         c = c * l.gain;
@@ -170,8 +415,14 @@ fn adjust_pixel(l: Layer, rgb: vec3<f32>) -> vec3<f32> {
             c = c + vec3<f32>(y2 - y);
         }
     }
+    if ((l.flags & FLAG_CURVE) != 0u) {
+        c = curve(l.tools, c);
+    }
     if ((l.flags & FLAG_COLOR) != 0u) {
         c = color_pixel(l, c);
+    }
+    if ((l.flags & FLAG_LAB) != 0u) {
+        c = lab_tools(l.flags, l.tools, c);
     }
     return c;
 }
@@ -394,6 +645,9 @@ fn layer_pixel(l: Layer, below: vec3<f32>, u: f32, v: f32) -> vec3<f32> {
         top = p.xyz;
     } else {
         top = adjust_pixel(l, below);
+        if ((l.flags & FLAG_GRAIN) != 0u) {
+            top = grain(l.tools, top, u, v);
+        }
     }
     if (amount <= 0.0) {
         return below;
