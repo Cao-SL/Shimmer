@@ -1,5 +1,6 @@
 // 外壳给的数据 → 界面的形状。纯函数，node --test 直接测。
 import type { LocationState, PairChange, PhotoItem, PhotoFlag, PhotoStatus, ProjectSummary } from '../../contract/project.ts'
+import { folderItem } from '../../contract/project.ts'
 import { BackendError } from '../../contract/errors.ts'
 import { ioCode } from './errors.ts'
 import type { PreviewFrame } from '../api.ts'
@@ -34,16 +35,17 @@ export interface RawSummary {
 
 export type RawCard = ProjectSummary
 
+/** 列到的一批 */
+export interface RawListed {
+  readonly photos: readonly RawPhoto[]
+  /** 子文件夹；token 是外壳发的路径令牌 */
+  readonly folders: readonly { readonly name: string; readonly token: string }[]
+  readonly others: readonly { readonly name: string; readonly kind: string }[]
+}
+
 /** 扫描事件（shimmer_io::ProjectScanEvent） */
 export type RawScanEvent =
-  | {
-      readonly type: 'batch'
-      readonly photos: readonly RawPhoto[]
-      /** 子文件夹；token 是外壳发的路径令牌 */
-      readonly folders: readonly { readonly name: string; readonly token: string }[]
-      readonly others: readonly { readonly name: string; readonly kind: string }[]
-      readonly pairs?: readonly PairChange[]
-    }
+  | ({ readonly type: 'batch'; readonly pairs?: readonly PairChange[] } & RawListed)
   | { readonly type: 'done'; readonly photos: number; readonly offline: number }
   | { readonly type: 'failed'; readonly error: { readonly kind: string } }
   | { readonly type: 'checked' }
@@ -90,6 +92,11 @@ export function otherItem(o: { readonly name: string; readonly kind: string }): 
     edited: false,
   }
 }
+
+export const listed = (e: RawListed) => ({
+  photos: [...e.photos.map(photoItem), ...e.others.map(otherItem)],
+  folders: e.folders.map((f) => folderItem(f.name, f.token)),
+})
 
 export const readOnlyOf = (s: RawSummary): null | 'locked' | 'newer-version' =>
   !s.readOnly ? null : s.readOnly.reason === 'newerVersion' ? 'newer-version' : 'locked'

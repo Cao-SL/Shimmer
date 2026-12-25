@@ -229,7 +229,7 @@
   不给网页开插件权限，不初始化 `tauri-plugin-fs`）和扫描结果里的子文件夹得到的是随机令牌，打开时交回来；同一路径同一个令牌；
   不认识的令牌回 `unknownToken`；最多记 10 万个，超过时清掉最早的一半（界面再选一次即可）。
 - **项目**：`project_open_folder` / `project_open_photos` / `project_open_project`（返回 `ProjectSummary`，带只读原因）、`project_close`（有内容写不进去时回 `notSaved`，见下）、
-  `project_subscribe`（照片状态、保存失败事件，Channel）、`project_describe`、`project_scan`（事件走 Channel，返回扫描编号）、`project_scan_control`、
+  `project_subscribe`（照片状态、保存失败等项目事件，Channel；位置恢复后程序自己重新读文件夹时，新列到的照片和子文件夹用 `listed` 事件送来，见 2.11）、`project_describe`、`project_scan`（事件走 Channel，返回扫描编号）、`project_scan_control`、
   `project_set_rating`、`project_set_flag`、`project_accept_replacement`、`project_relink`、`project_thumbnail`（二进制）、
   修法 `project_variants` / `project_create_variant` / `project_delete_variant` / `project_set_active_variant` / `project_rename_variant`，共 20 个。
   N08 接界面时补了：`project_open_known`（按编号打开最近的项目）、`project_parent`（上一层文件夹的令牌，上一层在本机记录里打开过才有，否则 null；`UI-20261216-02` 变更单 1）、`project_cards`（最近项目的概要，不打开项目）、`project_photo_ids`（令牌换照片编号）、
@@ -290,6 +290,7 @@
 - **状态**（`LocationState`）：`online`；`offline` 整个位置连不上或没有回应；`missing` 位置在、文件夹不见了（改名、移走）。没权限、被占用算 `online`：位置是在的。
 - **定时看**：`Project::check_locations()` 对每个可能断开的来源文件夹问一次元数据，最多等 3 秒；本来好好的突然没回应时再等一次（可能刚从休眠醒来），免得误报。
   变了送 `location` 事件，断开时上面的照片一起标离线。默认每 30 秒一次，设置里可以改或关掉；扫描、核对时发现连不上也马上记下，不等下一次。
+- **恢复后**外壳在后台重新读一遍文件夹：状态、配对经项目事件送出；断开期间新增的照片、子文件夹和别的文件用 `listed` 事件送给界面，自己出现，不用刷新，也不清空重排已经列着的。
 - 本机硬盘上的文件夹不定时看；扫描发现它不见了才会变成 `missing`。
 - 看到"文件不存在"时（`Fs::explain`）再看一眼整个位置在不在：移动盘拔掉以后系统报的也是"找不到路径"，要说成断开，不能说成照片被删了。
 

@@ -12,6 +12,7 @@
 import type {
   CacheInfo,
   EngineInfo,
+  ListedEvent,
   LocationEvent,
   OpenedProject,
   OpenProgress,
@@ -122,6 +123,8 @@ export interface ProjectApi {
   cancelRelink(): Promise<void>
   /** 照片所在的位置断开、不见了或恢复了；恢复后照片的状态由 onPhotoStatus 送来 */
   onLocation(listener: (e: LocationEvent) => void): () => void
+  /** 位置恢复后，后端自己重新读文件夹列到的：断开期间新增的照片和文件夹在里面 */
+  onListed(listener: (e: ListedEvent) => void): () => void
   /** 后端自己重新核对时，照片配上了、拆开了 */
   onPairs(listener: (e: PairsEvent) => void): () => void
   onPhotoStatus(listener: (e: PhotoStatusEvent) => void): () => void

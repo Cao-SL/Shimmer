@@ -5,6 +5,7 @@ import { BackendError, type ErrorCode, isIoError } from '../../contract/errors.t
 import type {
   CacheInfo,
   EngineInfo,
+  ListedEvent,
   LocationEvent,
   LocationState,
   OpenedProject,
@@ -130,6 +131,7 @@ export class FakeBackend implements Backend {
   private readonly statusListeners = new Set<(e: PhotoStatusEvent) => void>()
   private readonly pairListeners = new Set<(e: PairsEvent) => void>()
   private readonly locationListeners = new Set<(e: LocationEvent) => void>()
+  private readonly listedListeners = new Set<(e: ListedEvent) => void>()
   private readonly saveListeners = new Set<(e: SaveStateEvent) => void>()
   private readonly engineListeners = new Set<(e: EngineInfo) => void>()
   private readonly closeListeners = new Set<() => Promise<void>>()
@@ -211,6 +213,11 @@ export class FakeBackend implements Backend {
     p.photos = photos.map((x) => (x.kind === 'photo' ? { ...x, status, statusReason: reason } : x))
     for (const l of this.locationListeners) l({ projectId, state })
     for (const l of this.statusListeners) l({ projectId, photoIds, status, reason })
+  }
+
+  /** 模拟位置恢复后，后端重新读文件夹列到的 */
+  list(e: ListedEvent) {
+    for (const l of this.listedListeners) l(e)
   }
 
   /** 模拟后端自己重新核对时配对变了：other 为 null 是拆开 */
@@ -418,6 +425,10 @@ export class FakeBackend implements Backend {
     onPairs: (listener: (e: PairsEvent) => void) => {
       this.pairListeners.add(listener)
       return () => void this.pairListeners.delete(listener)
+    },
+    onListed: (listener: (e: ListedEvent) => void) => {
+      this.listedListeners.add(listener)
+      return () => void this.listedListeners.delete(listener)
     },
     onLocation: (listener: (e: LocationEvent) => void) => {
       this.locationListeners.add(listener)

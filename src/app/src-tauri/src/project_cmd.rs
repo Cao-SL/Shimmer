@@ -26,7 +26,7 @@ use shimmer_core::AdapterChoice;
 use shimmer_decode::DecodeCache;
 use shimmer_io::{
     CancelToken, CloseError, ErrorKind, Fs, FsConfig, IoError, Library, LibraryConfig, LocationKind, Opts, Originals,
-    PhotoView, Project, ProjectEvent, ProjectSummary, RelinkPlan, RelinkReport, ScanControl,
+    PhotoView, Project, ProjectEvent, ProjectScanEvent, ProjectSummary, RelinkPlan, RelinkReport, ScanControl,
     ScanOptions, SourcePath, ThumbCache, Thumbnail, ThumbnailDecoder, WritableRoot,
     fingerprint::is_pending,
     originals,
@@ -35,7 +35,7 @@ use shimmer_io::{
 };
 use shimmer_platform::paths::DataDirs;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::Deref,
     path::{Path, PathBuf},
     sync::{
@@ -154,7 +154,31 @@ impl Tokens {
 
 // ---------------------------------------------------------------- 打开的项目
 
-type EventSink = Arc<dyn Fn(ProjectEvent) + Send + Sync>;
+/// 送给界面的项目事件。
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum HubEvent {
+    Project(ProjectEvent),
+    /// 程序自己重新读文件夹时（位置恢复后）列到的：`{type: "listed", projectId, photos, folders, others}`。
+    /// `photos` 只有项目里原来没有的，`folders`、`others` 是全部（界面按编号去重）
+    Listed(Value),
+}
+
+type EventSink = Arc<dyn Fn(HubEvent) + Send + Sync>;
+
+/// 扫描事件转成给界面的 JSON：子文件夹带上令牌，不带路径。
+fn scan_json(e: &ProjectScanEvent, tokens: &Mutex<Tokens>) -> Value {
+    let mut v = serde_json::to_value(e).unwrap_or_default();
+    if let ProjectScanEvent::Batch { folders, .. } = e
+        && let Some(arr) = v.get_mut("folders").and_then(Value::as_array_mut)
+    {
+        let mut t = lock(tokens);
+        for (item, f) in arr.iter_mut().zip(folders) {
+            item["token"] = Value::String(t.issue(f.path.as_path().to_path_buf()));
+        }
+    }
+    v
+}
 
 /// 打开的项目、令牌和扫描。不依赖 tauri，命令和测试共用。
 pub struct Hub {
@@ -236,7 +260,7 @@ impl Hub {
             }
             let sink = lock(&events).clone();
             if let Some(sink) = sink {
-                sink(e);
+                sink(HubEvent::Project(e));
             }
         });
         let s = p.summary();
@@ -283,13 +307,29 @@ impl Hub {
         Ok(self.opened(p))
     }
 
-    /// 看一遍各个项目的照片所在的位置还在不在；从连不上变回来的，在后台重新核对它的照片（状态经项目事件送出）。
+    /// 看一遍各个项目的照片所在的位置还在不在；从连不上变回来的，在后台重新读一遍它的文件夹：
+    /// 照片的状态、配对经项目事件送出，断开期间新增的照片和文件夹经 [`HubEvent::Listed`] 送出。
     pub(crate) fn check_locations(&self) {
         let all: Vec<Project> = lock(&self.open).values().cloned().collect();
         for p in all {
             if p.check_locations() {
                 log::info!("照片所在的位置恢复了，重新核对照片");
-                p.scan(ScanOptions::default(), |_| {});
+                let known: HashSet<String> = p.summary().photo_ids.into_iter().collect();
+                let (id, events, tokens) = (p.id().to_owned(), self.events.clone(), self.tokens.clone());
+                p.scan(ScanOptions::default(), move |mut e| {
+                    let ProjectScanEvent::Batch { photos, folders, others, .. } = &mut e else { return };
+                    photos.retain(|x| !known.contains(&x.id));
+                    if photos.is_empty() && folders.is_empty() && others.is_empty() {
+                        return;
+                    }
+                    let mut v = scan_json(&e, &tokens);
+                    v["type"] = "listed".into();
+                    v["projectId"] = id.as_str().into();
+                    let sink = lock(&events).clone();
+                    if let Some(sink) = sink {
+                        sink(HubEvent::Listed(v));
+                    }
+                });
             }
         }
     }
@@ -610,7 +650,7 @@ impl Hub {
         self.exit_refused.store(false, Ordering::Release);
     }
 
-    fn subscribe(&self, sink: EventSink) {
+    pub(crate) fn subscribe(&self, sink: EventSink) {
         *lock(&self.events) = Some(sink);
     }
 
@@ -618,18 +658,7 @@ impl Hub {
         let p = self.project(project_id)?;
         let scan_id = shimmer_io::random_id();
         let tokens = self.tokens.clone();
-        let ctl = p.scan(ScanOptions::default(), move |e| {
-            let mut v = serde_json::to_value(&e).unwrap_or_default();
-            if let shimmer_io::ProjectScanEvent::Batch { folders, .. } = &e
-                && let Some(arr) = v.get_mut("folders").and_then(Value::as_array_mut)
-            {
-                let mut t = lock(&tokens);
-                for (item, f) in arr.iter_mut().zip(folders) {
-                    item["token"] = Value::String(t.issue(f.path.as_path().to_path_buf()));
-                }
-            }
-            sink(v);
-        });
+        let ctl = p.scan(ScanOptions::default(), move |e| sink(scan_json(&e, &tokens)));
         lock(&self.scans).insert(scan_id.clone(), ctl);
         Ok(scan_id)
     }
@@ -952,9 +981,9 @@ pub fn project_close(
     Ok(())
 }
 
-/// 订阅所有打开的项目的事件（照片状态、保存失败）。后订阅的替换先订阅的。
+/// 订阅所有打开的项目的事件（照片状态、保存失败、位置恢复后新列到的，见 [`HubEvent`]）。后订阅的替换先订阅的。
 #[tauri::command]
-pub fn project_subscribe(projects: State<'_, Projects>, events: Channel<ProjectEvent>) {
+pub fn project_subscribe(projects: State<'_, Projects>, events: Channel<HubEvent>) {
     projects.subscribe(Arc::new(move |e| {
         let _ = events.send(e);
     }));
@@ -1541,7 +1570,10 @@ mod tests {
         h.subscribe(Arc::new(move |e| lock(&sink).push(e)));
         let unsaved = h.close_window(false, || ()).expect_err("内容只在内存里，先不能关");
         assert_eq!((unsaved.len(), &unsaved[0].project_id, &unsaved[0].unsaved_photos), (1, &id, &vec![a.clone()]));
-        assert!(lock(&events).iter().any(|e| matches!(e, ProjectEvent::SaveFailed { .. })), "界面收到保存失败");
+        assert!(
+            lock(&events).iter().any(|e| matches!(e, HubEvent::Project(ProjectEvent::SaveFailed { .. }))),
+            "界面收到保存失败"
+        );
         assert_eq!(call(&s, &doc(&a, "v1"), &tone(2.0))["ok"], true, "窗口还在，照常能改");
 
         // 写成过一次，之后又写不进去：重新拦一次

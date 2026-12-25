@@ -4,6 +4,7 @@ import { Channel, invoke } from '@tauri-apps/api/core'
 import type {
   CacheInfo,
   EngineInfo,
+  ListedEvent,
   LocationEvent,
   LocationState,
   OpenedProject,
@@ -21,10 +22,9 @@ import type {
   Unsaved,
 } from '../../contract/project.ts'
 import type { ExportEstimate, ExportInfo, ExportPick, ExportSettings, ExportStatus, ExportTarget } from '../../contract/export.ts'
-import { folderItem } from '../../contract/project.ts'
 import type { ShimmerError } from '../../contract/errors.ts'
 import type { Backend, DocRef, IoConfig, PreviewRequest, ScanHandle } from '../api.ts'
-import { otherItem, parseFrame, photoItem, type RawCard, type RawPhoto, type RawScanEvent, type RawSummary, readOnlyOf } from './convert.ts'
+import { listed, parseFrame, photoItem, type RawCard, type RawListed, type RawPhoto, type RawScanEvent, type RawSummary, readOnlyOf } from './convert.ts'
 import { TauriCore } from './core.ts'
 import { ioCode, mapError, type RawUnsaved, toBackendError, unsavedOf } from './errors.ts'
 
@@ -43,6 +43,7 @@ type RawProjectEvent =
   | { readonly type: 'photoStatuses'; readonly projectId: string; readonly photoIds: readonly string[]; readonly status: PhotoStatus; readonly reason: string | null }
   | { readonly type: 'pairs'; readonly projectId: string; readonly pairs: readonly PairChange[] }
   | { readonly type: 'location'; readonly projectId: string; readonly state: LocationState }
+  | ({ readonly type: 'listed'; readonly projectId: string } & RawListed)
   | { readonly type: 'saveFailed'; readonly projectId: string; readonly error: unknown }
   | { readonly type: 'saveRecovered'; readonly projectId: string }
 
@@ -64,6 +65,7 @@ export class TauriBackend implements Backend {
   private readonly statusListeners = new Set<(e: PhotoStatusEvent) => void>()
   private readonly pairListeners = new Set<(e: PairsEvent) => void>()
   private readonly locationListeners = new Set<(e: LocationEvent) => void>()
+  private readonly listedListeners = new Set<(e: ListedEvent) => void>()
   private readonly saveListeners = new Set<(e: SaveStateEvent) => void>()
   private readonly engineListeners = new Set<(e: EngineInfo) => void>()
   private readonly closeListeners = new Set<() => Promise<void>>()
@@ -93,6 +95,7 @@ export class TauriBackend implements Backend {
         const photoIds = e.type === 'photoStatus' ? [e.photoId] : e.photoIds
         for (const l of this.statusListeners) l({ projectId: e.projectId, photoIds, status: e.status, reason: ioCode(e.reason) })
       } else if (e.type === 'pairs') for (const l of this.pairListeners) l({ projectId: e.projectId, pairs: e.pairs })
+      else if (e.type === 'listed') for (const l of this.listedListeners) l({ projectId: e.projectId, ...listed(e) })
       else if (e.type === 'location') for (const l of this.locationListeners) l({ projectId: e.projectId, state: e.state })
       else if (e.type === 'saveFailed') this.saveState(e.projectId, saveError(e.error))
       else if (e.type === 'saveRecovered') this.saveState(e.projectId, null)
@@ -194,6 +197,7 @@ export class TauriBackend implements Backend {
     applyRelink: (projectId: string) => call<RelinkReport>('project_relink_apply', { projectId }),
     cancelRelink: () => call<void>('project_relink_cancel'),
     onPairs: (l: (e: PairsEvent) => void) => this.listen(this.pairListeners, l),
+    onListed: (l: (e: ListedEvent) => void) => this.listen(this.listedListeners, l),
     onLocation: (l: (e: LocationEvent) => void) => this.listen(this.locationListeners, l),
     onPhotoStatus: (l: (e: PhotoStatusEvent) => void) => this.listen(this.statusListeners, l),
     onSaveState: (l: (e: SaveStateEvent) => void) => this.listen(this.saveListeners, l),
@@ -270,8 +274,7 @@ export class TauriBackend implements Backend {
       if (!live) return
       if (e.type === 'batch') {
         for (const p of e.photos) seen.add(p.id)
-        const photos = [...e.photos.map(photoItem), ...e.others.map(otherItem)]
-        const folders = e.folders.map((f) => folderItem(f.name, f.token))
+        const { photos, folders } = listed(e)
         const pairs = e.pairs ?? []
         if (photos.length || folders.length || pairs.length) onEvent({ kind: 'batch', photos, folders, ...(pairs.length ? { pairs } : {}) })
       } else if (e.type === 'failed') failed = mapError({ code: 'io', io: e.error })

@@ -269,15 +269,18 @@ test('项目事件：整个位置断开一次说完、位置的状态、配对',
   b.project.onPhotoStatus((e) => got.push(e))
   b.project.onLocation((e) => got.push(e))
   b.project.onPairs((e) => got.push(e))
+  b.project.onListed((e) => got.push([e.projectId, e.photos.map((p) => [p.id, p.kind]), e.folders.map((f) => f.token)]))
   const ch = s.channelOf('project_subscribe')
   s.send(ch, { type: 'photoStatuses', projectId: 'p', photoIds: ['a', 'b'], status: 'offline', reason: 'permissionDenied' })
   s.send(ch, { type: 'location', projectId: 'p', state: 'missing' })
   const pairs = [{ photoId: 'a', companionId: 'b', rating: 2, flag: 'pick' }]
   s.send(ch, { type: 'pairs', projectId: 'p', pairs })
+  s.send(ch, { type: 'listed', projectId: 'p', photos: [photo('n')], folders: [{ name: '第二天', token: 't9' }], others: [{ name: 'a.mp4', kind: 'video' }] })
   assert.deepEqual(got, [
     { projectId: 'p', photoIds: ['a', 'b'], status: 'offline', reason: 'permission' },
     { projectId: 'p', state: 'missing' },
     { projectId: 'p', pairs },
+    ['p', [['n', 'photo'], ['other/a.mp4', 'video']], ['t9']],
   ])
 })
 

@@ -5,6 +5,7 @@ mod tests {
     use crate::{
         io_cmd::{Relinking, Watch},
         photo::{FLAT_MIDDLE, Progress, flat_tiff},
+        project_cmd::HubEvent,
         view_cmd::tests::{TempDir, World, active, doc, expose, world_on, write_png},
     };
     use shimmer_decode::reason;
@@ -342,6 +343,43 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
         assert!(!b.faults.accesses().iter().any(|a| a.path.to_string_lossy().contains(&nas())), "关掉后不再访问");
         drop(watch);
+        drop(project);
+        b.w.hub.close_all();
+    }
+
+    /// 断开期间文件夹里多出来的照片、子文件夹和别的文件：恢复后送给界面，不用手动刷新
+    #[test]
+    fn 断开期间新增的_恢复后送给界面() {
+        let b = bed("open-added");
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        b.w.hub.subscribe(Arc::new(move |e| {
+            if let HubEvent::Listed(v) = e {
+                sink.lock().unwrap().push(v);
+            }
+        }));
+        b.w.hub.check_locations();
+        b.cut(Fault::Fail(io::ErrorKind::NetworkUnreachable));
+        b.w.hub.check_locations();
+        let project = b.w.hub.project(&b.project).unwrap();
+        assert_eq!(project.location(), LocationState::Offline);
+        let folder = b.w.dir.0.join("NAS/旅行");
+        write_png(&folder.join("新的.png"), 40, 30, 7);
+        std::fs::write(folder.join("片子.mp4"), b"x").unwrap();
+        std::fs::create_dir(folder.join("第二天")).unwrap();
+        b.faults.clear_rules();
+        b.w.hub.check_locations();
+        let list = |key: &str| -> Vec<serde_json::Value> {
+            events.lock().unwrap().iter().flat_map(|v| v[key].as_array().unwrap().clone()).collect()
+        };
+        wait_for("新增的", Duration::from_secs(10), || !list("photos").is_empty() && !list("folders").is_empty());
+        let photos = list("photos");
+        assert_eq!(photos.len(), 1, "原来就有的不再送：{photos:?}");
+        assert_eq!((&photos[0]["fileName"], &photos[0]["status"]), (&"新的.png".into(), &"ok".into()));
+        assert_eq!(list("others")[0]["name"], "片子.mp4");
+        let day = &list("folders")[0];
+        assert!(day["token"].is_string() && day["path"].is_null(), "只给令牌，不给路径：{day}");
+        assert!(events.lock().unwrap().iter().all(|v| v["type"] == "listed" && v["projectId"] == b.project.as_str()));
         drop(project);
         b.w.hub.close_all();
     }

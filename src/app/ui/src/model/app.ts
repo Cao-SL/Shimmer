@@ -217,6 +217,10 @@ export class AppModel {
       this.backend.project.onPairs((e) => {
         if (this.state.project?.summary.id === e.projectId) this.applyPairs(e.pairs)
       }),
+      this.backend.project.onListed((e) => {
+        const p = this.state.project
+        if (p && !p.closed && p.summary.id === e.projectId) this.addItems(p, e)
+      }),
       this.backend.project.onLocation(({ projectId, state }) => {
         const p = this.state.project
         if (p?.summary.id !== projectId) return
@@ -244,6 +248,19 @@ export class AppModel {
     if (this.slowClose) clearTimeout(this.slowClose)
     // 界面出错时整个界面会撤下来，刚改的设置照样要写
     if (this.saveTimer) void this.saveNow()
+  }
+
+  /** 加进新列到的照片和文件夹；已经列着的不重复加（位置恢复后，自己的扫描和后端的可能同时在列） */
+  private addItems(p: ProjectView, e: { readonly photos: readonly PhotoItem[]; readonly folders: readonly FolderItem[] }) {
+    const add = <T extends { readonly id: string }>(now: readonly T[], more: readonly T[]): readonly T[] => {
+      if (!more.length) return now
+      const have = new Set(now.map((x) => x.id))
+      const fresh = more.filter((x) => !have.has(x.id))
+      return fresh.length ? [...now, ...fresh] : now
+    }
+    const photos = add(p.photos, e.photos)
+    const folders = add(p.folders, e.folders)
+    if (photos !== p.photos || folders !== p.folders) this.store.set({ project: { ...p, photos, folders } })
   }
 
   /** 照片配上了、拆开了 */
@@ -693,7 +710,7 @@ export class AppModel {
       const p = this.state.project
       if (seq !== this.scanSeq || !p || p.closed || p.summary.id !== projectId) return
       if (e.kind === 'batch') {
-        this.store.set({ project: { ...p, photos: [...p.photos, ...e.photos], folders: e.folders.length ? [...p.folders, ...e.folders] : p.folders } })
+        this.addItems(p, e)
         if (e.pairs?.length) this.applyPairs(e.pairs)
       }
       else if (e.kind === 'done') this.store.set({ project: { ...p, scan: 'done' } })

@@ -113,6 +113,13 @@ export interface PairsEvent {
   readonly pairs: readonly PairChange[]
 }
 
+/** 程序自己重新读文件夹时（位置恢复后）列到的，可能有界面已经列着的 */
+export interface ListedEvent {
+  readonly projectId: string
+  readonly photos: readonly PhotoItem[]
+  readonly folders: readonly FolderItem[]
+}
+
 /** 扫描照片时分批送来的事件（IO-02 V10：先给第一批，可暂停和取消） */
 export type ScanEvent =
   | { readonly kind: 'batch'; readonly photos: readonly PhotoItem[]; readonly folders: readonly FolderItem[]; readonly pairs?: readonly PairChange[] }

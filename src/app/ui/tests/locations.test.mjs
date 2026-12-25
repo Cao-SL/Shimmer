@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { FakeBackend } from '../src/backend/fake/index.ts'
+import { folderItem } from '../src/contract/project.ts'
 import { AppModel } from '../src/model/app.ts'
 import { EditorModel } from '../src/model/editor.ts'
 import { mergePairs } from '../src/model/grid.ts'
@@ -123,6 +124,22 @@ test('位置断开和恢复：一条提示、照片一起标记；恢复后自�
   // 别的项目的事件不管
   backend.setLocation('p-weekend', 'missing')
   assert.equal(app.state.project.location, 'online')
+})
+
+test('断开期间新增的照片：恢复后自己出现，已经列着的不重复', async () => {
+  const { backend, app } = await setup('p-pairs')
+  const before = app.state.project
+  backend.setLocation('p-pairs', 'offline')
+  backend.setLocation('p-pairs', 'online')
+  assert.equal(app.state.project.scan, 'done', '没有清空重读')
+  const added = { ...before.photos[0], id: 'new', fileName: 'DSC_0200.NEF', companionId: null }
+  const folder = folderItem('第二天', 't9')
+  backend.list({ projectId: 'p-pairs', photos: [before.photos[0], added], folders: [folder] })
+  backend.list({ projectId: 'p-pairs', photos: [added], folders: [folder] })
+  backend.list({ projectId: 'p-weekend', photos: [{ ...added, id: 'x' }], folders: [] })
+  const { photos, folders } = app.state.project
+  assert.deepEqual(photos.map((p) => p.id), [...before.photos.map((p) => p.id), 'new'])
+  assert.deepEqual(folders.map((f) => f.id), [...before.folders.map((f) => f.id), folder.id])
 })
 
 test('整批重新关联：先看核对结果，确认了才改；配不上、取消、出错时都没有改', async () => {
