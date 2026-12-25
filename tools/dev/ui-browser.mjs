@@ -8,10 +8,11 @@
 //   editor    编辑页的细节：数值框 Esc 放弃、五位数色温不截断、直方图看得清、筛选后换照片、按住看原图、缩放；
 //             再让页面出一次渲染错误，核对出错页和日志内容
 //   export    导出：窗口各种样子的截图和文字检查；只用键盘全选 → 导出 → 看结果 → 收起；Ctrl 点、Shift 点多选（IO-20261216-03）
+//   tools     第二批调色工具：曲线、HSL、颜色分级、校准、黑白、颗粒的截图和文字检查；鼠标和键盘各操作一遍，撤销各是一步（CORE-20261225-02）
 //   perf      一万张照片的网格滚动：单元格数量、帧时间、内存（V8）
 //   mock      样稿 prototypes/ui-mock/index.html 的同尺寸截图，和正式界面并排的对照页 compare.html
 // 不下载浏览器，也不访问网络：页面由本脚本在 127.0.0.1 上提供，找不到浏览器就报错退出。
-// 用法：node tools/dev/ui-browser.mjs --out .tmp/<ChangeId>/<RunId> [--tasks shots,text,keyboard,editor,export,perf,mock] [--rounds 3] [--browser <exe>]
+// 用法：node tools/dev/ui-browser.mjs --out .tmp/<ChangeId>/<RunId> [--tasks shots,text,keyboard,editor,tools,export,perf,mock] [--rounds 3] [--browser <exe>]
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -22,7 +23,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const DIST = path.join(ROOT, 'src', 'app', 'ui', 'dist')
 const MOCK = path.join(ROOT, 'prototypes', 'ui-mock', 'index.html')
-const ALL_TASKS = ['shots', 'text', 'keyboard', 'editor', 'export', 'perf', 'mock']
+const ALL_TASKS = ['shots', 'text', 'keyboard', 'editor', 'tools', 'export', 'perf', 'mock']
 
 // ---------- 参数 ----------
 const args = process.argv.slice(2)
@@ -212,6 +213,7 @@ class Page {
       ArrowUp: [38, 'ArrowUp'],
       ArrowRight: [39, 'ArrowRight'],
       ArrowDown: [40, 'ArrowDown'],
+      Delete: [46, 'Delete'],
       '\\': [220, 'Backslash', '\\'],
     }
     let [code, name, text] = K[key] ?? []
@@ -1153,6 +1155,187 @@ async function taskMock(page, report) {
   await writeCompare()
 }
 
+/** 第二批调色工具（CORE-20261225-02 V7、V8）：截图、文字检查，鼠标和键盘各操作一遍 */
+async function taskTools(page, report) {
+  const steps = []
+  const audits = []
+  const check = (ok, what) => {
+    if (!ok) throw new Error(what)
+  }
+  const step = async (name, f) => {
+    try {
+      steps.push({ name, pass: true, detail: await f() })
+    } catch (e) {
+      steps.push({ name, pass: false, detail: String(e.message ?? e) })
+    }
+  }
+  const S = 'window.__shimmer'
+  const TOOLS = ['calibration', 'curve', 'hsl', 'blackWhite', 'colorGrading', 'grain'].map((n) => 'adjust.' + n)
+  // 打开几组、收起其余的；照片用没有改动过的 w3
+  const open = async (groups, { lang = 'zh-CN', theme = 'light' } = {}) => {
+    const collapsed = ['adjust.whiteBalance', 'adjust.tone', 'adjust.color', ...groups.map((g) => 'open:' + g)]
+    await page.fresh('#/', { lang, theme })
+    await page.eval(`${S}.app.updateSettings({ collapsedGroups: ${JSON.stringify(collapsed)} }), true`)
+    await page.eval(`location.hash = '#/edit/p-weekend/w3', true`)
+    await page.waitFor(`${S}.editor.state.status === 'ready'`)
+    await page.settle()
+  }
+  const state = () => page.eval(`(() => { const d = ${S}.editor.state.doc; return { undo: d.history.canUndo, revision: d.revision, ops: Object.fromEntries((d.document.layers[0].content.operations ?? []).map((o) => [o.type, o.params])) } })()`)
+  const undo = async () => {
+    await page.eval('document.activeElement?.blur(), true')
+    await page.key('z', { ctrl: true })
+    await sleep(300)
+    return state()
+  }
+  const drag = async (sel, from, to, count = 6) => {
+    const a = await page.at(sel, ...from)
+    const b = await page.at(sel, ...to)
+    await page.mouse('mousePressed', a)
+    for (let i = 1; i <= count; i++) await page.mouse('mouseMoved', { x: a.x + ((b.x - a.x) * i) / count, y: a.y + ((b.y - a.y) * i) / count }, { button: 'left', buttons: 1 })
+    await page.mouse('mouseReleased', b)
+    await sleep(300)
+  }
+  const near = (a, b, tol = 0.02) => Math.abs(a - b) <= tol
+
+  // 截图：六组全打开，窗口拉高到放得下
+  for (const theme of THEMES)
+    for (const lang of ['zh-CN', 'en']) {
+      await page.viewport(1280, 2000)
+      await open(TOOLS, { lang, theme })
+      await page.eval(`(async () => { const e = ${S}.editor
+        e.setParams('base', 'adjust.curve', { rgb: [[0, 0], [0.25, 0.17], [0.75, 0.85], [1, 1]], blue: [[0, 0.1], [1, 0.9]] })
+        e.setParams('base', 'adjust.hsl', { hueGreen: -30, saturationBlue: 40 })
+        e.setParams('base', 'adjust.colorGrading', { shadowsHue: 220, shadowsSaturation: 40, highlightsHue: 40, highlightsSaturation: 55 })
+        e.setParams('base', 'adjust.grain', { amount: 40 }); await e.idle(); return true })()`)
+      await page.settle()
+      await page.shot(path.join(OUT, `tools-${lang}-${theme}.png`))
+      const a = await page.eval(TEXT_AUDIT)
+      if (lang === 'zh-CN') a.cjk = []
+      audits.push({ lang, theme, ...a })
+      await page.eval(`document.getElementById('insp-tab-record').click(), true`)
+      await page.settle()
+      await page.shot(path.join(OUT, `tools-record-${lang}-${theme}.png`))
+      const r = await page.eval(TEXT_AUDIT)
+      if (lang === 'zh-CN') r.cjk = []
+      audits.push({ page: 'record', lang, theme, ...r })
+    }
+  await step('文字：英文不残留中文，不溢出、不截断', async () => {
+    const bad = audits.flatMap((a) => [...a.cjk, ...a.overflow].map((x) => ({ lang: a.lang, theme: a.theme, page: a.page, ...x })))
+    check(bad.length === 0, JSON.stringify(bad.slice(0, 12)))
+    return `${audits.length} 屏`
+  })
+
+  await page.viewport(1280, 900)
+  await step('默认只展开原来三组', async () => {
+    await page.fresh('#/edit/p-weekend/w3')
+    const groups = await page.eval(`[...document.querySelectorAll('.inspector .group')].map((g) => ({ name: g.querySelector('.group-title').textContent, open: g.classList.contains('is-open') }))`)
+    check(groups.length === 9 && groups.filter((g) => g.open).length === 3, JSON.stringify(groups))
+    return groups.map((g) => (g.open ? g.name : `（${g.name}）`)).join(' ')
+  })
+  const rgb = (s) => s.ops['adjust.curve']?.rgb
+  await step('曲线：点空白处加点并接着拖，一步撤销', async () => {
+    await open(['adjust.curve'])
+    await drag('.curve', [0.5, 0.5], [0.4, 0.3])
+    const s = await state()
+    check(rgb(s)?.length === 3 && near(rgb(s)[1][0], 0.4) && near(rgb(s)[1][1], 0.7), JSON.stringify(rgb(s)))
+    const u = await undo()
+    check(!u.undo && !u.ops['adjust.curve'], '撤销一次没有回到拖之前')
+    return rgb(s)
+  })
+  await step('曲线：拖已有的点；双击删点；分通道互不影响', async () => {
+    await open(['adjust.curve'])
+    await drag('.curve', [0.5, 0.5], [0.5, 0.3])
+    await sleep(700)
+    await drag('.curve', [0.5, 0.3], [0.6, 0.2])
+    const moved = rgb(await state())
+    check(moved.length === 3 && near(moved[1][0], 0.6) && near(moved[1][1], 0.8), `拖点：${JSON.stringify(moved)}`)
+    await sleep(700)
+    const p = await page.at('.curve', 0.6, 0.2)
+    for (const clickCount of [1, 2]) for (const type of ['mousePressed', 'mouseReleased']) await page.mouse(type, p, { clickCount })
+    await sleep(300)
+    check(rgb(await state()).length === 2, '双击没有删掉点')
+    await page.eval(`document.querySelectorAll('.curve-editor [role=radio]')[1].click(), true`)
+    await drag('.curve', [0.5, 0.5], [0.5, 0.6])
+    const s = await state()
+    check(s.ops['adjust.curve'].red.length === 3 && rgb(s).length === 2, '红色通道没有单独改')
+    return s.ops['adjust.curve'].red
+  })
+  await step('曲线：只用键盘加点、挪点、删点', async () => {
+    await open(['adjust.curve'])
+    await page.eval(`document.querySelectorAll('.curve-foot button')[0].focus(), true`)
+    await page.key('Enter')
+    await sleep(200)
+    const f = await page.eval(FOCUS_INFO)
+    check(f.role === 'slider' && f.visible, `加点后焦点不在点上或看不见：${JSON.stringify(f)}`)
+    for (const [k, o] of [['ArrowUp', { shift: true }], ['ArrowUp', { shift: true }], ['ArrowLeft', {}]]) await page.key(k, o)
+    await sleep(900)
+    const s = rgb(await state())
+    check(s.length === 3 && near(s[1][1], 0.5 + 20 / 255, 0.003) && near(s[1][0], 0.5 - 1 / 255, 0.003), JSON.stringify(s))
+    check(await page.eval(`${S}.app.state.route.photoId === 'w3'`), '方向键把照片翻走了')
+    await page.shot(path.join(OUT, 'tools-curve-focus.png'))
+    await page.key('Delete')
+    await sleep(300)
+    check(rgb(await state()).length === 2, 'Delete 没有删掉点')
+    let u = await undo()
+    u = await undo()
+    check(rgb(u).length === 3 && rgb(u)[1][1] === 0.5, `连续按键应当是一步：${JSON.stringify(rgb(u))}`)
+    return s
+  })
+  await step('色轮：拖一次是一步，双击复位，方向键能调', async () => {
+    await open(['adjust.colorGrading'])
+    await drag('.wheel', [0.5, 0.5], [0.5, 0.25])
+    let g = (await state()).ops['adjust.colorGrading']
+    check(near(g.shadowsHue, 90, 2) && near(g.shadowsSaturation, 50, 3), JSON.stringify(g))
+    const got = { hue: g.shadowsHue, saturation: g.shadowsSaturation }
+    const u = await undo()
+    check(!u.undo && !u.ops['adjust.colorGrading'], '撤销一次没有回到拖之前')
+    await page.eval(`document.querySelectorAll('.wheel')[2].focus(), true`)
+    await page.key('ArrowUp', { shift: true })
+    await page.key('ArrowUp', { shift: true })
+    await page.key('ArrowRight', { shift: true })
+    await sleep(900)
+    g = (await state()).ops['adjust.colorGrading']
+    check(g.highlightsHue === 10 && g.highlightsSaturation === 20, `方向键：${JSON.stringify(g)}`)
+    const p = await page.at('.wheel-box:nth-child(3) .wheel', 0.7, 0.7)
+    for (const clickCount of [1, 2]) for (const type of ['mousePressed', 'mouseReleased']) await page.mouse(type, p, { clickCount })
+    await sleep(300)
+    g = (await state()).ops['adjust.colorGrading']
+    check(g.highlightsSaturation === 0, `双击没有复位：${JSON.stringify(g)}`)
+    return got
+  })
+  await step('HSL：三页各八条，拖一条是一步', async () => {
+    await open(['adjust.hsl'])
+    const counts = []
+    for (let i = 0; i < 3; i++) {
+      await page.eval(`document.querySelectorAll('.tool-pages [role=radio]')[${i}].click(), true`)
+      await sleep(100)
+      counts.push(await page.eval(`document.querySelectorAll('.tool-pages .slider-row').length`))
+      await page.shot(path.join(OUT, `tools-hsl-${i}.png`))
+    }
+    check(counts.every((n) => n === 8), JSON.stringify(counts))
+    await drag('.tool-pages .slider-row:nth-of-type(3) .slider', [0.5, 0.5], [0.8, 0.5])
+    const h = (await state()).ops['adjust.hsl']
+    const changed = Object.entries(h ?? {}).filter(([, v]) => v !== 0)
+    check(changed.length === 1 && changed[0][0].startsWith('luminance') && changed[0][1] > 20, JSON.stringify(changed))
+    const u = await undo()
+    check(!u.undo, '拖一条应当是一步')
+    return changed
+  })
+  await step('黑白、校准、颗粒：普通滑块；复位、停用', async () => {
+    await open(['adjust.blackWhite', 'adjust.calibration', 'adjust.grain'])
+    const rows = await page.eval(`document.querySelectorAll('.inspector .group.is-open .slider-row').length`)
+    check(rows === 9 + 7 + 3, `${rows} 条滑块`)
+    await page.eval(`(async () => { ${S}.editor.setParams('base', 'adjust.blackWhite', { amount: 100 }); await ${S}.editor.idle(); return true })()`)
+    await page.settle()
+    await page.shot(path.join(OUT, 'tools-black-white.png'))
+    const reset = await page.eval(`(() => { const g = [...document.querySelectorAll('.inspector .group')].find((x) => x.querySelector('.dot')); const b = g.querySelector('.chip'); const was = b.disabled; b.click(); return was })()`)
+    await sleep(300)
+    check(reset === false && (await state()).ops['adjust.blackWhite'].amount === 0, '复位没有生效')
+    return rows
+  })
+  report.tools = { steps, pass: steps.every((s) => s.pass) }
+}
+
 async function writeCompare() {
   const rows = []
   for (const p of PAGES.filter((x) => x.mock))
@@ -1193,6 +1376,7 @@ try {
   if (tasks.includes('keyboard')) await taskHome(page, report)
   if (tasks.includes('keyboard')) await taskUnsaved(page, report)
   if (tasks.includes('editor')) await taskEditor(page, report, errors)
+  if (tasks.includes('tools')) await taskTools(page, report)
   if (tasks.includes('export')) await taskExport(page, report)
   if (tasks.includes('perf')) await taskPerf(page, report)
   if (tasks.includes('mock')) await taskMock(page, report)
@@ -1206,6 +1390,6 @@ try {
   await sleep(500)
   await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }).catch(() => {})
 }
-const failed = [report.text && !report.text.pass && 'text', report.keyboard && !report.keyboard.pass && 'keyboard', report.folders && !report.folders.pass && 'folders', report.home && !report.home.pass && 'home', report.unsaved && !report.unsaved.pass && 'unsaved', report.editor && !report.editor.pass && 'editor', report.export && !report.export.pass && 'export', errors.length && 'page-errors'].filter(Boolean)
-console.log(JSON.stringify({ out: OUT, text: report.text?.pass, cjk: report.text?.cjkResidue.length, overflow: report.text?.overflow.length, keyboard: report.keyboard?.pass, folders: report.folders?.pass, home: report.home?.pass, unsaved: report.unsaved?.pass, editor: report.editor?.pass, export: report.export?.pass, idle: report.perf?.idle, perf: report.perf?.passes?.map((p) => ({ p95: p.p95, cells: p.maxCells, heap: p.after.heapMB })), uiOnly: report.perf?.uiOnly?.map((p) => ({ p50: p.p50, p95: p.p95, worst: p.worst })), pageErrors: errors.length }, null, 1))
+const failed = [report.text && !report.text.pass && 'text', report.keyboard && !report.keyboard.pass && 'keyboard', report.folders && !report.folders.pass && 'folders', report.home && !report.home.pass && 'home', report.unsaved && !report.unsaved.pass && 'unsaved', report.editor && !report.editor.pass && 'editor', report.tools && !report.tools.pass && 'tools', report.export && !report.export.pass && 'export', errors.length && 'page-errors'].filter(Boolean)
+console.log(JSON.stringify({ out: OUT, text: report.text?.pass, cjk: report.text?.cjkResidue.length, overflow: report.text?.overflow.length, keyboard: report.keyboard?.pass, folders: report.folders?.pass, home: report.home?.pass, unsaved: report.unsaved?.pass, editor: report.editor?.pass, tools: report.tools?.pass, export: report.export?.pass, idle: report.perf?.idle, perf: report.perf?.passes?.map((p) => ({ p95: p.p95, cells: p.maxCells, heap: p.after.heapMB })), uiOnly: report.perf?.uiOnly?.map((p) => ({ p50: p.p50, p95: p.p95, worst: p.worst })), pageErrors: errors.length }, null, 1))
 process.exit(failed.length ? 1 : 0)

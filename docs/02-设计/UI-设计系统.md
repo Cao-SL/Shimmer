@@ -39,7 +39,7 @@
 | 滑块 | `track`、`thumb`、`thumb-ring`、`shadow-thumb` | 轨道（≥3:1）、圆钮、圆钮描边 |
 | 照片上的标记 | `badge-bg`、`on-badge`、`mark`、`mark-halo`、`shadow-mark`、`scrim`、`mask-tint` | 缩略图角标（格式、状态）、编号标注、遮罩 |
 | 阴影 | `shadow-1`、`shadow-2` | 卡片；浮层（菜单、对话框、窄窗口下的检查器） |
-| 调色专用 | `hue-0`～`hue-7`、`wheel-*`、`channel-r/g/b` | 色相标记、色轮（N11 用）；直方图的红绿蓝 |
+| 调色专用 | `hue-0`～`hue-7`、`ramp-*`、`wheel-*`、`channel-r/g/b` | HSL 的八种颜色和滑轨的灰、暗、亮端；色轮和整圈色相的滑轨；直方图和分通道曲线的红绿蓝 |
 | 组件尺寸 | `size-toolbar` 48、`sidebar` 216、`inspector` 332、`filmstrip` 72、`control` 28、`control-sm` 22、`icon` 16、`track` 3、`thumb` 14、`label` 68、`label-wide` 96、`value` 56、`histogram` 88、`menu` 220、`card-min` 168、`thumb-default` 180、`content-max` 760、`modal` 440、`narrow` 1000 等 | 布局的固定尺寸 |
 
 ### 1.3 N08 新增和改动的 token
