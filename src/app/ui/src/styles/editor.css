@@ -119,6 +119,18 @@
   color: var(--color-text-secondary);
 }
 
+.open-progress {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-3);
+}
+
+.open-progress .progress {
+  width: var(--size-modal);
+  max-width: 100%;
+  margin: 0;
+}
+
 .badge-before,
 .split-label {
   position: absolute;

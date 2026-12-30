@@ -161,6 +161,15 @@
   color: var(--color-text-tertiary);
 }
 
+/* 当前项目的照片在哪里（IO-20261216-01） */
+.side-location {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  color: var(--color-text-secondary);
+}
+
 /* 窄窗口：侧栏只留图标（UI-02 2.2） */
 :root[data-narrow] .app {
   grid-template-columns: calc(var(--size-control) + var(--space-2) * 2 + var(--border-width)) minmax(0, 1fr);
@@ -174,6 +183,10 @@
 :root[data-narrow] .nav-item {
   justify-content: center;
   padding: 0;
+}
+
+:root[data-narrow] .side-location {
+  justify-content: center;
 }
 
 :root[data-narrow] :is(.sidebar-name, .nav-label, .nav-tail, .side-title) {
@@ -453,6 +466,18 @@ button.card:hover {
 .badge .icon {
   width: var(--space-3);
   height: var(--space-3);
+}
+
+/* 同时拍出的 RAW 和 JPEG：前面是显示着的，点一下换另一张 */
+.badge-pair {
+  border: 0;
+  cursor: pointer;
+  pointer-events: auto;
+  font-weight: var(--weight-medium);
+}
+
+.badge-twin {
+  font-weight: var(--weight-regular);
 }
 
 .badge-edited {

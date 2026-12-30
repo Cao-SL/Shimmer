@@ -13,6 +13,9 @@ license-file.workspace = true
 default = ["tauri/custom-protocol"]
 # 测量拖动延迟用（tools/dev/measure-drag.ps1），发布的安装包不开
 bench = []
+# 测试版：内置远程调试通道（ARCH-20261216-02）。默认不开，发布版没有它的任何代码、界面和依赖。
+# 界面要先用 SHIMMER_REMOTE_DEBUG=1 构建到 src/app/ui/dist-remote（见 build.rs）
+remote-debug = ["bench", "dep:base64", "dep:shimmer-remote", "dep:shimmer-selftest", "shimmer-platform/device-info"]
 
 [build-dependencies]
 tauri-build.workspace = true
@@ -35,6 +38,10 @@ tauri-plugin-dialog.workspace = true
 shimmer-export.workspace = true
 # UI-20261216-02：缩略图缓存的存取格式；测试里也用它生成打开照片用的 PNG
 png.workspace = true
+# ARCH-20261216-02：远程调试通道（remote_cmd.rs），只在 remote-debug 开关打开时带上
+base64 = { workspace = true, optional = true }
+shimmer-remote = { workspace = true, optional = true }
+shimmer-selftest = { workspace = true, optional = true }
 
 [dev-dependencies]
 # IO-20261216-02：测试"关闭时写盘很慢"要用故障注入的底层；只在编译测试时打开，正式构建里没有

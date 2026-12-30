@@ -23,14 +23,17 @@ export interface SliderRowProps {
   onChange: (value: number, gesture: string | null) => void
   /** 拖动开始、结束（编辑页用来切换低清和清晰的预览） */
   onGesture?: (active: boolean) => void
-  wide?: boolean
+  /** 名称占的宽度，见 params.ts 的 labelWidth */
+  wide?: boolean | 'long'
+  /** 滑轨的颜色渐变（CSS 渐变，只用设计 token）；给了就不画填充 */
+  ramp?: string
 }
 
 const KEY_IDLE_MS = 700
 
 const STEP_KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'])
 
-export function SliderRow({ label, spec, value, disabled, onChange, onGesture, wide }: SliderRowProps) {
+export function SliderRow({ label, spec, value, disabled, onChange, onGesture, wide, ramp }: SliderRowProps) {
   const t = useT()
   const id = useId()
   const gesture = useRef<string | null>(null)
@@ -81,7 +84,7 @@ export function SliderRow({ label, spec, value, disabled, onChange, onGesture, w
   const pos = (v: number) => ((range.at(v) - range.min) / (range.max - range.min)) * 100
   const from = pos(spec.default)
   const to = pos(shown)
-  const fill = { '--fill-from': `${Math.min(from, to)}%`, '--fill-to': `${Math.max(from, to)}%` } as CSSProperties
+  const fill = { '--fill-from': `${Math.min(from, to)}%`, '--fill-to': `${Math.max(from, to)}%`, ...(ramp ? { '--ramp': ramp } : {}) } as CSSProperties
   const over = outsideSoft(shown, spec)
 
   const commitText = () => {
@@ -97,14 +100,14 @@ export function SliderRow({ label, spec, value, disabled, onChange, onGesture, w
   }
 
   return (
-    <div className={cx('slider-row', wide && 'is-wide', disabled && 'is-disabled')}>
+    <div className={cx('slider-row', wide === true && 'is-wide', wide === 'long' && 'is-long', disabled && 'is-disabled')}>
       <label htmlFor={id} className="slider-label" title={label} onDoubleClick={() => !disabled && shown !== spec.default && onChange(spec.default, null)}>
         {label}
       </label>
       <input
         id={id}
         type="range"
-        className="slider"
+        className={cx('slider', ramp && 'has-ramp')}
         style={fill}
         min={range.min}
         max={range.max}

@@ -78,8 +78,8 @@ fn schema_files() -> Vec<SchemaFile> {
             schema: schema_of::<EditDocument>(),
         },
         SchemaFile {
-            file: "operation-registry.v1.0.schema.json",
-            title: "浮光 操作登记表导出文件 v1.0",
+            file: "operation-registry.v1.1.schema.json",
+            title: "浮光 操作登记表导出文件 v1.1",
             root_name: Some("RegistryExport"),
             schema: schema_of::<RegistryExport>(),
         },
@@ -120,7 +120,7 @@ pub fn generated_files(root: &Path) -> Result<Vec<GeneratedFile>, String> {
         .collect();
 
     out.push(GeneratedFile {
-        path: format!("{EXAMPLES_DIR}/operation-registry.v1.0.json"),
+        path: format!("{EXAMPLES_DIR}/operation-registry.v1.1.json"),
         contents: to_canonical_json(&Registry::builtin().export()),
     });
 

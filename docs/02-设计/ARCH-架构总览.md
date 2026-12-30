@@ -17,6 +17,8 @@ src\                              Rust 工作区根（Cargo.toml、Cargo.lock、
 │   ├── shimmer-core\             图像内核：渲染器（GPU 与 CPU 两条路）、预览缩小图、测试图
 │   ├── shimmer-io\               文件访问与项目包（N07 起）
 │   ├── shimmer-export\           导出：缩放、输出锐化、编码、拍摄信息、文件名、队列（N09 起，见 IO-导出.md）
+│   ├── shimmer-remote\           远程调试通道：协议、配对和加密、服务端和客户端库（N12，只进测试版，见 ARCH-远程调试通道.md）
+│   ├── shimmer-selftest\         设备自测：GPU 金样、拖动延迟、导出计时（只进测试版）
 │   └── shimmer-platform\         平台适配层：窗口与 WebView2 设置、预览显示通道、数据目录、日志
 └── app\
     ├── src-tauri\                应用外壳（Tauri 2）：命令行参数、渲染线程、界面调用的命令、打包配置、图标
@@ -30,7 +32,7 @@ tools\dev\                        开发工具：verify.ps1（统一验证入口
 .github\workflows\product.yml     产品的自动构建
 ```
 
-工作区成员都在 `src\Cargo.toml` 的 `members` 里登记；`tests\` 和 `tools\dev\net-check\` 不在 `src\` 下，用 `package.workspace` 指回工作区。
+工作区成员都在 `src\Cargo.toml` 的 `members` 里登记；`tests\`、`tools\dev\net-check\`、`tools\dev\remote-cli\` 不在 `src\` 下，用 `package.workspace` 指回工作区。
 
 ### 1.2 依赖方向
 
@@ -47,6 +49,7 @@ app/ui  ──(命令和预览通道)──▶  app/src-tauri
 ```
 
 - 只能从上往下依赖，不能反过来：`shimmer-core`、`shimmer-io` 不得依赖 `shimmer-platform` 或应用外壳；`shimmer-contract` 不依赖本仓库的其他包。
+- `shimmer-remote`、`shimmer-selftest` 是外壳的可选依赖，编译开关 `remote-debug` 打开时才带上（测试版）；其他包不得依赖它们，发布版里没有它们由 `tools\dev\check-release-clean.mjs` 检查。
 - 界面只通过外壳的命令和预览显示通道与内核交流，不直接碰文件和图像数据。
 
 ### 1.3 平台无关（铁律 5）
@@ -88,7 +91,7 @@ app/ui  ──(命令和预览通道)──▶  app/src-tauri
 
 正式界面的行为和它用的命令见 `UI-主界面.md`（第 6 节），项目和文件见 `IO-文件访问与项目包.md` 2.9。这里只写外壳怎么打开照片、出图。
 
-- **打开照片**：界面给项目和照片编号，外壳的 `view_open`（`view_cmd.rs`，后台线程）从项目查到路径，经解码子进程解码（文件只读）、建缩小图金字塔。外壳只留一张打开的照片；后来的打开取消还没解完的那次。打不开时返回原因代码（`shimmer_decode::reason`，八种），界面按语言显示（`openFailure.ts` 和语言文件里的 `open.reason.*`），解码库给的原文不显示。解码的提示原样显示在画面上方。打开照片用一个解码器、同一时间只解一张；缩略图另用两个（`thumbs.rs`），排队时不挡着打开照片；子进程都按需启动、复用。日志只记扩展名、尺寸、耗时和错误种类。选文件、选文件夹的系统对话框由 `project_cmd.rs` 用 `tauri-plugin-dialog` 弹出，只在 Rust 里调用，不给网页开权限。
+- **打开照片**：界面给项目和照片编号，外壳的 `view_open`（`view_cmd.rs`，后台线程）从项目查到路径，经文件访问层读进内存（网络位置和移动盘上的先整张复制到本机，见 `IO-文件访问与项目包.md` 第 11 节），再由解码子进程解码、建缩小图金字塔。外壳只留一张打开的照片；后来的打开取消还没解完的那次。打不开时返回原因代码（`shimmer_decode::reason`，八种），界面按语言显示（`openFailure.ts` 和语言文件里的 `open.reason.*`），解码库给的原文不显示。解码的提示原样显示在画面上方。打开照片用一个解码器、同一时间只解一张；缩略图另用两个（`thumbs.rs`），排队时不挡着打开照片；子进程都按需启动、复用。日志只记扩展名、尺寸、耗时和错误种类。选文件、选文件夹的系统对话框由 `project_cmd.rs` 用 `tauri-plugin-dialog` 弹出，只在 Rust 里调用，不给网页开权限。
 - **解码缓存**：外壳启动时建 `DecodeCache`，目录是 `DataDirs::cache` 下的 `decoded`（Windows 在应用本机数据目录的 `cache\` 下，macOS 在系统给应用的缓存目录，`--data-dir` 时在那个目录里）。打开照片先查缓存，命中就不启动解码；没命中时解码完、画面出来以后在后台线程写缓存（同一时间只写一条）。缓存的任何故障都只记一条不含路径的警告、改为直接解码。做法见 `CORE-图像内核.md` 第 6 节。
 - **解码子进程的位置**：`shimmer-decode-worker` 要和主程序在同一目录（`Config::next_to_current_exe`）。开发时 `cargo build -p shimmer -p shimmer-decode` 会把两者编到同一目录；安装包还没有带上子进程（N24 打包时处理），外壳启动时找不到会记一条警告，打开照片时报"解码进程不可用"。
 - **编辑文档**：在打开的项目里，每种修法一份（`Hub` 实现 `DocumentStore`，见 `IO-文件访问与项目包.md` 2.9），登记表是 `shimmer_core::viewer::registry()`。不带 `doc` 的命令仍用外壳的内存文档，只有开发页的测试图用它。

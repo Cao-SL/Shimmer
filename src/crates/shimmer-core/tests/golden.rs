@@ -17,7 +17,7 @@ use shimmer_core::AdapterChoice;
 use shimmer_core::adjust;
 use shimmer_core::color;
 use shimmer_core::compare;
-use shimmer_core::doc::build::{adjustment_layer, bitmap_part, mask, operation, pixel_layer, png_asset};
+use shimmer_core::doc::build::{adjustment_layer, bitmap_part, mask, operation, pixel_layer, png_asset, with_points};
 use shimmer_core::doc::{AssetImage, Assets};
 use shimmer_core::gpu_pipeline::GpuPipeline;
 use shimmer_core::mask::Bitmap;
@@ -141,6 +141,11 @@ impl Runner {
             }
         }
         self.outcomes.push(golden::check(scene, case, description, w, h, &px, Tolerance::SYNTHETIC, Depth::Sixteen));
+        if let Some(report) = golden::report_dir() {
+            // 对比页里给人看的"调整前"
+            let (_, _, before) = render(source, &prepared(source, &EditDocument::new(), &self.assets), space);
+            golden::write_png(&report.join(&id).join("before.png"), w, h, &before, Depth::Eight);
+        }
     }
 
     fn finish(self) {
@@ -400,7 +405,354 @@ fn 金样() {
         );
     }
 
+    color_tools(&mut o);
     o.finish();
+}
+
+/// 第二批调色工具（CORE-20261225-02）：曲线、HSL、颜色分级、原色校准、黑白、颗粒，以及几种叠加
+fn color_tools(o: &mut Runner) {
+    let srgb = OutputSpace::Srgb;
+    let ramps = Arc::new(synth::ramps());
+    let checker = Arc::new(synth::checker());
+    let from_plane = |p: Plane| {
+        let data = p.data.iter().flatten().copied().collect();
+        Arc::new(SourceImage::from_rgba_f32(p.width, p.height, data).unwrap())
+    };
+    // 色相从左到右一整圈
+    let sweep = from_plane(synth::hue_sweep());
+    // 不缩小出图（256 像素宽），看得到颗粒本来的样子
+    let native = from_plane(ramps.read_rect(0, 0, 256, 192).unwrap());
+
+    // ---- 曲线 ----
+    type Curves<'a> = &'a [(&'a str, &'a [[f64; 2]])];
+    let zigzag: Vec<[f64; 2]> = (0..16).map(|i| [f64::from(i) / 15.0, if i % 2 == 0 { 0.25 } else { 0.75 }]).collect();
+    let curves: [(&str, &str, &Arc<SourceImage>, Curves); 7] = [
+        ("s_curve", "渐变图，整体 S 形", &ramps, &[("rgb", &[[0.0, 0.0], [0.25, 0.16], [0.75, 0.86], [1.0, 1.0]])]),
+        ("faded", "渐变图，黑场抬高、白场压低（只有两个点）", &ramps, &[("rgb", &[[0.0, 0.12], [1.0, 0.88]])]),
+        ("inverted", "渐变图，整体反相", &ramps, &[("rgb", &[[0.0, 1.0], [1.0, 0.0]])]),
+        ("sixteen_points", "渐变图，十六个点上下起伏", &ramps, &[("rgb", &zigzag)]),
+        (
+            "crowded_points",
+            "渐变图，几个点挤在一起（近似阶跃），两端不到头",
+            &ramps,
+            &[("rgb", &[[0.1, 0.0], [0.498, 0.35], [0.5, 0.36], [0.502, 0.7], [0.9, 1.0]])],
+        ),
+        (
+            "channels",
+            "色卡，红、绿、蓝各一条（暗部偏青、亮部偏暖）",
+            &checker,
+            &[
+                ("red", &[[0.0, 0.0], [0.3, 0.22], [0.7, 0.78], [1.0, 1.0]]),
+                ("green", &[[0.0, 0.03], [1.0, 0.97]]),
+                ("blue", &[[0.0, 0.1], [0.5, 0.5], [1.0, 0.85]]),
+            ],
+        ),
+        (
+            "rgb_and_channel",
+            "色卡，整体 S 形再加红色通道",
+            &checker,
+            &[
+                ("rgb", &[[0.0, 0.0], [0.3, 0.2], [0.8, 0.9], [1.0, 1.0]]),
+                ("red", &[[0.0, 0.0], [0.5, 0.6], [1.0, 1.0]]),
+            ],
+        ),
+    ];
+    for (name, description, source, points) in curves {
+        let doc = base_only(with_points(operation("curve", "adjust.curve", &[]), points));
+        o.run("curve", name, description, source, &doc, srgb);
+    }
+
+    // ---- 只有数字参数的五种 ----
+    let alternate = |prefix: &str| -> Vec<(String, f64)> {
+        ["Red", "Orange", "Yellow", "Green", "Aqua", "Blue", "Purple", "Magenta"]
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (format!("{prefix}{c}"), if i % 2 == 0 { 100.0 } else { -100.0 }))
+            .collect()
+    };
+    // 参数名活到测试结束：用例不多，漏掉这点内存没关系
+    let leak = |p: Vec<(String, f64)>| -> Vec<(&'static str, f64)> {
+        p.into_iter().map(|(k, x)| (&*Box::leak(k.into_boxed_str()), x)).collect()
+    };
+    // 场景、用例、操作类型、说明、图、参数
+    type Case<'a> = (&'a str, &'a str, &'a str, &'a str, &'a Arc<SourceImage>, Vec<(&'static str, f64)>);
+    let cases: Vec<Case> = vec![
+        (
+            "hsl",
+            "hue_alternating",
+            "adjust.hsl",
+            "色相扫描，八种颜色的色相一正一负拉到头",
+            &sweep,
+            leak(alternate("hue")),
+        ),
+        (
+            "hsl",
+            "saturation_alternating",
+            "adjust.hsl",
+            "色相扫描，饱和度一正一负拉到头",
+            &sweep,
+            leak(alternate("saturation")),
+        ),
+        (
+            "hsl",
+            "luminance_alternating",
+            "adjust.hsl",
+            "色相扫描，明亮度一正一负拉到头",
+            &sweep,
+            leak(alternate("luminance")),
+        ),
+        (
+            "hsl",
+            "red_only",
+            "adjust.hsl",
+            "色相扫描，只调红色（相邻的橙、洋红平滑过渡，蓝不变）",
+            &sweep,
+            vec![("hueRed", 80.0), ("saturationRed", -60.0), ("luminanceRed", 40.0)],
+        ),
+        (
+            "hsl",
+            "darker_sky_warmer_green",
+            "adjust.hsl",
+            "色卡，压暗并加浓蓝色、绿色偏黄、橙色提亮",
+            &checker,
+            vec![("luminanceBlue", -60.0), ("saturationBlue", 30.0), ("hueGreen", -70.0), ("luminanceOrange", 25.0)],
+        ),
+        (
+            "color_grading",
+            "shadows_teal",
+            "adjust.colorGrading",
+            "渐变图，只染阴影（青）",
+            &ramps,
+            vec![("shadowsHue", 190.0), ("shadowsSaturation", 80.0)],
+        ),
+        (
+            "color_grading",
+            "midtones_magenta",
+            "adjust.colorGrading",
+            "渐变图，只染中间调（洋红）并提亮",
+            &ramps,
+            vec![("midtonesHue", 310.0), ("midtonesSaturation", 80.0), ("midtonesLuminance", 40.0)],
+        ),
+        (
+            "color_grading",
+            "highlights_orange",
+            "adjust.colorGrading",
+            "渐变图，只染高光（橙）并压暗",
+            &ramps,
+            vec![("highlightsHue", 35.0), ("highlightsSaturation", 80.0), ("highlightsLuminance", -40.0)],
+        ),
+        (
+            "color_grading",
+            "global_tint",
+            "adjust.colorGrading",
+            "色卡，全局偏蓝",
+            &checker,
+            vec![("globalHue", 230.0), ("globalSaturation", 40.0)],
+        ),
+        (
+            "color_grading",
+            "balance_plus80",
+            "adjust.colorGrading",
+            "渐变图，阴影青、高光橙，平衡 +80（高光占得多），混合 0",
+            &ramps,
+            vec![
+                ("shadowsHue", 190.0),
+                ("shadowsSaturation", 80.0),
+                ("highlightsHue", 35.0),
+                ("highlightsSaturation", 80.0),
+                ("balance", 80.0),
+                ("blending", 0.0),
+            ],
+        ),
+        (
+            "color_grading",
+            "balance_minus80",
+            "adjust.colorGrading",
+            "渐变图，阴影青、高光橙，平衡 −80（阴影占得多），混合 100",
+            &ramps,
+            vec![
+                ("shadowsHue", 190.0),
+                ("shadowsSaturation", 80.0),
+                ("highlightsHue", 35.0),
+                ("highlightsSaturation", 80.0),
+                ("balance", -80.0),
+                ("blending", 100.0),
+            ],
+        ),
+        (
+            "calibration",
+            "hue_shift",
+            "adjust.calibration",
+            "色卡，红往黄、绿往青、蓝往青",
+            &checker,
+            vec![("redHue", 60.0), ("greenHue", 50.0), ("blueHue", -70.0)],
+        ),
+        (
+            "calibration",
+            "saturation_mixed",
+            "adjust.calibration",
+            "色卡，蓝原色加浓、红原色变淡",
+            &checker,
+            vec![("blueSaturation", 100.0), ("redSaturation", -60.0)],
+        ),
+        (
+            "calibration",
+            "extreme",
+            "adjust.calibration",
+            "色相扫描，六项全部拉到头",
+            &sweep,
+            vec![
+                ("redHue", 100.0),
+                ("greenHue", -100.0),
+                ("blueHue", 100.0),
+                ("redSaturation", 100.0),
+                ("greenSaturation", 100.0),
+                ("blueSaturation", 100.0),
+            ],
+        ),
+        (
+            "calibration",
+            "shadow_tint",
+            "adjust.calibration",
+            "渐变图，阴影色调 +100（偏品红）",
+            &ramps,
+            vec![("shadowTint", 100.0)],
+        ),
+        ("black_white", "plain", "adjust.blackWhite", "色卡，强度 100，混合器不动", &checker, vec![("amount", 100.0)]),
+        (
+            "black_white",
+            "red_filter",
+            "adjust.blackWhite",
+            "色卡，强度 100，红橙黄变亮、青蓝变暗（像加了红滤镜）",
+            &checker,
+            vec![
+                ("amount", 100.0),
+                ("red", 60.0),
+                ("orange", 50.0),
+                ("yellow", 30.0),
+                ("aqua", -60.0),
+                ("blue", -90.0),
+            ],
+        ),
+        (
+            "black_white",
+            "mixer_alternating",
+            "adjust.blackWhite",
+            "色相扫描，强度 100，混合器一正一负拉到头",
+            &sweep,
+            vec![
+                ("amount", 100.0),
+                ("red", 100.0),
+                ("orange", -100.0),
+                ("yellow", 100.0),
+                ("green", -100.0),
+                ("aqua", 100.0),
+                ("blue", -100.0),
+                ("purple", 100.0),
+                ("magenta", -100.0),
+            ],
+        ),
+        ("black_white", "half", "adjust.blackWhite", "色卡，强度 50（半彩色）", &checker, vec![("amount", 50.0)]),
+        (
+            "grain",
+            "small",
+            "adjust.grain",
+            "渐变图（不缩小），数量 60、大小 0、粗糙度 50",
+            &native,
+            vec![("amount", 60.0), ("size", 0.0)],
+        ),
+        (
+            "grain",
+            "medium",
+            "adjust.grain",
+            "渐变图（不缩小），数量 60、大小 25、粗糙度 50（默认的大小和粗糙度）",
+            &native,
+            vec![("amount", 60.0)],
+        ),
+        (
+            "grain",
+            "large",
+            "adjust.grain",
+            "渐变图（不缩小），数量 60、大小 100、粗糙度 0",
+            &native,
+            vec![("amount", 60.0), ("size", 100.0), ("roughness", 0.0)],
+        ),
+        (
+            "grain",
+            "rough",
+            "adjust.grain",
+            "渐变图（不缩小），数量 100、大小 50、粗糙度 100",
+            &native,
+            vec![("amount", 100.0), ("size", 50.0), ("roughness", 100.0)],
+        ),
+        (
+            "grain",
+            "shrunk_preview",
+            "adjust.grain",
+            "色卡（预览缩小到 256），数量 100、大小 50",
+            &checker,
+            vec![("amount", 100.0), ("size", 50.0)],
+        ),
+    ];
+    for (scene, name, op, description, source, params) in cases {
+        o.run(scene, name, description, source, &base_only(operation("op", op, &params)), srgb);
+    }
+
+    // ---- 叠加 ----
+    let curve = with_points(
+        operation("curve", "adjust.curve", &[]),
+        &[("rgb", &[[0.0, 0.02], [0.3, 0.24], [0.75, 0.82], [1.0, 1.0]]), ("blue", &[[0.0, 0.05], [1.0, 0.95]])],
+    );
+    let grading = operation(
+        "grading",
+        "adjust.colorGrading",
+        &[
+            ("shadowsHue", 210.0),
+            ("shadowsSaturation", 45.0),
+            ("highlightsHue", 40.0),
+            ("highlightsSaturation", 40.0),
+            ("balance", 15.0),
+        ],
+    );
+    let grain = operation("grain", "adjust.grain", &[("amount", 35.0)]);
+    let film = vec![
+        operation("wb", "adjust.whiteBalance", &[("temperature", 8.0)]),
+        operation("cal", "adjust.calibration", &[("shadowTint", 10.0), ("blueSaturation", 30.0), ("redHue", 15.0)]),
+        operation("tone", "adjust.tone", &[("exposure", 0.2), ("contrast", 15.0), ("highlights", -30.0)]),
+        curve,
+        operation("color", "adjust.color", &[("vibrance", 20.0)]),
+        operation("hsl", "adjust.hsl", &[("hueGreen", -40.0), ("saturationGreen", -30.0), ("luminanceBlue", -30.0)]),
+        grading.clone(),
+        grain.clone(),
+    ];
+    let mut doc = EditDocument::new();
+    doc.layers[0] = adjustment_layer("base", film);
+    o.run("tools", "film_look", "色卡，除黑白外八种调整都用上（同一层）", &checker, &doc, srgb);
+    let raw = raw_checker();
+    o.run("tools", "film_look_raw", "同上，色卡当 RAW（带冲洗白平衡和显示曲线）", &raw, &doc, srgb);
+    let mut toned = EditDocument::new();
+    let bw = operation("bw", "adjust.blackWhite", &[("amount", 100.0), ("red", 30.0), ("blue", -40.0)]);
+    toned.layers[0] = adjustment_layer("base", vec![bw, grading, grain.clone()]);
+    o.run("tools", "toned_black_white", "色卡，黑白之后再染色（分离色调）加颗粒", &checker, &toned, srgb);
+    let disc = o.mask_asset(synth::disc(0.5, 0.5, 0.35));
+    let mut masked = adjustment_layer(
+        "L1",
+        vec![
+            operation("hsl", "adjust.hsl", &[("saturationBlue", -100.0), ("luminanceRed", 80.0), ("hueYellow", 60.0)]),
+            with_points(operation("curve", "adjust.curve", &[]), &[("rgb", &[[0.0, 0.1], [0.5, 0.7], [1.0, 1.0]])]),
+            grain,
+        ],
+    );
+    masked.mask = Some(mask(vec![bitmap_part(disc, MaskMode::Add, false, 0.03)]));
+    masked.opacity = 0.8;
+    o.run(
+        "tools",
+        "masked_layer",
+        "色卡，HSL、曲线、颗粒只作用在中间的圆里，不透明度 0.8",
+        &checker,
+        &with_layers(vec![masked]),
+        srgb,
+    );
 }
 
 /// 每个用例（含真实样张的用例，它们的测试平时不跑）都记了渲染版本，且不比内核的新。

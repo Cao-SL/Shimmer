@@ -84,7 +84,9 @@ registry.export();                                         // 导出给界面：
 | 建议范围 | `params[].value.softMin`、`params[].value.softMax` | 滑块的两端；超出仍然执行，结果里有警告 `outsideSuggestedRange` |
 | 默认值 | `params[].value.default` | 等于"不改变画面"；双击复位用它 |
 
-`choice` 的选项在 `params[].value.options[]`（`value`、`label.zh`、`label.en`），`curve` 的点数上限在 `params[].value.maxPoints`。TypeScript 里对应生成的 `RegistryExport`、`OperationSpec`、`ParamSpec`、`ParamKind`（`Extract<ParamKind, { type: 'number' }>` 是数字参数）。
+`choice` 的选项在 `params[].value.options[]`（`value`、`label.zh`、`label.en`），`curve` 的点数上限在 `params[].value.maxPoints`，值是 `[[x, y], …]`，x、y 在 0～1，x 严格递增，至少两个点。TypeScript 里对应生成的 `RegistryExport`、`OperationSpec`、`ParamSpec`、`ParamKind`（`Extract<ParamKind, { type: 'number' }>` 是数字参数）。
+- 登记表现在是 1.1（`CORE-20261225-02`：新增 `adjust.calibration`、`adjust.blackWhite`、`adjust.grain`，曲线、HSL、颜色分级有了算法）。`order` 就是内核在一层里实际计算的先后，见《操作登记表》第 2.1 节。
+- `Registry::unregister` 从登记表里去掉一种操作，测试用它模拟"只认识旧登记表"的程序。
 - `OperationSpec::implemented` 表示内核有没有这一步的算法。内核接入时调用 `Registry::set_implemented(["adjust.tone", ...])`；没有算法的操作照常可以存、可以撤销，只是画面没有变化。
 
 ### 3.3 内核接入"看"类命令（N06 用）

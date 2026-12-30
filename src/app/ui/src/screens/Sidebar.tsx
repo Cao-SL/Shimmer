@@ -1,20 +1,26 @@
 // 左侧栏：首页、当前项目的照片、最近项目、设置（讨论稿 UI-01 5.4）。窄窗口时只显示图标。
+import { useMemo } from 'react'
 import type { ProjectSummary } from '../contract/project.ts'
+import { mergePairs } from '../model/grid.ts'
 import { LogoMark, Icon } from '../ui/icons.tsx'
 import { useApp, useServices } from '../ui/context.tsx'
+import { StorageIcon } from '../ui/Locations.tsx'
 
 const SIDEBAR_RECENT = 6
+const NONE: ReadonlySet<string> = new Set()
 
 export function Sidebar() {
   const { app, t } = useServices()
   const route = useApp((s) => s.route)
   const project = useApp((s) => s.project)
+  const shown = useMemo(() => mergePairs(project?.photos ?? [], NONE), [project?.photos])
   const recentItems = useApp((s) => s.recent.items)
   const recent = recentItems.filter((r) => r.summary && r.id !== project?.summary.id).slice(0, SIDEBAR_RECENT)
   const current = (name: string, id?: string) =>
     route.name === name && (id === undefined || (route.name === 'grid' && route.projectId === id)) ? ('page' as const) : undefined
 
   const nameOf = (s: ProjectSummary) => (s.kind === 'loose' ? t('project.loose') : s.name)
+  const place = (s: ProjectSummary) => (s.kind === 'loose' ? t('home.looseLocation') : s.locationLabel)
   const projectName = project ? nameOf(project.summary) : null
   return (
     <nav className="sidebar" aria-label={t('nav.label')}>
@@ -37,8 +43,18 @@ export function Sidebar() {
         >
           <Icon.grid />
           <span className="nav-label" data-user="">{projectName}</span>
-          <span className="nav-tail num">{project.photos.length}</span>
+          <span className="nav-tail num">{shown.photos.length}</span>
         </button>
+      )}
+      {project && !project.closed && (
+        <>
+          <div className="side-title">{t('nav.location')}</div>
+          <div className="side-location" title={place(project.summary)} data-testid="location" data-storage={project.summary.storage} data-state={project.location} data-user-attr="">
+            {project.location === 'online' ? <StorageIcon storage={project.summary.storage} /> : <Icon.offline />}
+            <span className="nav-label" data-user="">{place(project.summary)}</span>
+            {project.location !== 'online' && <span className="nav-tail">{t(project.location === 'offline' ? 'nav.locationOffline' : 'nav.locationMissing')}</span>}
+          </div>
+        </>
       )}
       {recent.length > 0 && <div className="side-title">{t('nav.recent')}</div>}
       {recent.map((r) => (

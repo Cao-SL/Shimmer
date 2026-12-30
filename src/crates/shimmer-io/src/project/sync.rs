@@ -8,15 +8,20 @@
 //!    状态变化通过项目事件（[`super::ProjectEvent::PhotoStatus`]）送出。
 //!
 //! 视频和其他文件只列名字，不读内容。
-use super::{PhotoView, Project, Shared, edits, lock, path_key};
+use super::{PairChange, PhotoView, Project, ProjectEvent, Shared, State, edits, lock, pairs, path_key};
 use crate::{
-    ErrorKind, IoErrorView, Opts, ScanControl, ScanEvent, ScanOptions, SourcePath,
+    ErrorKind, IoError, IoErrorView, Op, Opts, ScanControl, ScanEvent, ScanOptions, SourcePath,
     fingerprint::{PhotoState, is_pending, pending},
     scan::EntryKind,
     time::rfc3339_ms,
 };
 use serde::Serialize;
-use std::{collections::HashSet, path::Path, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::atomic::Ordering,
+    time::{Duration, Instant},
+};
 
 /// 列出的子文件夹（界面显示为可以点进去的条目；点进去是另一个项目）。
 #[derive(Clone, Debug, Serialize)]
@@ -45,6 +50,9 @@ pub enum ProjectScanEvent {
         photos: Vec<PhotoView>,
         folders: Vec<FolderItem>,
         others: Vec<OtherItem>,
+        /// 已经送过的照片里，配对变了的（另一张在这一批，或者不见了）
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        pairs: Vec<PairChange>,
     },
     /// 列完了。`photos` 是项目里的照片总数，`added` 是这次新加入的，`offline` 是没列到的
     Done {
@@ -110,6 +118,8 @@ fn run(
     let mut to_check: Vec<String> = Vec::new();
     let (mut listed, mut ignored, mut added) = (0usize, 0usize, 0usize);
     let mut failed_folders: Vec<(String, ErrorKind)> = Vec::new();
+    // 同时拍出的 RAW 和 JPEG：一批一批地配
+    let mut groups = pairs::Groups::default();
 
     for folder in &folders {
         let mut scan = fs.scan_folder_with(folder, opts.clone(), control.clone());
@@ -120,8 +130,11 @@ fn run(
                     let mut ids = Vec::new();
                     let mut folders_out = Vec::new();
                     let mut others = Vec::new();
+                    let mut stems = HashSet::new();
+                    let changed;
                     {
                         let mut st = lock(&sh.state);
+                        let mut fine = Vec::new();
                         for e in entries {
                             match e.kind {
                                 EntryKind::Folder => {
@@ -135,14 +148,14 @@ fn run(
                                     let key = path_key(&e.path);
                                     let id = match st.paths.get(&key).cloned() {
                                         Some(id) => {
-                                            let fp = st.file.photos.iter().find(|p| p.id == id).map(|p| &p.fingerprint);
+                                            let fp = st.photo(&id).map(|p| &p.fingerprint);
                                             let unchanged = fp.is_some_and(|fp| {
                                                 e.size == Some(fp.size)
                                                     && !is_pending(fp)
                                                     && (modified_at.is_empty() || modified_at == fp.modified_at)
                                             });
                                             if unchanged {
-                                                sh.set_status(&mut st, &id, super::PhotoStatus::Ok, None);
+                                                fine.push(id.clone());
                                             } else {
                                                 to_check.push(id.clone());
                                             }
@@ -156,20 +169,26 @@ fn run(
                                             id
                                         }
                                     };
+                                    stems.extend(groups.add(&e.path, &id));
                                     seen.insert(id.clone());
                                     ids.push(id);
                                 }
                             }
                         }
+                        sh.set_statuses(&mut st, fine, super::PhotoStatus::Ok, None);
+                        changed = groups.settle(sh, &mut st, &stems);
                     }
-                    send_batch(project, sh, ids, folders_out, others, sink);
+                    send_batch(project, sh, ids, folders_out, others, changed, sink);
                 }
                 Some(ScanEvent::Finished { listed: l, ignored: i }) => {
                     listed += l;
                     ignored += i;
+                    sh.set_location(folder.as_path(), super::LocationState::Online, None);
                     break;
                 }
                 Some(ScanEvent::Failed(e)) => {
+                    let e = fs.explain(e);
+                    sh.location_failed(folder.as_path(), e.kind());
                     failed_folders.push((path_key(folder.as_path()), e.kind()));
                     sink(ProjectScanEvent::Failed { error: (&e).into() });
                     break;
@@ -182,8 +201,10 @@ fn run(
     // 没列到的照片：属于列过的文件夹 → 离线；不属于任何文件夹（散图）→ 逐张核对
     let mut offline = 0;
     let mut loose = Vec::new();
-    let total = {
+    let (total, changed) = {
         let mut st = lock(&sh.state);
+        let mut stems = HashSet::new();
+        let mut unlisted = Vec::new();
         let photos: Vec<(String, String)> = st.file.photos.iter().map(|p| (p.id.clone(), p.path.clone())).collect();
         for (id, path) in &photos {
             if seen.contains(id) {
@@ -195,16 +216,24 @@ fn run(
                 sh.set_status(&mut st, id, super::PhotoStatus::Offline, Some(*kind));
             } else if folder_keys.contains(&parent) {
                 offline += 1;
-                sh.set_status(&mut st, id, super::PhotoStatus::Offline, Some(ErrorKind::NotFound));
+                unlisted.push(id.clone());
             } else {
+                stems.extend(groups.add(Path::new(path), id));
                 loose.push(id.clone());
             }
         }
-        photos.len()
+        let mut changed = groups.settle(sh, &mut st, &stems);
+        // 列到一半断了的文件夹：没列到的不等于不在了
+        if failed_folders.is_empty() {
+            changed.extend(groups.finish(sh, &mut st));
+        }
+        sh.set_statuses(&mut st, unlisted, super::PhotoStatus::Offline, Some(ErrorKind::NotFound));
+        (photos.len(), changed)
     };
+    send_batch(project, sh, Vec::new(), Vec::new(), Vec::new(), changed, sink);
     if !loose.is_empty() {
         for chunk in loose.chunks(opts.batch.max(1)) {
-            send_batch(project, sh, chunk.to_vec(), Vec::new(), Vec::new(), sink);
+            send_batch(project, sh, chunk.to_vec(), Vec::new(), Vec::new(), Vec::new(), sink);
         }
         to_check.extend(loose);
     }
@@ -213,19 +242,23 @@ fn run(
     // 核对
     let (mut ok, mut replaced, mut off, mut unreadable) = (0, 0, 0, 0);
     let checked = to_check.len();
+    // 核对到一半发现连不上的文件夹：里面剩下的不再一张一张地等
+    let mut dead: HashMap<String, ErrorKind> = HashMap::new();
+    let mut learned = Learned { sh, since: None };
     for id in to_check {
         if !control.checkpoint() {
             return ProjectScanEvent::Cancelled;
         }
-        let Some((src, stored)) = lock(&sh.state)
-            .file
-            .photos
-            .iter()
-            .find(|p| p.id == id)
-            .map(|p| (SourcePath::new(&p.path), p.fingerprint.clone()))
-        else {
+        let found = lock(&sh.state).photo(&id).map(|p| (SourcePath::new(&p.path), p.fingerprint.clone()));
+        let Some((src, stored)) = found else { continue };
+        let folder = src.parent().map(|p| p.as_path().to_path_buf()).unwrap_or_default();
+        let folder_key = path_key(&folder);
+        if let Some(kind) = dead.get(&folder_key) {
+            off += 1;
+            let mut st = lock(&sh.state);
+            sh.set_status(&mut st, &id, super::PhotoStatus::Offline, Some(*kind));
             continue;
-        };
+        }
         // 加入时没拿到大小和修改时间（列目录时这一项的信息读失败）：没有可比的，第一次读到的就是它，
         // 不能因为"大小从 0 变了"就说照片被替换
         let nothing_known = is_pending(&stored) && stored.size == 0 && stored.modified_at.is_empty();
@@ -238,11 +271,11 @@ fn run(
                 PhotoState::Online { .. } | PhotoState::Replaced => {
                     if let Some(cur) = check.current {
                         let mut st = lock(&sh.state);
-                        if let Some(p) = st.file.photos.iter_mut().find(|p| p.id == id) {
+                        if let Some(p) = st.photo_mut(&id) {
                             let merged = super::merge_fingerprint(&p.fingerprint, cur);
                             if merged != p.fingerprint {
                                 p.fingerprint = merged;
-                                sh.mark_project(&mut st);
+                                learned.add(&mut st);
                             }
                         }
                     }
@@ -251,6 +284,12 @@ fn run(
                 }
                 PhotoState::Offline { reason } => {
                     off += 1;
+                    let at = src.as_path().to_path_buf();
+                    let reason = fs.explain(IoError::new(reason, Op::Fingerprint, Some(at), "")).kind();
+                    if reason != ErrorKind::NotFound {
+                        dead.insert(folder_key, reason);
+                        sh.location_failed(&folder, reason);
+                    }
                     (super::PhotoStatus::Offline, Some(reason))
                 }
                 PhotoState::Unreadable { reason } => {
@@ -269,12 +308,42 @@ fn run(
     ProjectScanEvent::Checked { checked, ok, replaced, offline: off, unreadable }
 }
 
+/// 核对时陆续补上的指纹。每补一张就标记"要保存"的话，自动保存会每秒把整个项目描述重写一遍：
+/// 照片越多，每次写得越久，总的用时按张数的平方增长。所以攒一段时间再标记，间隔随写一次的用时放长，
+/// 写盘最多占十分之一的时间。没来得及存的丢了也不要紧，下次打开重新算。用户自己的改动不走这里，照样一秒内保存。
+struct Learned<'a> {
+    sh: &'a Shared,
+    /// 还没标记的里面，最早的一张是什么时候补上的
+    since: Option<Instant>,
+}
+
+impl Learned<'_> {
+    fn add(&mut self, st: &mut State) {
+        let since = *self.since.get_or_insert_with(Instant::now);
+        let last = Duration::from_millis(self.sh.project_save_ms.load(Ordering::Relaxed));
+        if since.elapsed() >= (last * 10).max(self.sh.lib.cfg.autosave_delay) {
+            self.since = None;
+            self.sh.mark_project(st);
+        }
+    }
+}
+
+impl Drop for Learned<'_> {
+    /// 核对完、取消时，剩下的一起标记。
+    fn drop(&mut self) {
+        if self.since.is_some() {
+            self.sh.mark_project(&mut lock(&self.sh.state));
+        }
+    }
+}
+
 fn send_batch(
     project: &Project,
     sh: &Shared,
     ids: Vec<String>,
     folders: Vec<FolderItem>,
     others: Vec<OtherItem>,
+    pairs: Vec<PairChange>,
     sink: &mut dyn FnMut(ProjectScanEvent),
 ) {
     // 编辑过的照片先读入编辑文件，好给出准确的修法列表（读不了时照片照常列出）
@@ -289,7 +358,11 @@ fn send_batch(
         let st = lock(&sh.state);
         ids.iter().filter_map(|id| project.view_of(&st, id)).collect()
     };
-    if !photos.is_empty() || !folders.is_empty() || !others.is_empty() {
-        sink(ProjectScanEvent::Batch { photos, folders, others });
+    // 应用自己发起的核对没有人听扫描事件，所以项目事件里也说一遍
+    if !pairs.is_empty() {
+        sh.emit(ProjectEvent::Pairs { project_id: sh.project_id.clone(), pairs: pairs.clone() });
+    }
+    if !photos.is_empty() || !folders.is_empty() || !others.is_empty() || !pairs.is_empty() {
+        sink(ProjectScanEvent::Batch { photos, folders, others, pairs });
     }
 }

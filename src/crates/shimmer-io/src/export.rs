@@ -570,17 +570,28 @@ mod tests {
     fn 取消和卡住都能按时返回并清掉临时文件() {
         for cancel in [true, false] {
             let dir = temp_dir("stuck");
-            let (fb, fs) = fault_fs(300);
+            // 300 毫秒的期限只管"卡住"那一轮要测的写入：建临时文件用平常的期限，机器忙时它自己就可能超过 300 毫秒；
+            // 取消那一轮也用平常的期限，不然取消来晚一点就先到了期限，分不清是谁让它返回的
+            let (fb, fs) = fault_fs(5000);
+            let short = FsConfig { default_timeout: Duration::from_millis(300), ..FsConfig::default() };
+            let short = Fs::with_backend(fb.clone(), short);
             fb.add_rule(Rule::new(Fault::Delay(Duration::from_millis(900))).ops(&[BackendOp::WriteAt]).times(1));
             let token = CancelToken::new();
             let out = ExportDir::new(&dir);
             let mut f = fs.export_begin(&out, ExportHooks::default(), Some(&token)).unwrap();
             if cancel {
                 let t = token.clone();
+                // 等这个线程真的跑起来再开始量：机器忙时新线程可能过一秒多才开始跑
+                let started = Arc::new(std::sync::Barrier::new(2));
+                let s = started.clone();
                 std::thread::spawn(move || {
+                    s.wait();
                     std::thread::sleep(Duration::from_millis(50));
                     t.cancel();
                 });
+                started.wait();
+            } else {
+                f.fs = short;
             }
             let t0 = std::time::Instant::now();
             assert!(f.write_all(&vec![1; 2 * CHUNK + 1]).is_err());

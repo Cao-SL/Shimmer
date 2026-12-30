@@ -32,7 +32,7 @@ const comparable = (reply) => {
 }
 
 test('登记表：从契约示例原样摘出，只改了"有没有算法"', () => {
-  const real = example('operation-registry.v1.0.json')
+  const real = example('operation-registry.v1.1.json')
   const { operations, ...rest } = FAKE_REGISTRY
   const { operations: realOps, ...realRest } = real
   assert.deepEqual(rest, realRest)

@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "渐变图，十六个点上下起伏",
+  "id": "curve/sixteen_points",
+  "render_version": 4,
+  "size": [
+    256,
+    187
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

@@ -1,18 +1,21 @@
 // 编辑页：工具栏、画布、检查器、胶片条（讨论稿 UI-01 5.4）。
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { PhotoFlag } from '../contract/project.ts'
-import { filterSort, neighborPhoto } from '../model/grid.ts'
+import { filterSort, isJpeg, mergePairs, neighborPhoto } from '../model/grid.ts'
 import { type Zoom, nextStep } from '../model/zoom.ts'
 import { openWarningText } from '../openWarning.ts'
 import { shortcutById, shortcutText } from '../shortcuts.ts'
-import { Banner, Button, EmptyState, FlagButtons, IconButton, MenuButton, Spinner, Stars } from '../ui/controls.tsx'
+import { Banner, Button, EmptyState, FlagButtons, IconButton, MenuButton, Segmented, Spinner, Stars } from '../ui/controls.tsx'
 import { useApp, useEditor, useServices } from '../ui/context.tsx'
+import { LocationBanner } from '../ui/Locations.tsx'
 import { useShortcuts } from '../ui/hooks.ts'
 import { CompareIcon, Icon } from '../ui/icons.tsx'
 import { ExportButton } from './Export.tsx'
 import { Canvas, type CompareMode } from './editor/Canvas.tsx'
 import { Filmstrip } from './editor/Filmstrip.tsx'
 import { Inspector, type InspectorTab } from './editor/Inspector.tsx'
+
+const NONE: ReadonlySet<string> = new Set()
 
 export function EditorScreen({ projectId, photoId }: { projectId: string; photoId: string }) {
   const { app, editor, exports, t, mac, locale } = useServices()
@@ -23,7 +26,9 @@ export function EditorScreen({ projectId, photoId }: { projectId: string; photoI
   const history = useEditor((s) => (s.status === 'ready' ? s.doc?.history : undefined))
   const docReadOnly = useEditor((s) => s.doc?.access.mode === 'readOnly')
   const photo = project?.photos.find((p) => p.id === photoId)
-  const strip = useMemo(() => (project ? filterSort(project.photos, prefs).filter((p) => p.kind === 'photo') : []), [project?.photos, prefs])
+  const merged = useMemo(() => mergePairs(project?.photos ?? [], project?.jpeg ?? NONE, photoId), [project?.photos, project?.jpeg, photoId])
+  const strip = useMemo(() => filterSort(merged.photos, prefs).filter((p) => p.kind === 'photo'), [merged, prefs])
+  const twin = merged.hidden.get(photoId)
   // 修改记录读不了的照片没有修法，照样去打开，由后端说明原因
   const variantId = photo ? (photo.activeVariant ?? photo.variants[0]?.id ?? 'v1') : null
   const warnings = useEditor((s) => s.photo?.warnings)
@@ -47,6 +52,11 @@ export function EditorScreen({ projectId, photoId }: { projectId: string; photoI
     if (photo) app.select(photo.id)
   }, [photoId])
 
+  // 记住看的是一对里的哪一张：回到网格、换到别的照片再回来都还是它
+  useEffect(() => {
+    if (twin) app.showHalf(photoId)
+  }, [app, photoId, twin?.id])
+
   // 按住 \ 看原图，松开回来。认按下时的那个键（中途按了 Shift，松开时的字符会变）；
   // 按着的时候切到别的窗口，松开的事件收不到，窗口失去焦点就算松开
   const heldKey = useRef('')
@@ -65,7 +75,7 @@ export function EditorScreen({ projectId, photoId }: { projectId: string; photoI
 
   const position = strip.findIndex((p) => p.id === photoId)
   const go = (d: 1 | -1) => {
-    const next = project && neighborPhoto(project.photos, prefs, strip, photoId, d)
+    const next = project && neighborPhoto(merged.photos, prefs, strip, photoId, d)
     if (next) app.navigate({ name: 'editor', projectId, photoId: next.id })
   }
   // 从现在画面实际的大小算下一档；适合窗口时不一定在档位上
@@ -178,7 +188,16 @@ export function EditorScreen({ projectId, photoId }: { projectId: string; photoI
         <h1 className="editor-title" title={photo.fileName} data-user="" data-user-attr="">
           {photo.fileName}
         </h1>
-        <span className="tag">{photo.format}</span>
+        {twin ? (
+          <Segmented
+            label={t('editor.pair')}
+            value={photo.id}
+            onChange={(id) => id !== photo.id && app.navigate({ name: 'editor', projectId, photoId: id })}
+            options={[photo, twin].sort((a, b) => Number(isJpeg(a)) - Number(isJpeg(b))).map((p) => ({ value: p.id, label: p.format }))}
+          />
+        ) : (
+          <span className="tag">{photo.format}</span>
+        )}
         {photo.kind === 'photo' && (
           <MenuButton
             label={t('editor.variants')}
@@ -272,6 +291,7 @@ export function EditorScreen({ projectId, photoId }: { projectId: string; photoI
         <ExportButton count={photo.kind === 'photo' ? 1 : 0} shortcut={sc('export')} onClick={exportThis} />
       </header>
       <div className="editor-stage">
+        <LocationBanner project={project.summary} state={project.location} readOnly={!!project.readOnly} />
         {engine.renderer === 'cpu' && (
           <Banner tone="info">{t(engine.reason === 'gpu-lost' ? 'editor.gpuLost' : 'editor.noGpu')}</Banner>
         )}

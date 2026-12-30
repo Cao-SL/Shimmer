@@ -125,6 +125,14 @@ jobs:
             src/target
           key: ${{ steps.cargo.outputs.cache-primary-key }}
 
+      # ARCH-20261216-02：最终的发布版程序里搜不到远程调试（验证里查过调试构建，这里查真正打进安装包的那份）
+      - name: 发布版里没有远程调试
+        run: |
+          ./.github/workflows/scripts/run.ps1 '发布版里没有远程调试' {
+            $exe = if ($IsWindows) { 'src/target/release/shimmer.exe' } else { 'src/target/release/shimmer' }
+            node tools/dev/check-release-clean.mjs --exe $exe --dist src/app/ui/dist
+          }
+
       - name: 联网检查和日志检查（发布版程序运行 60 秒）
         if: runner.os == 'Windows'
         run: |
@@ -143,5 +151,30 @@ jobs:
         with:
           name: Shimmer-${{ matrix.name }}-unsigned
           path: ${{ matrix.artifact }}
+          if-no-files-found: error
+          retention-days: 14
+
+      # ---------- 测试版（ARCH-20261216-02）----------
+      # 带远程调试、带 RAW 解码的免安装包，只有 Windows。放在发布版产物上传之后：这里失败会让整个任务标红，但不影响上面的产物
+      - name: 编测试版并检查
+        if: runner.os == 'Windows'
+        run: |
+          ./.github/workflows/scripts/run.ps1 '编测试版并检查' {
+            $libraw = Join-Path $env:RUNNER_TEMP 'libraw'
+            ./tools/dev/fetch-libraw.ps1 -Target $libraw
+            ./tools/dev/build-test-edition.ps1 -LibRaw $libraw -OutDir test-edition
+            $env:CARGO_TARGET_DIR = 'src/target'
+            $out = Join-Path $env:RUNNER_TEMP 'net-check-test'
+            ./tools/dev/net-check.ps1 -Exe test-edition/Shimmer-Test/shimmer.exe -Seconds 60 -OutDir $out
+            if ($LASTEXITCODE -ne 0) { throw "测试版没打开远程调试时有联网或监听（退出码 $LASTEXITCODE）" }
+            ./tools/dev/check-log.ps1 -LogDir (Join-Path $out 'data/logs')
+            if ($LASTEXITCODE -ne 0) { throw '测试版的日志检查没有通过' }
+          }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Windows'
+        with:
+          name: Shimmer-Test-Windows
+          path: test-edition
           if-no-files-found: error
           retention-days: 14

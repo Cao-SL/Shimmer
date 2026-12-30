@@ -1,0 +1,101 @@
+{
+  "format": "shimmer.edit",
+  "formatVersion": "1.0",
+  "canvas": {
+    "x": 0.0,
+    "y": 0.0,
+    "width": 1.0,
+    "height": 1.0
+  },
+  "develop": {
+    "decode": {
+      "highlights": "clip"
+    },
+    "color": {
+      "profile": "auto",
+      "whiteBalance": {
+        "mode": "asShot"
+      }
+    },
+    "lens": {
+      "enabled": false,
+      "distortion": true,
+      "vignetting": true,
+      "chromaticAberration": true
+    }
+  },
+  "layers": [
+    {
+      "id": "base",
+      "name": "",
+      "enabled": true,
+      "opacity": 1.0,
+      "blendMode": "normal",
+      "source": {
+        "by": "user"
+      },
+      "content": {
+        "kind": "adjustment",
+        "operations": [
+          {
+            "id": "curve",
+            "type": "adjust.curve",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "blue": [
+                [
+                  0.0,
+                  0.1
+                ],
+                [
+                  0.5,
+                  0.5
+                ],
+                [
+                  1.0,
+                  0.85
+                ]
+              ],
+              "green": [
+                [
+                  0.0,
+                  0.03
+                ],
+                [
+                  1.0,
+                  0.97
+                ]
+              ],
+              "red": [
+                [
+                  0.0,
+                  0.0
+                ],
+                [
+                  0.3,
+                  0.22
+                ],
+                [
+                  0.7,
+                  0.78
+                ],
+                [
+                  1.0,
+                  1.0
+                ]
+              ]
+            },
+            "source": {
+              "by": "user"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "geometry": {
+    "quarterTurns": 0
+  },
+  "nextId": 1
+}

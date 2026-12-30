@@ -17,12 +17,17 @@ use crate::{
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::Arc,
-    time::SystemTime,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime},
 };
 
 /// 缓存格式版本。改了文件格式就加一，旧目录整个作废。
 pub const CACHE_FORMAT_VERSION: u32 = 1;
+/// 清理一次最多用多久；没清完的下次再清
+const PRUNE_TIMEOUT: Duration = Duration::from_secs(120);
 const MAGIC: &[u8; 4] = b"SHTB";
 const HEADER_LEN: usize = 4 + 1 + 1 + 4 + 4;
 /// 一张缩略图最大多少字节（防止坏文件把内存撑爆）。
@@ -76,6 +81,8 @@ struct Reader<'a> {
     h: Box<dyn crate::backend::ReadHandle>,
     size: u64,
     path: &'a Path,
+    /// 读原图时出的错。解码器只会转述一句话，真正的原因（离线、超时、无权限……）从这里取
+    failed: Option<IoError>,
 }
 
 impl SourceReader for Reader<'_> {
@@ -83,7 +90,11 @@ impl SourceReader for Reader<'_> {
         self.size
     }
     fn read_at(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, IoError> {
-        read_span(&mut *self.h, offset, len, self.ctx).map_err(|e| self.i.err(Op::Thumbnail, self.path, &e))
+        read_span(&mut *self.h, offset, len, self.ctx).map_err(|e| {
+            let e = self.i.err(Op::Thumbnail, self.path, &e);
+            self.failed.get_or_insert(e.clone());
+            e
+        })
     }
 }
 
@@ -92,7 +103,19 @@ impl SourceReader for Reader<'_> {
 pub struct ThumbCache {
     fs: Fs,
     root: WritableRoot,
+    limit: Option<Arc<Limit>>,
 }
+
+/// 自动清理：存进去的攒够一定数量就在后台清一次，总量大致不超过 `max`。
+struct Limit {
+    max: u64,
+    /// 上一次清理以后又存了多少
+    since: AtomicU64,
+    busy: AtomicBool,
+}
+
+/// 应用里缩略图缓存的上限：一张几十 KB，够放几万张。
+pub const DEFAULT_MAX_BYTES: u64 = 2 << 30;
 
 /// 清理的结果。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -115,7 +138,39 @@ impl ThumbCache {
         }
         // 缓存目录是程序自己的：用户打开包含它的文件夹（主目录、盘根）后，缓存照样能写
         fs.own_dir(root.path());
-        Ok(Self { fs, root })
+        Ok(Self { fs, root, limit: None })
+    }
+
+    /// 总量大致不超过 `max` 字节：以后每存进去上限的二十分之一就在后台清一次最久没用的（第一次存时也清一次，
+    /// 收拾上次运行留下的）。
+    pub fn with_limit(mut self, max: u64) -> Self {
+        self.limit = Some(Arc::new(Limit { max, since: AtomicU64::new(max), busy: AtomicBool::new(false) }));
+        self
+    }
+
+    /// 又存了 `bytes` 字节；该清了就在后台清，不耽误调用的人。
+    fn stored(&self, bytes: u64) {
+        let Some(limit) = &self.limit else { return };
+        let step = (limit.max / 20).max(1);
+        if limit.since.fetch_add(bytes, Ordering::Relaxed) + bytes < step || limit.busy.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        limit.since.store(0, Ordering::Relaxed);
+        let (this, limit) = (self.clone(), limit.clone());
+        let clean = move || {
+            // 清到上限的九成五，两次清理之间再存的也不会超
+            match this.prune(limit.max - step, Opts::default().timeout(PRUNE_TIMEOUT)).wait() {
+                Ok(r) if r.removed > 0 => log::info!("缩略图缓存到了上限，删掉最久没用的 {} 张", r.removed),
+                Ok(_) => {}
+                Err(e) => log::warn!("清理缩略图缓存失败：{:?}", e.kind()),
+            }
+            limit.busy.store(false, Ordering::Release);
+        };
+        if std::thread::Builder::new().name("shimmer-thumb-prune".into()).spawn(clean).is_err()
+            && let Some(l) = &self.limit
+        {
+            l.busy.store(false, Ordering::Release);
+        }
     }
 
     /// 缓存的键：32 个十六进制字符。指纹要有快速哈希（[`crate::fingerprint::is_pending`] 为假），否则大小和修改时间相同的两张照片会撞键。
@@ -156,11 +211,14 @@ impl ThumbCache {
         };
         let fs = self.fs.clone();
         let data = encode(thumb);
+        let (this, bytes) = (self.clone(), data.len() as u64);
         self.fs.run(Op::Thumbnail, Some(p.as_path().to_path_buf()), o.clone(), move |_, _| {
             if let Some(parent) = p.parent() {
                 fs.create_dir_all(&parent, o.clone()).wait()?;
             }
-            fs.write_atomic(&p, data, o).wait()
+            fs.write_atomic(&p, data, o).wait()?;
+            this.stored(bytes);
+            Ok(())
         })
     }
 
@@ -192,10 +250,12 @@ impl ThumbCache {
                 return Ok(t);
             }
             let h = i.backend.open_read(&path).map_err(|e| i.err(Op::Thumbnail, &path, &e))?;
-            let mut reader = Reader { i, ctx, h, size: fp_size(i, &path)?, path: &path };
-            let thumb = decoder
-                .make_thumbnail(&mut reader, max_edge)
-                .map_err(|why| IoError::new(ErrorKind::Corrupt, Op::Thumbnail, Some(path.clone()), why))?;
+            let mut reader = Reader { i, ctx, h, size: fp_size(i, &path)?, path: &path, failed: None };
+            let made = decoder.make_thumbnail(&mut reader, max_edge);
+            let failed = reader.failed.take();
+            let thumb = made.map_err(|why| {
+                failed.unwrap_or_else(|| IoError::new(ErrorKind::Corrupt, Op::Thumbnail, Some(path.clone()), why))
+            })?;
             // 存不进缓存不影响这次的结果
             if let Err(e) = this.put(&key, &thumb, o).wait() {
                 log::warn!("缩略图存不进缓存：{e}");

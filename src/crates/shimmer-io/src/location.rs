@@ -255,9 +255,14 @@ impl fmt::Debug for ExportPath {
     }
 }
 
-/// 只读路径之间的"是否在里面"判断（`path` 等于 `dir` 也算）。
-///
-/// 两边先按同一规则规整成路径段再逐段比较，同一个位置的不同写法都认得出来：
+/// `path` 在不在 `dir` 里面（等于也算），规则见 [`path_segments`]。
+#[cfg(test)]
+pub(crate) fn is_within(path: &Path, dir: &Path) -> bool {
+    let (p, d) = (path_segments(path), path_segments(dir));
+    p.len() >= d.len() && p.iter().zip(&d).all(|(a, b)| a == b)
+}
+
+/// 把路径规整成用于比较的路径段：两个路径逐段比较，就知道一个在不在另一个里面。同一个位置的不同写法都认得出来：
 /// - 相对路径按当前目录补全（`std::path::absolute`，只做字符串处理，不访问磁盘，网络路径上也不会卡）；
 /// - `.` 去掉，`..` 按字面退一级（Windows 自己也是这样解释的）；
 /// - Windows：`\\?\C:\` 与 `C:\`、`\\?\UNC\服务器\共享` 与 `\\服务器\共享` 视为同一个；`/` 与 `\` 相同；
@@ -267,12 +272,6 @@ impl fmt::Debug for ExportPath {
 /// 用于拒绝写到照片目录里：宁可多拒绝（大小写敏感的文件系统上，只差大小写的两个目录也会被当成同一个）。
 /// 认不出的：符号链接、目录联接、Windows 的 8.3 短文件名、macOS 上同一文件名的两种 Unicode 写法
 /// （要访问磁盘或引入 Unicode 规范化的库，见设计文档第 8 节）。
-pub(crate) fn is_within(path: &Path, dir: &Path) -> bool {
-    let (p, d) = (path_segments(path), path_segments(dir));
-    p.len() >= d.len() && p.iter().zip(&d).all(|(a, b)| a == b)
-}
-
-/// 把路径规整成用于比较的路径段（见 [`is_within`]）。
 pub(crate) fn path_segments(path: &Path) -> Vec<String> {
     let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let windows = std::env::consts::OS == "windows";

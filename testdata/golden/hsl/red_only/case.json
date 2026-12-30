@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "色相扫描，只调红色（相邻的橙、洋红平滑过渡，蓝不变）",
+  "id": "hsl/red_only",
+  "render_version": 4,
+  "size": [
+    256,
+    192
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

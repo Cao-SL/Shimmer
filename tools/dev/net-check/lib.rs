@@ -69,6 +69,8 @@ pub struct Connection {
     pub remote: String,
     /// TCP 连接为远端端口，监听和 UDP 为本机端口
     pub port: u16,
+    /// 本机端口。`--allow-listen` 靠它认出连到那个端口上的连接（ARCH-20261216-02）
+    pub local_port: u16,
     pub states: Vec<&'static str>,
     pub samples: u64,
     pub first_s: f64,
@@ -178,6 +180,7 @@ struct Endpoint {
     protocol: &'static str,
     remote: String,
     port: u16,
+    local_port: u16,
     state: &'static str,
 }
 
@@ -204,9 +207,11 @@ fn tcp_endpoint(pid: u32, state: u32, local_port: u32, remote: IpAddr, remote_po
     ];
     let state = STATES.get(state as usize).copied().unwrap_or("未知");
     if state == "LISTEN" {
-        return Endpoint { pid, protocol: "TCP 监听", remote: "-".into(), port: port(local_port), state };
+        let local_port = port(local_port);
+        return Endpoint { pid, protocol: "TCP 监听", remote: "-".into(), port: local_port, local_port, state };
     }
-    Endpoint { pid, protocol: "TCP 连接", remote: mask(remote), port: port(remote_port), state }
+    let (port, local_port) = (port(remote_port), port(local_port));
+    Endpoint { pid, protocol: "TCP 连接", remote: mask(remote), port, local_port, state }
 }
 
 fn endpoints(buf: &mut Vec<u64>) -> Result<Vec<Endpoint>> {
@@ -219,7 +224,14 @@ fn endpoints(buf: &mut Vec<u64>) -> Result<Vec<Endpoint>> {
         let ip = Ipv6Addr::from(r.ucRemoteAddr);
         out.push(tcp_endpoint(r.dwOwningPid, r.dwState, r.dwLocalPort, ip.into(), r.dwRemotePort));
     }
-    let udp = |pid, p| Endpoint { pid, protocol: "UDP 端点", remote: "-".into(), port: port(p), state: "-" };
+    let udp = |pid, p| Endpoint {
+        pid,
+        protocol: "UDP 端点",
+        remote: "-".into(),
+        port: port(p),
+        local_port: port(p),
+        state: "-",
+    };
     for r in read_table::<MIB_UDPROW_OWNER_PID>(GetExtendedUdpTable, AF_INET, UDP_TABLE_OWNER_PID, buf)? {
         out.push(udp(r.dwOwningPid, r.dwLocalPort));
     }
@@ -255,6 +267,20 @@ pub fn mask(ip: IpAddr) -> String {
     kind.to_string()
 }
 
+impl Report {
+    /// 除 WebView2 自身的连接外，有几项不该出现的。`listen` 是允许的监听端口：它的监听、连到它上面的 TCP 连接不算
+    /// （ARCH-20261216-02：测试版打开远程调试后只应多出这一个端口）。
+    pub fn unexpected(&self, listen: Option<u16>) -> usize {
+        let allowed = |c: &Connection| c.protocol != "UDP 端点" && Some(c.local_port) == listen;
+        self.connections.iter().filter(|c| !c.webview2 && !allowed(c)).count()
+    }
+
+    /// 有没有看到在这个端口上监听。
+    pub fn listened(&self, port: u16) -> bool {
+        self.connections.iter().any(|c| c.protocol == "TCP 监听" && c.port == port)
+    }
+}
+
 /// 记录 `root` 和它的子孙进程，直到时间到或它们全部退出。
 pub fn monitor(root: u32, duration: Duration, interval: Duration) -> Result<Report> {
     if interval > MAX_INTERVAL {
@@ -286,6 +312,7 @@ pub fn monitor(root: u32, duration: Duration, interval: Duration) -> Result<Repo
                 protocol: e.protocol,
                 remote: e.remote,
                 port: e.port,
+                local_port: e.local_port,
                 states: Vec::new(),
                 samples: 0,
                 first_s: t,
@@ -376,6 +403,11 @@ mod tests {
         assert!(has("TCP 连接", "本机回环", port), "{r:?}");
         assert!(has("TCP 监听", "-", port), "{r:?}");
         assert!(has("UDP 端点", "-", udp_port), "{r:?}");
+        // 允许一个监听端口：它的监听和连进来的连接不算；主动连出去的那一头、UDP 仍然算
+        assert!(r.listened(port) && !r.listened(1));
+        let at = |c: &&Connection| c.local_port == port && c.protocol != "UDP 端点";
+        assert_eq!(r.unexpected(Some(port)), r.connections.len() - r.connections.iter().filter(at).count());
+        assert!(r.unexpected(Some(port)) >= 2 && r.unexpected(None) == r.connections.len());
         drop((client, accepted));
     }
 

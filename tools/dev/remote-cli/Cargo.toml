@@ -1,0 +1,33 @@
+[package]
+name = "shimmer-remote-cli"
+description = "开发工具：测试版浮光的远程调试客户端（ARCH-20261216-02），不进产品"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+# 工作区根在 src/，本目录在它外面
+workspace = "../../../src"
+
+# 不放 src/bin：仓库的 .gitignore 忽略所有叫 bin 的目录
+[lib]
+path = "lib.rs"
+
+[[bin]]
+name = "shimmer-remote"
+path = "main.rs"
+
+[dependencies]
+serde_json.workspace = true
+shimmer-core.workspace = true
+shimmer-io.workspace = true
+shimmer-remote.workspace = true
+shimmer-selftest.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+serde.workspace = true
+shimmer-export.workspace = true
+
+[lints]
+workspace = true

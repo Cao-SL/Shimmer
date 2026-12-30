@@ -1,0 +1,90 @@
+{
+  "format": "shimmer.edit",
+  "formatVersion": "1.0",
+  "canvas": {
+    "x": 0.0,
+    "y": 0.0,
+    "width": 1.0,
+    "height": 1.0
+  },
+  "develop": {
+    "decode": {
+      "highlights": "clip"
+    },
+    "color": {
+      "profile": "auto",
+      "whiteBalance": {
+        "mode": "asShot"
+      }
+    },
+    "lens": {
+      "enabled": false,
+      "distortion": true,
+      "vignetting": true,
+      "chromaticAberration": true
+    }
+  },
+  "layers": [
+    {
+      "id": "base",
+      "name": "",
+      "enabled": true,
+      "opacity": 1.0,
+      "blendMode": "normal",
+      "source": {
+        "by": "user"
+      },
+      "content": {
+        "kind": "adjustment",
+        "operations": [
+          {
+            "id": "bw",
+            "type": "adjust.blackWhite",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "amount": 100.0,
+              "blue": -40.0,
+              "orange": 20.0
+            },
+            "source": {
+              "by": "user"
+            }
+          },
+          {
+            "id": "grading",
+            "type": "adjust.colorGrading",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "highlightsHue": 40.0,
+              "highlightsSaturation": 30.0,
+              "shadowsHue": 230.0,
+              "shadowsSaturation": 20.0
+            },
+            "source": {
+              "by": "user"
+            }
+          },
+          {
+            "id": "grain",
+            "type": "adjust.grain",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "amount": 40.0,
+              "size": 30.0
+            },
+            "source": {
+              "by": "user"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "geometry": {
+    "quarterTurns": 0
+  },
+  "nextId": 1
+}

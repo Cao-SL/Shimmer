@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "色卡，压暗并加浓蓝色、绿色偏黄、橙色提亮",
+  "id": "hsl/darker_sky_warmer_green",
+  "render_version": 4,
+  "size": [
+    256,
+    161
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

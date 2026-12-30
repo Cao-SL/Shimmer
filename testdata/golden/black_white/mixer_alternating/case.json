@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "色相扫描，强度 100，混合器一正一负拉到头",
+  "id": "black_white/mixer_alternating",
+  "render_version": 4,
+  "size": [
+    256,
+    192
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

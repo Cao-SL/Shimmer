@@ -1,0 +1,181 @@
+{
+  "format": "shimmer.edit",
+  "formatVersion": "1.0",
+  "canvas": {
+    "x": 0.0,
+    "y": 0.0,
+    "width": 1.0,
+    "height": 1.0
+  },
+  "develop": {
+    "decode": {
+      "highlights": "clip"
+    },
+    "color": {
+      "profile": "auto",
+      "whiteBalance": {
+        "mode": "asShot"
+      }
+    },
+    "lens": {
+      "enabled": false,
+      "distortion": true,
+      "vignetting": true,
+      "chromaticAberration": true
+    }
+  },
+  "layers": [
+    {
+      "id": "base",
+      "name": "",
+      "enabled": true,
+      "opacity": 1.0,
+      "blendMode": "normal",
+      "source": {
+        "by": "user"
+      },
+      "content": {
+        "kind": "adjustment",
+        "operations": [
+          {
+            "id": "wb",
+            "type": "adjust.whiteBalance",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "temperature": 8.0
+            },
+            "source": {
+              "by": "user"
+            }
+          },
+          {
+            "id": "cal",
+            "type": "adjust.calibration",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "blueSaturation": 30.0,
+              "redHue": 15.0,
+              "shadowTint": 10.0
+            },
+            "source": {
+              "by": "user"
+            }
+          },
+          {
+            "id": "tone",
+            "type": "adjust.tone",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "contrast": 15.0,
+              "exposure": 0.2,
+              "highlights": -30.0
+            },
+            "source": {
+              "by": "user"
+            }
+          },
+          {
+            "id": "curve",
+            "type": "adjust.curve",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "blue": [
+                [
+                  0.0,
+                  0.05
+                ],
+                [
+                  1.0,
+                  0.95
+                ]
+              ],
+              "rgb": [
+                [
+                  0.0,
+                  0.02
+                ],
+                [
+                  0.3,
+                  0.24
+                ],
+                [
+                  0.75,
+                  0.82
+                ],
+                [
+                  1.0,
+                  1.0
+                ]
+              ]
+            },
+            "source": {
+              "by": "user"
+            }
+          },
+          {
+            "id": "color",
+            "type": "adjust.color",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "vibrance": 20.0
+            },
+            "source": {
+              "by": "user"
+            }
+          },
+          {
+            "id": "hsl",
+            "type": "adjust.hsl",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "hueGreen": -40.0,
+              "luminanceBlue": -30.0,
+              "saturationGreen": -30.0
+            },
+            "source": {
+              "by": "user"
+            }
+          },
+          {
+            "id": "grading",
+            "type": "adjust.colorGrading",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "balance": 15.0,
+              "highlightsHue": 40.0,
+              "highlightsSaturation": 40.0,
+              "shadowsHue": 210.0,
+              "shadowsSaturation": 45.0
+            },
+            "source": {
+              "by": "user"
+            }
+          },
+          {
+            "id": "grain",
+            "type": "adjust.grain",
+            "opVersion": 1,
+            "enabled": true,
+            "params": {
+              "amount": 35.0
+            },
+            "source": {
+              "by": "user"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "geometry": {
+    "quarterTurns": 0
+  },
+  "nextId": 1
+}

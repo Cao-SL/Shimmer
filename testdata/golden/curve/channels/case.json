@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "色卡，红、绿、蓝各一条（暗部偏青、亮部偏暖）",
+  "id": "curve/channels",
+  "render_version": 4,
+  "size": [
+    256,
+    161
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

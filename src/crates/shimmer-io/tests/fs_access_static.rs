@@ -40,21 +40,32 @@ const ALLOWED: &[(&str, Scope, &str)] = &[
          契约包不依赖 shimmer-io（IO-20261216-02 合并契约时登记，已报给 N05）",
     ),
     (
-        "crates/shimmer-decode/src/cache.rs",
+        "crates/shimmer-decode/src/files.rs",
         File,
-        "N06：解码缓存读写自己的缓存目录，照片只以只读方式打开、读开头和末尾各 64 KiB 算键；\
-         整图要按文件映射给内核，访问层没有映射接口（UI-20261216-02 合并 N06、N07 时登记）；待迁移",
-    ),
-    (
-        "crates/shimmer-decode/src/decoder.rs",
-        File,
-        "N06：只读打开照片，直接读进和解码子进程共用的内存，读完就关。没有访问层的超时保护，\
-         照片在断掉的网络盘上时会等系统自己超时（UI-20261216-02 合并时登记）；待迁移",
+        "IO-20261216-01：解码缓存读写的只有本机缓存目录里自己命名的文件；整图要按文件映射给内核，\
+         访问层按设计没有映射接口（网络文件映射断线时程序会崩溃）。和照片有关的只有一处：照片在本机硬盘上时，\
+         对它所在的目录调 canonicalize（只读元数据，没有期限），判断缓存目录是不是就是它。照片内容一律经访问层读，\
+         原来 cache.rs、decoder.rs 两项待迁移的例外已去掉",
     ),
     (
         "crates/shimmer-decode/src/shm.rs",
         File,
         "N06：macOS 上主进程和解码子进程之间的共享内存，不是文件（UI-20261216-02 合并时登记）",
+    ),
+    (
+        "crates/shimmer-remote/src/audit.rs",
+        Lines(&["let mut f = std::fs::OpenOptions::new().create(true).append(true).open(self.path.as_path())?;"]),
+        "ARCH-20261216-02：测试版的审计日志一条一条往后追加，访问层只有整文件原子写；文件名固定，在程序自己的数据目录里",
+    ),
+    (
+        "crates/shimmer-remote/src/store.rs",
+        Lines(&["std::fs::set_permissions(path.as_path(), Permissions::from_mode(0o600))"]),
+        "ARCH-20261216-02：非 Windows 上把存密钥的文件设成只有本人能读写，访问层没有设权限的接口；只改自己刚写的那个文件",
+    ),
+    (
+        "crates/shimmer-selftest/build.rs",
+        File,
+        "ARCH-20261216-02：构建脚本，只在编译时读仓库里的金样用例，把它们编进测试版，不在产品的运行路径上",
     ),
     (
         "crates/shimmer-raw-sys/build.rs",

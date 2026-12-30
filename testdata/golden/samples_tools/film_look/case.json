@@ -1,0 +1,15 @@
+{
+  "depth": 8,
+  "description": "panasonic-s5m2，胶片感：校准、曲线抬黑场、绿色收敛、冷暗部暖亮部、颗粒，长边 1024",
+  "id": "samples_tools/film_look",
+  "render_version": 4,
+  "size": [
+    1024,
+    683
+  ],
+  "tolerance": {
+    "max_abs_8bit": 4.0,
+    "mean_de": 0.3,
+    "min_ssim": 0.99
+  }
+}

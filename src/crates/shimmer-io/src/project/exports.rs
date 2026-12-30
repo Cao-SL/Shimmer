@@ -85,6 +85,19 @@ mod tests {
         (d, lib, photos)
     }
 
+    /// 从外面改这个文件：写在旁边再换上去，换成了才返回。
+    /// 直接就地改写的话，Windows 上系统（多半是实时扫描）有时会占住它零点几秒到几秒，紧接着的追加重试约 0.3 秒就放弃，
+    /// 排在后面的几条也跟着失败，测到的就不是"同时追加不丢"了
+    fn replace_outside(file: &std::path::Path, text: &str) {
+        let beside = file.with_extension("outside");
+        std::fs::write(&beside, text).unwrap();
+        let started = std::time::Instant::now();
+        while let Err(e) = std::fs::rename(&beside, file) {
+            assert!(started.elapsed().as_secs() < 30, "一直换不上去：{e}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
     fn record(n: u32) -> ExportRecord {
         ExportRecord {
             id: format!("r{n}"),
@@ -122,7 +135,7 @@ mod tests {
         // 同版本里多出来的字段（以后的小改动写的）
         let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         v["futureField"] = serde_json::json!({"a": 1});
-        std::fs::write(&file, v.to_string()).unwrap();
+        replace_outside(&file, &v.to_string());
         std::thread::scope(|s| {
             for n in 0..8 {
                 let p = p.clone();

@@ -5,6 +5,11 @@
 export const OPEN_FAILURE_REASONS = [
   'unsupported',
   'corrupt',
+  'offline',
+  'noResponse',
+  'noPermission',
+  'missing',
+  'busy',
   'unreadable',
   'tooLarge',
   'timeout',

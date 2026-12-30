@@ -10,6 +10,7 @@
 //! 逻辑都在不依赖 tauri 的 [`Hub`] 里，命令只是薄薄一层转发，便于单元测试。
 use crate::{
     edit::{DocRef, DocumentStore, EditSession, Purpose},
+    io_cmd::{Relinking, Watch},
     local::{self, Known, LocalStore, ProjectKind},
     photo::Opener,
     thumbs::ThumbDecoder,
@@ -24,15 +25,17 @@ use shimmer_contract::{
 use shimmer_core::AdapterChoice;
 use shimmer_decode::DecodeCache;
 use shimmer_io::{
-    CloseError, ErrorKind, Fs, FsConfig, IoError, Library, LibraryConfig, Opts, PhotoView, Project, ProjectEvent,
-    ProjectSummary, ScanControl, ScanOptions, SourcePath, ThumbCache, Thumbnail, ThumbnailDecoder, WritableRoot,
-    fingerprint::{is_pending, pending},
-    project::{OpenError, PhotoVariants, ProjectError, ProjectErrorCode, VariantView},
+    CancelToken, CloseError, ErrorKind, Fs, FsConfig, IoError, Library, LibraryConfig, LocationKind, Opts, Originals,
+    PhotoView, Project, ProjectEvent, ProjectScanEvent, ProjectSummary, RelinkPlan, RelinkReport, ScanControl,
+    ScanOptions, SourcePath, ThumbCache, Thumbnail, ThumbnailDecoder, WritableRoot,
+    fingerprint::is_pending,
+    originals,
+    project::{OpenError, PhotoTarget, PhotoVariants, ProjectError, ProjectErrorCode, VariantView},
     scan::{RASTER_EXTENSIONS, RAW_EXTENSIONS},
 };
 use shimmer_platform::paths::DataDirs;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::Deref,
     path::{Path, PathBuf},
     sync::{
@@ -151,7 +154,31 @@ impl Tokens {
 
 // ---------------------------------------------------------------- 打开的项目
 
-type EventSink = Arc<dyn Fn(ProjectEvent) + Send + Sync>;
+/// 送给界面的项目事件。
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum HubEvent {
+    Project(ProjectEvent),
+    /// 程序自己重新读文件夹时（位置恢复后）列到的：`{type: "listed", projectId, photos, folders, others}`。
+    /// `photos` 只有项目里原来没有的，`folders`、`others` 是全部（界面按编号去重）
+    Listed(Value),
+}
+
+type EventSink = Arc<dyn Fn(HubEvent) + Send + Sync>;
+
+/// 扫描事件转成给界面的 JSON：子文件夹带上令牌，不带路径。
+fn scan_json(e: &ProjectScanEvent, tokens: &Mutex<Tokens>) -> Value {
+    let mut v = serde_json::to_value(e).unwrap_or_default();
+    if let ProjectScanEvent::Batch { folders, .. } = e
+        && let Some(arr) = v.get_mut("folders").and_then(Value::as_array_mut)
+    {
+        let mut t = lock(tokens);
+        for (item, f) in arr.iter_mut().zip(folders) {
+            item["token"] = Value::String(t.issue(f.path.as_path().to_path_buf()));
+        }
+    }
+    v
+}
 
 /// 打开的项目、令牌和扫描。不依赖 tauri，命令和测试共用。
 pub struct Hub {
@@ -233,7 +260,7 @@ impl Hub {
             }
             let sink = lock(&events).clone();
             if let Some(sink) = sink {
-                sink(e);
+                sink(HubEvent::Project(e));
             }
         });
         let s = p.summary();
@@ -257,7 +284,7 @@ impl Hub {
             kind: if source.is_some() { ProjectKind::Folder } else { ProjectKind::Loose },
             name: file.name.clone(),
             source,
-            photo_count: file.photos.len(),
+            photo_count: shimmer_io::project::shown_count(file),
             cover: file.photos.first().map(|p| p.id.clone()),
             last_opened: String::new(),
             extra: Default::default(),
@@ -267,16 +294,66 @@ impl Hub {
     pub(crate) fn open_folder(&self, token: &str) -> R<ProjectSummary> {
         let src = self.token_path(token)?;
         let lib = self.lib();
-        // 改过项目存放位置后，这个文件夹原来的项目还在老地方：接着用它，修改记录才不会"不见"
+        // 改过项目存放位置、或整批重新关联到这个文件夹以后，它的项目不在按文件夹名算出来的位置：
+        // 接着用记着的那一个，修改记录才不会"不见"
         let elsewhere = self.local.as_ref().and_then(|local| {
             let package = local.package_of(|p| same_path(p, src.as_path()))?;
-            (package.parent() != Some(&lib.config().projects_dir) && local.exists(&package, PROBE)).then_some(package)
+            (package != lib.package_for_folder(&src, 0) && local.exists(&package, PROBE)).then_some(package)
         });
         let p = match elsewhere {
             Some(package) => lib.open_project(&package)?,
             None => lib.open_folder(&src)?,
         };
         Ok(self.opened(p))
+    }
+
+    /// 看一遍各个项目的照片所在的位置还在不在；从连不上变回来的，在后台重新读一遍它的文件夹：
+    /// 照片的状态、配对经项目事件送出，断开期间新增的照片和文件夹经 [`HubEvent::Listed`] 送出。
+    pub(crate) fn check_locations(&self) {
+        let all: Vec<Project> = lock(&self.open).values().cloned().collect();
+        for p in all {
+            if p.check_locations() {
+                log::info!("照片所在的位置恢复了，重新核对照片");
+                let known: HashSet<String> = p.summary().photo_ids.into_iter().collect();
+                let (id, events, tokens) = (p.id().to_owned(), self.events.clone(), self.tokens.clone());
+                p.scan(ScanOptions::default(), move |mut e| {
+                    let ProjectScanEvent::Batch { photos, folders, others, .. } = &mut e else { return };
+                    photos.retain(|x| !known.contains(&x.id));
+                    if photos.is_empty() && folders.is_empty() && others.is_empty() {
+                        return;
+                    }
+                    let mut v = scan_json(&e, &tokens);
+                    v["type"] = "listed".into();
+                    v["projectId"] = id.as_str().into();
+                    let sink = lock(&events).clone();
+                    if let Some(sink) = sink {
+                        sink(HubEvent::Listed(v));
+                    }
+                });
+            }
+        }
+    }
+
+    /// 核对项目的照片能不能整批重新关联到令牌指的文件夹，什么都不改。
+    pub(crate) fn plan_relink(
+        &self,
+        project_id: &str,
+        token: &str,
+        cancel: &CancelToken,
+        progress: &mut dyn FnMut(usize, usize),
+    ) -> R<RelinkPlan> {
+        let folder = self.token_path(token)?;
+        Ok(self.project(project_id)?.plan_relink(&folder, cancel, progress)?)
+    }
+
+    /// 用户确认了：照核对好的改，并记下新的位置，以后打开那个文件夹得到的还是这个项目。
+    pub(crate) fn apply_relink(&self, project_id: &str, plan: RelinkPlan) -> R<RelinkReport> {
+        let p = self.project(project_id)?;
+        let report = p.apply_relink(plan)?;
+        if report.applied {
+            self.remember(&p);
+        }
+        Ok(report)
     }
 
     /// 上一层文件夹的令牌（界面的"回到上一层"）。只有上一层以前在浮光里打开过才给：
@@ -383,7 +460,7 @@ impl Hub {
             name: known.name,
             kind: known.kind,
             location_label: known.source.as_deref().map(local::label).unwrap_or_default(),
-            storage: if known.source.as_deref().is_some_and(local::is_shared) { "shared" } else { "local" },
+            storage: known.source.as_deref().map_or(LocationKind::Local, |s| self.lib().fs().location_kind(s)),
             online: reachable && source_ok,
             photo_count: known.photo_count,
             last_opened: remembered.map(|r| r.last_opened).unwrap_or_default(),
@@ -391,9 +468,9 @@ impl Hub {
         })
     }
 
-    pub(crate) fn photo_path(&self, project_id: &str, photo_id: &str) -> R<SourcePath> {
+    pub(crate) fn photo_target(&self, project_id: &str, photo_id: &str) -> R<PhotoTarget> {
         self.project(project_id)?
-            .photo_path(photo_id)
+            .photo_target(photo_id)
             .ok_or_else(|| CmdError::new("unknownPhoto", "项目里没有这张照片"))
     }
 
@@ -406,15 +483,8 @@ impl Hub {
             let variant = variant.unwrap_or(&view.active_variant);
             let changed = view.variants.iter().any(|v| v.id == variant && v.edited);
             let document = if changed { p.document(photo_id, Some(variant)).ok().filter(edited) } else { None };
-            // 没改过的走项目自己的缩略图（会顺便补上指纹），这里的指纹用不着
-            let entry =
-                if document.is_some() { p.project_file().photos.into_iter().find(|e| e.id == photo_id) } else { None };
-            return Ok(ThumbTarget {
-                src: p.photo_path(photo_id).ok_or_else(unknown)?,
-                fingerprint: entry.map_or_else(|| pending(0, String::new()), |e| e.fingerprint),
-                document,
-                project: Some(p),
-            });
+            let target = p.photo_target(photo_id).ok_or_else(unknown)?;
+            return Ok(ThumbTarget { target, document, project: Some(p) });
         }
         let package = self.package_of(project_id).ok_or_else(project_gone)?;
         let entry = self.read_project(&package)?.photos.into_iter().find(|e| e.id == photo_id).ok_or_else(unknown)?;
@@ -429,12 +499,13 @@ impl Hub {
             let want = variant.unwrap_or(&e.value.active_variant).to_owned();
             e.value.variants.into_iter().find(|v| v.id == want).map(|v| v.document).filter(edited)
         });
-        Ok(ThumbTarget { src: SourcePath::new(&entry.path), fingerprint: entry.fingerprint, document, project: None })
+        let target = PhotoTarget { src: SourcePath::new(&entry.path), fingerprint: entry.fingerprint, offline: false };
+        Ok(ThumbTarget { target, document, project: None })
     }
 
     /// 原图的缩略图（没改过的照片）
     pub(crate) fn plain_thumbnail(&self, t: &ThumbTarget, photo_id: &str, edge: u32) -> R<Thumbnail> {
-        let mut fp = t.fingerprint.clone();
+        let (src, mut fp) = (&t.target.src, t.target.fingerprint.clone());
         if let Some(p) = &t.project {
             let late = match p.thumbnail(photo_id, None, edge) {
                 Err(e) if e.io.as_ref().is_some_and(|i| i.kind == ErrorKind::Timeout) => e,
@@ -442,18 +513,18 @@ impl Hub {
             };
             // 访问层的期限是给读写文件定的。大尺寸 RAW 没有能用的内嵌预览时要整张解码，慢机器上会超过它：
             // 照片还够得着就再等久一点（头一次解出来的已经在缓存里时马上就有）
-            if !self.local.as_ref().is_some_and(|l| l.exists(t.src.as_path(), PROBE)) {
+            if !self.local.as_ref().is_some_and(|l| l.exists(src.as_path(), PROBE)) {
                 return Err(late.into());
             }
-            if let Some(e) = p.project_file().photos.into_iter().find(|e| e.id == photo_id) {
-                fp = e.fingerprint;
+            if let Some(now) = p.photo_target(photo_id) {
+                fp = now.fingerprint;
             }
         }
         let (cache, decoder) = self.thumbs.as_ref().ok_or_else(|| CmdError::new("other", "缩略图没有接上"))?;
         if is_pending(&fp) {
-            fp = self.lib().fs().quick_fingerprint(&t.src, Opts::default()).wait()?;
+            fp = self.lib().fs().quick_fingerprint(src, Opts::default()).wait()?;
         }
-        Ok(cache.get_or_make(&t.src, &fp, edge, decoder.clone(), Opts::default().timeout(SLOW_THUMB)).wait()?)
+        Ok(cache.get_or_make(src, &fp, edge, decoder.clone(), Opts::default().timeout(SLOW_THUMB)).wait()?)
     }
 
     /// 项目存放在哪里（只用来显示）
@@ -579,7 +650,7 @@ impl Hub {
         self.exit_refused.store(false, Ordering::Release);
     }
 
-    fn subscribe(&self, sink: EventSink) {
+    pub(crate) fn subscribe(&self, sink: EventSink) {
         *lock(&self.events) = Some(sink);
     }
 
@@ -587,18 +658,7 @@ impl Hub {
         let p = self.project(project_id)?;
         let scan_id = shimmer_io::random_id();
         let tokens = self.tokens.clone();
-        let ctl = p.scan(ScanOptions::default(), move |e| {
-            let mut v = serde_json::to_value(&e).unwrap_or_default();
-            if let shimmer_io::ProjectScanEvent::Batch { folders, .. } = &e
-                && let Some(arr) = v.get_mut("folders").and_then(Value::as_array_mut)
-            {
-                let mut t = lock(&tokens);
-                for (item, f) in arr.iter_mut().zip(folders) {
-                    item["token"] = Value::String(t.issue(f.path.as_path().to_path_buf()));
-                }
-            }
-            sink(v);
-        });
+        let ctl = p.scan(ScanOptions::default(), move |e| sink(scan_json(&e, &tokens)));
         lock(&self.scans).insert(scan_id.clone(), ctl);
         Ok(scan_id)
     }
@@ -644,8 +704,7 @@ fn same_path(a: &Path, b: &Path) -> bool {
 
 /// 出缩略图要用的东西，见 [`Hub::thumb_target`]
 pub(crate) struct ThumbTarget {
-    pub src: SourcePath,
-    pub fingerprint: shimmer_io::Fingerprint,
+    pub target: PhotoTarget,
     pub document: Option<EditDocument>,
     project: Option<Project>,
 }
@@ -659,7 +718,8 @@ pub struct ProjectCard {
     kind: ProjectKind,
     /// 照片文件夹的最后两级，只用来显示
     location_label: String,
-    storage: &'static str,
+    /// 照片在本机硬盘、网络位置还是移动盘上
+    storage: LocationKind,
     online: bool,
     photo_count: usize,
     last_opened: String,
@@ -753,11 +813,12 @@ pub fn projects_dir<R: Runtime>(app: &AppHandle<R>, data: &DataDirs, explicit_da
     }
 }
 
-/// 文件访问层的设置：装上平台的系统错误码表和"隐藏"属性的判断
+/// 文件访问层的设置：装上平台的系统错误码表、"隐藏"属性的判断和位置种类的判断（网络、移动盘）
 fn fs_config() -> FsConfig {
     FsConfig {
         os_error_classifier: Some(shimmer_platform::fs_errors::classify_os_error),
         hidden_attribute: Some(shimmer_platform::fs_attrs::is_hidden),
+        location_classifier: Some(shimmer_platform::volumes::classify),
         ..FsConfig::default()
     }
 }
@@ -776,7 +837,8 @@ pub fn manage<R: Runtime>(
     let projects_dir = local.projects_dir().unwrap_or_else(|| projects_dir(app.handle(), data, explicit_data_dir));
     // 日志不记完整路径（里面常有用户名），只记不可逆的短标识
     log::info!("项目放在 {}", shimmer_io::PathTag::of(&projects_dir));
-    let cache = ThumbCache::new(fs.clone(), WritableRoot::cache(&data.cache))?;
+    let cache = ThumbCache::new(fs.clone(), WritableRoot::cache(&data.cache))?
+        .with_limit(shimmer_io::thumbcache::DEFAULT_MAX_BYTES);
     // 项目里的文档用内核标好"有算法"的登记表，调整面板据此列出滑块
     let registry = Arc::new(shimmer_core::viewer::registry());
     let mut cfg = LibraryConfig::new(projects_dir, crate::VERSION);
@@ -784,10 +846,27 @@ pub fn manage<R: Runtime>(
     let decoder = Arc::new(ThumbDecoder::new(shimmer_decode::Config::next_to_current_exe().ok()));
     let hub = Arc::new(Hub::new(Library::new(fs.clone(), cfg)).with_local(local.clone(), cache.clone(), decoder));
     app.state::<EditSession>().set_store(hub.clone());
+    app.manage(Watch::start(&hub));
+    app.manage(Relinking::default());
     app.manage(Projects(hub));
     app.manage(Local(local));
     // 解码缓存放在缓存目录的 decoded 子目录（`--data-dir` 时在它里面）
-    let opener = Opener::new(Some(DecodeCache::new(data.cache.join("decoded"))));
+    let decoded = DecodeCache::new(data.cache.join("decoded"));
+    {
+        // 升级后留下的旧格式条目，放在后台删，不拖慢启动
+        let decoded = decoded.clone();
+        let spawned = std::thread::Builder::new().name("decode-cache-outdated".into()).spawn(move || {
+            let n = decoded.remove_outdated();
+            if n > 0 {
+                log::info!("解码缓存：删掉旧格式的条目 {n} 条");
+            }
+        });
+        if let Err(e) = spawned {
+            log::warn!("起不了清理解码缓存的线程：{:?}", e.kind());
+        }
+    }
+    let copies = Originals::new(fs.clone(), WritableRoot::cache(&data.cache), originals::DEFAULT_MAX_BYTES)?;
+    let opener = Opener::new(fs.clone(), Some(copies), Some(decoded));
     app.manage(Views::new(opener, fs, cache, registry, renderer));
     log::info!("项目库已建立，edit_command 已接上项目里的文档");
     Ok(())
@@ -915,9 +994,9 @@ pub fn project_close(
     Ok(())
 }
 
-/// 订阅所有打开的项目的事件（照片状态、保存失败）。后订阅的替换先订阅的。
+/// 订阅所有打开的项目的事件（照片状态、保存失败、位置恢复后新列到的，见 [`HubEvent`]）。后订阅的替换先订阅的。
 #[tauri::command]
-pub fn project_subscribe(projects: State<'_, Projects>, events: Channel<ProjectEvent>) {
+pub fn project_subscribe(projects: State<'_, Projects>, events: Channel<HubEvent>) {
     projects.subscribe(Arc::new(move |e| {
         let _ = events.send(e);
     }));
@@ -1504,7 +1583,10 @@ mod tests {
         h.subscribe(Arc::new(move |e| lock(&sink).push(e)));
         let unsaved = h.close_window(false, || ()).expect_err("内容只在内存里，先不能关");
         assert_eq!((unsaved.len(), &unsaved[0].project_id, &unsaved[0].unsaved_photos), (1, &id, &vec![a.clone()]));
-        assert!(lock(&events).iter().any(|e| matches!(e, ProjectEvent::SaveFailed { .. })), "界面收到保存失败");
+        assert!(
+            lock(&events).iter().any(|e| matches!(e, HubEvent::Project(ProjectEvent::SaveFailed { .. }))),
+            "界面收到保存失败"
+        );
         assert_eq!(call(&s, &doc(&a, "v1"), &tone(2.0))["ok"], true, "窗口还在，照常能改");
 
         // 写成过一次，之后又写不进去：重新拦一次

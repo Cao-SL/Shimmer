@@ -1,0 +1,32 @@
+[package]
+name = "shimmer-remote"
+description = "远程调试通道：协议、配对和加密、服务端和客户端库。只在测试版（remote-debug 开关）里用，发布版不带"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+
+[dependencies]
+base64.workspace = true
+chacha20poly1305.workspace = true
+getrandom.workspace = true
+hkdf.workspace = true
+log.workspace = true
+opaque-ke.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sha2-for-opaque.workspace = true
+shimmer-io.workspace = true
+subtle.workspace = true
+x25519-dalek.workspace = true
+zeroize.workspace = true
+
+# 存密钥的文件用系统的"只有当前用户能解开"保护（DPAPI）；macOS 靠文件权限，见 secret.rs
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+[lints]
+workspace = true

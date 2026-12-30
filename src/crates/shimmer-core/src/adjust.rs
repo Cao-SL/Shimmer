@@ -1,15 +1,20 @@
-//! 第一批调整：影调、白平衡、色彩。参数 → 编译好的系数（[`LayerUniform`]）→ 逐像素纯函数。
+//! 调整图层：影调、白平衡、色彩，以及第二批工具（算法在 [`crate::tools`]）的编译和先后顺序。
+//! 参数 → 编译好的系数（[`LayerUniform`]、[`Tools`]）→ 逐像素纯函数。
 //!
 //! 参数的名称、单位、范围按 `CORE-20261216-02` 3.1 的表；契约（N05）的类型到位后，
 //! 这里的参数结构换成契约类型，算法不变。每个函数在 `pipeline.wgsl` 里有逐项对应的版本，
 //! 改了一边必须改另一边，并提高 [`crate::RENDER_VERSION`]。
 //!
-//! 一个调整图层内部的固定顺序：白平衡 → 影调 → 色彩。
+//! 一个调整图层内部的固定顺序（与登记表的 `order` 一致，测试 `顺序与登记表一致`、`相邻两步的先后`）：
+//! 白平衡 → 原色校准 → 影调 → 曲线 → 色彩 → HSL → 黑白 → 颜色分级 → 颗粒。
 
 use bytemuck::{Pod, Zeroable};
 
 use crate::color::{self, LUMA, Mat3, Mat3d};
 use crate::source::{RawColor, SourceColor};
+use crate::tools::{
+    self, BlackWhite, Calibration, Curves, FLAG_CURVE, FLAG_TINT, Grading, Grain, Hsl, ToolParams, Tools,
+};
 
 /// 影调。曝光单位是档（EV），其余 −100～+100，0 为不变。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -37,11 +42,17 @@ pub struct ColorAdjust {
 }
 
 /// 一个调整图层里的调整。没有的项不处理。
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Adjustments {
     pub tone: Option<Tone>,
     pub white_balance: Option<WhiteBalance>,
     pub color: Option<ColorAdjust>,
+    pub calibration: Option<Calibration>,
+    pub curves: Option<Curves>,
+    pub hsl: Option<Hsl>,
+    pub black_white: Option<BlackWhite>,
+    pub grading: Option<Grading>,
+    pub grain: Option<Grain>,
 }
 
 /// 参数范围（含两端），超出范围的值先截到范围内再用。
@@ -228,7 +239,7 @@ fn bradford_to_d65(kelvin: f64, tint: f64) -> Mat3 {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, PartialEq)]
 pub struct LayerUniform {
-    /// 白平衡矩阵，按行，每行补一个 0
+    /// 白平衡矩阵（有原色校准时是两者的乘积），按行，每行补一个 0
     pub wb: [[f32; 4]; 3],
     /// 2^曝光
     pub gain: f32,
@@ -245,7 +256,7 @@ pub struct LayerUniform {
     pub vibrance: f32,
     /// 肤色在对立色平面上的方向（单位向量）
     pub skin: [f32; 2],
-    /// 位：1 白平衡，2 影调，4 色彩，8 像素图层
+    /// 位：1 白平衡，2 影调，4 色彩，8 像素图层，16 起是第二批工具（`tools.rs` 的 `FLAG_*`）
     pub flags: u32,
     /// [`crate::BlendMode`] 的编号
     pub blend: u32,
@@ -254,7 +265,8 @@ pub struct LayerUniform {
     pub mask: u32,
     /// 像素图层在像素表里的编号
     pub pixels: u32,
-    pub _pad: u32,
+    /// 第二批工具的系数在哪：CPU 是在 `Prepared::tools` 里的编号，GPU 是在 `table` 里的起点；没用到时不读
+    pub tools: u32,
     /// 像素图层的摆放：原图归一化坐标 (u, v) → 图层图像的归一化坐标，
     /// lu = place[0]·(u, v, 1)，lv = place[1]·(u, v, 1)；第四个分量不用。落在 0～1 之外的地方透明。
     pub place: [[f32; 4]; 2],
@@ -305,16 +317,22 @@ impl LayerUniform {
             opacity: 1.0,
             mask: NO_MASK,
             pixels: 0,
-            _pad: 0,
+            tools: 0,
             place: [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]],
         }
     }
 
-    /// 把一组调整编译成系数。
-    pub fn set_adjustments(&mut self, adj: &Adjustments, mode: WbMode, source: &SourceColor) {
+    /// 把一组调整编译成系数。第二批工具的系数单独返回，由调用方放进 `Prepared::tools`；没用到时为 `None`。
+    pub fn set_adjustments(&mut self, adj: &Adjustments, mode: WbMode, source: &SourceColor) -> Option<Tools> {
         if let Some(wb) = &adj.white_balance {
             let m = white_balance_matrix(wb, mode, source);
             self.wb = m.map(|r| [r[0], r[1], r[2], 0.0]);
+            self.flags |= FLAG_WB;
+        }
+        if let Some(cal) = adj.calibration.as_ref().and_then(tools::calibration_matrix) {
+            // 紧接在白平衡后面，都是矩阵，乘在一起一步做完
+            let wb = self.wb.map(|r| [r[0], r[1], r[2]].map(f64::from));
+            self.wb = color::to_f32(&color::mul(&cal, &wb)).map(|r| [r[0], r[1], r[2], 0.0]);
             self.flags |= FLAG_WB;
         }
         if let Some(t) = &adj.tone {
@@ -334,6 +352,16 @@ impl LayerUniform {
             self.vibrance = clampf(c.vibrance, range::SLIDER) / 100.0;
             self.flags |= FLAG_COLOR;
         }
+        let (tools, flags) = Tools::compile(ToolParams {
+            calibration: adj.calibration.as_ref(),
+            curves: adj.curves.as_ref(),
+            hsl: adj.hsl.as_ref(),
+            black_white: adj.black_white.as_ref(),
+            grading: adj.grading.as_ref(),
+            grain: adj.grain.as_ref(),
+        })?;
+        self.flags |= flags;
+        Some(tools)
     }
 }
 
@@ -370,12 +398,18 @@ pub fn tone_curve(u: &LayerUniform, g: f32) -> f32 {
     g
 }
 
-/// 一个调整图层对一个像素的作用（白平衡 → 影调 → 色彩）。
-pub fn adjust_pixel(u: &LayerUniform, rgb: [f32; 3]) -> [f32; 3] {
+/// 一个调整图层对一个像素的作用，顺序见模块说明。`tools` 是这一层的第二批工具，没用到时为 `None`。
+/// 颗粒要知道像素在照片上的位置，由 `pipeline::layer_pixel` 接在这之后做。
+pub fn adjust_pixel(u: &LayerUniform, tools: Option<&Tools>, rgb: [f32; 3]) -> [f32; 3] {
     let mut c = rgb;
     if u.flags & FLAG_WB != 0 {
         let m = &u.wb;
         c = [0, 1, 2].map(|i| m[i][0] * c[0] + m[i][1] * c[1] + m[i][2] * c[2]);
+    }
+    if let Some(t) = tools
+        && u.flags & FLAG_TINT != 0
+    {
+        c = t.shadow_tint(c);
     }
     if u.flags & FLAG_TONE != 0 {
         c = c.map(|v| v * u.gain);
@@ -389,8 +423,18 @@ pub fn adjust_pixel(u: &LayerUniform, rgb: [f32; 3]) -> [f32; 3] {
             c = c.map(|v| v + (y2 - y));
         }
     }
+    if let Some(t) = tools
+        && u.flags & FLAG_CURVE != 0
+    {
+        c = t.curve(c);
+    }
     if u.flags & FLAG_COLOR != 0 {
         c = color_pixel(u, c);
+    }
+    if let Some(t) = tools
+        && Tools::has_lab(u.flags)
+    {
+        c = t.lab(u.flags, c);
     }
     c
 }
@@ -420,6 +464,11 @@ fn color_pixel(u: &LayerUniform, c: [f32; 3]) -> [f32; 3] {
 mod tests {
     use super::*;
 
+    /// 这里只测第一批调整
+    fn adjust_pixel(u: &LayerUniform, rgb: [f32; 3]) -> [f32; 3] {
+        super::adjust_pixel(u, None, rgb)
+    }
+
     fn tone(t: Tone) -> LayerUniform {
         let mut u = LayerUniform::identity();
         u.set_adjustments(
@@ -443,6 +492,7 @@ mod tests {
                 tone: Some(Tone::default()),
                 white_balance: Some(WhiteBalance { temperature: 0.0, tint: 0.0 }),
                 color: Some(ColorAdjust::default()),
+                ..Default::default()
             },
             WbMode::Relative,
             &SourceColor::Rendered,

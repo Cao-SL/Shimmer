@@ -1,9 +1,10 @@
 // 假数据阶段的"照片"：逐像素算出来的风景图（天空渐变、太阳、两层山、地面，部分带一个人形），
-// 以及对它做的近似调整（白平衡、影调、色彩）。只用来让滑块拖起来有反应，
+// 以及对它做的近似调整（白平衡、影调、色彩和第二批调色工具）。只用来让滑块拖起来有反应，
 // 和真实内核的算法无关；混合模式一律按"正常"近似。这里的数字是合成图的像素值，不是界面颜色。
 // 2b 换成真实内核后只留给测试和 #/dev/states。
 import type { EditDocument, Histogram, Mask, Operation, Rect } from '../../contract/shimmer-contract.ts'
 import type { LayerLimit } from '../api.ts'
+import { curveFunction, type CurvePoints, samePoints } from '../../model/curve.ts'
 
 type Region = Rect
 
@@ -202,7 +203,12 @@ export interface AdjustPass {
   readonly saturation: number
   readonly opacity: number
   readonly mask: Mask | null
+  /** 第二批调色工具：没用到的不在里面 */
+  readonly tools: readonly PixelTool[]
 }
+
+/** 在 (u, v) 处改一个像素 */
+type PixelTool = (c: number[], u: number, v: number) => void
 
 const NEUTRAL: AdjustPass = {
   temperature: 0,
@@ -217,9 +223,122 @@ const NEUTRAL: AdjustPass = {
   saturation: 0,
   opacity: 1,
   mask: null,
+  tools: [],
 }
 
-/** 假数据"有算法"的操作（版本 1） */
+const HUE_NAMES = ['Red', 'Orange', 'Yellow', 'Green', 'Aqua', 'Blue', 'Purple', 'Magenta'] as const
+const HUE_CENTERS = [0, 30, 60, 120, 180, 220, 270, 310, 360] as const
+
+const luma = (c: readonly number[]) => 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!
+
+/** 像素的色相（度）和饱和程度，以及它落在八种颜色里的哪两种之间 */
+function hueOf(c: readonly number[]) {
+  const [r, g, b] = c as [number, number, number]
+  const mx = Math.max(r, g, b)
+  const d = mx - Math.min(r, g, b)
+  if (d <= 0) return null
+  const h = (((mx === r ? (g - b) / d : mx === g ? 2 + (b - r) / d : 4 + (r - g) / d) * 60 + 360) % 360) as number
+  let i = 0
+  while (h >= HUE_CENTERS[i + 1]!) i++
+  const t = smooth(HUE_CENTERS[i]!, HUE_CENTERS[i + 1]!, h)
+  return { i, t, vivid: smooth(0, 0.25, d) }
+}
+
+/** 第二批调色工具的近似：只求方向对、拖起来有反应，与内核的算法无关。顺序同登记表 */
+function toolsOf(ops: readonly Operation[]): PixelTool[] {
+  const find = (type: string) => ops.find((o) => o.type === type && o.enabled !== false && (o.opVersion ?? 1) <= 1)?.params
+  const num = (p: Operation['params'], k: string, fallback = 0) => (typeof p?.[k] === 'number' ? (p[k] as number) : fallback) / 100
+  const out: PixelTool[] = []
+
+  const cal = find('adjust.calibration')
+  if (cal) {
+    const s = [num(cal, 'redSaturation'), num(cal, 'greenSaturation'), num(cal, 'blueSaturation')]
+    const h = [num(cal, 'redHue'), num(cal, 'greenHue'), num(cal, 'blueHue')]
+    const tint = num(cal, 'shadowTint')
+    out.push((c) => {
+      const l = luma(c)
+      const d = [c[0]! - l, c[1]! - l, c[2]! - l]
+      for (let i = 0; i < 3; i++) c[i] = l + d[i]! * (1 + 0.5 * s[i]!) + 0.3 * (Math.max(0, h[(i + 2) % 3]!) * d[(i + 2) % 3]! + Math.max(0, -h[(i + 1) % 3]!) * d[(i + 1) % 3]!)
+      c[1]! *= 1 - 0.15 * tint * (1 - smooth(0, 0.5, l))
+    })
+  }
+  const curves = find('adjust.curve')
+  const straight: CurvePoints = [
+    [0, 0],
+    [1, 1],
+  ]
+  if (curves && ['rgb', 'red', 'green', 'blue'].some((k) => Array.isArray(curves[k]) && !samePoints(curves[k] as CurvePoints, straight))) {
+    const table = (k: string) => {
+      const p = curves[k]
+      const f = Array.isArray(p) ? curveFunction(p as CurvePoints) : (x: number) => x
+      return Array.from({ length: 257 }, (_, i) => f(i / 256))
+    }
+    const all = table('rgb')
+    const each = [table('red'), table('green'), table('blue')]
+    const at = (t: number[], x: number) => t[Math.round(clamp01(x) * 256)]!
+    out.push((c) => {
+      for (let i = 0; i < 3; i++) c[i] = at(each[i]!, at(all, c[i]!))
+    })
+  }
+  const hsl = find('adjust.hsl')
+  if (hsl) {
+    const page = (k: string) => HUE_NAMES.map((n) => num(hsl, k + n))
+    const [hue, sat, lum] = [page('hue'), page('saturation'), page('luminance')] as [number[], number[], number[]]
+    out.push((c) => {
+      const h = hueOf(c)
+      if (!h) return
+      const mixed = (v: number[]) => mix(v[h.i]!, v[(h.i + 1) % 8]!, h.t)
+      const l = luma(c)
+      const k = 1 + mixed(sat)
+      const turn = mixed(hue) * 0.5
+      const d = [c[0]! - l, c[1]! - l, c[2]! - l]
+      const from = turn > 0 ? 2 : 1
+      const up = 1 + 0.6 * mixed(lum) * h.vivid
+      for (let i = 0; i < 3; i++) c[i] = (l + k * mix(d[i]!, d[(i + from) % 3]!, Math.abs(turn))) * up
+    })
+  }
+  const bw = find('adjust.blackWhite')
+  if (bw && num(bw, 'amount') > 0) {
+    const amount = num(bw, 'amount')
+    const mixer = HUE_NAMES.map((n) => num(bw, n.toLowerCase()))
+    out.push((c) => {
+      const h = hueOf(c)
+      const g = luma(c) * (h ? 1 + 0.7 * mix(mixer[h.i]!, mixer[(h.i + 1) % 8]!, h.t) * h.vivid : 1)
+      for (let i = 0; i < 3; i++) c[i] = mix(c[i]!, g, amount)
+    })
+  }
+  const grade = find('adjust.colorGrading')
+  if (grade) {
+    const range = (k: string) => {
+      const rgb = hueRgb(num(grade, `${k}Hue`) * 100, 1, 0.5)
+      const s = num(grade, `${k}Saturation`) * 0.25
+      const l = num(grade, `${k}Luminance`) * 0.2
+      return rgb.map((v) => (v - luma(rgb)) * s + l)
+    }
+    const [sh, mid, hi, all] = [range('shadows'), range('midtones'), range('highlights'), range('global')] as [number[], number[], number[], number[]]
+    const shift = 0.2 * num(grade, 'balance')
+    const half = 0.1 + 0.2 * num(grade, 'blending', 50)
+    out.push((c) => {
+      const l = luma(c)
+      const low = smooth(0.35 - shift - half, 0.35 - shift + half, l)
+      const high = smooth(0.7 - shift - half, 0.7 - shift + half, l)
+      for (let i = 0; i < 3; i++) c[i]! += (1 - low) * sh[i]! + (low - high) * mid[i]! + high * hi[i]! + all[i]!
+    })
+  }
+  const grain = find('adjust.grain')
+  if (grain && num(grain, 'amount') > 0) {
+    const amount = num(grain, 'amount') * (0.2 + 0.1 * num(grain, 'roughness', 50))
+    const cells = 1200 / 6 ** num(grain, 'size', 25)
+    out.push((c, u, v) => {
+      const l = clamp01(luma(c))
+      const n = (hash(Math.floor(u * cells), Math.floor(v * cells)) - 0.5) * amount * 4 * l * (1 - l)
+      for (let i = 0; i < 3; i++) c[i]! += n
+    })
+  }
+  return out
+}
+
+/** 直接写进 AdjustPass 的三种（版本 1）；第二批工具见 toolsOf */
 const KNOWN_OPS = ['adjust.whiteBalance', 'adjust.tone', 'adjust.color']
 
 /**
@@ -237,6 +356,7 @@ export function planFromDocument(doc: EditDocument, limit: LayerLimit): AdjustPa
         if (op.enabled === false || !KNOWN_OPS.includes(op.type) || (op.opVersion ?? 1) > 1) continue
         for (const [k, v] of Object.entries(op.params ?? {})) if (typeof v === 'number' && k in NEUTRAL && k !== 'opacity') pass[k] = v
       }
+      pass.tools = toolsOf(c.operations ?? [])
       passes.push(pass as unknown as AdjustPass)
     }
     if (typeof limit === 'object' && layer.id === limit.layerId) break
@@ -336,6 +456,7 @@ export function applyPasses(base: Float32Array, w: number, h: number, region: Re
         prev[1] = c[1]
         prev[2] = c[2]
         adjustPixel(c, p)
+        for (const t of p.tools) t(c, u, v)
         if (weight < 1) for (let k = 0; k < 3; k++) c[k] = prev[k]! + (c[k]! - prev[k]!) * weight
       }
       out[j++] = c[0] * 255

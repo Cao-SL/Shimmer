@@ -14,16 +14,18 @@ use crate::{
     commit::{Commit, Commits},
     error::{ErrorKind, IoError, Op, OsErrorClassifier},
     ids,
-    location::{ExportPath, Readable, SourcePath, WritablePath, WritableRoot, is_within},
+    location::{ExportPath, Readable, SourcePath, WritablePath, WritableRoot, path_segments},
     pathtag::PathTag,
     pool::Pool,
     project::OpenTable,
     task::{Ctx, Expire, IoTask, Slot, arm_deadline},
+    volume::{LocationClassifier, volume_key},
 };
 use std::{
+    collections::{HashMap, HashSet},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock, Weak},
+    sync::{Arc, Mutex, RwLock, Weak},
     time::{Duration, SystemTime},
 };
 
@@ -37,13 +39,16 @@ pub(crate) const CHUNK: usize = 1 << 20;
 pub struct FsConfig {
     /// 没有单独指定时，每个操作的期限
     pub default_timeout: Duration,
-    /// 后台线程数的下限和上限（见 `pool.rs`）
+    /// 后台线程数的下限和上限（见 `pool.rs`）。每个卷（盘符、共享目录）各有一组线程，这是一组的数目
     pub min_threads: usize,
     pub max_threads: usize,
     /// 平台的系统错误码表，由应用从 `shimmer-platform` 装上；None 时只按标准库的错误种类分类
     pub os_error_classifier: Option<OsErrorClassifier>,
     /// 平台判断"隐藏"属性的办法，由应用从 `shimmer-platform` 装上；None 时扫描只看名字，不看属性
     pub hidden_attribute: Option<HiddenAttribute>,
+    /// 平台判断"网络位置、移动盘还是本机硬盘"的办法，由应用从 `shimmer-platform` 装上；
+    /// None 时只认得 `\\服务器\共享` 写法，其余都当本机硬盘
+    pub location_classifier: Option<LocationClassifier>,
 }
 
 impl Default for FsConfig {
@@ -54,6 +59,7 @@ impl Default for FsConfig {
             max_threads: 32,
             os_error_classifier: None,
             hidden_attribute: None,
+            location_classifier: None,
         }
     }
 }
@@ -84,11 +90,13 @@ pub use crate::backend::RawKind as FileKind;
 
 pub(crate) struct Inner {
     pub(crate) backend: Arc<dyn FsBackend>,
-    pool: Pool,
+    /// 每个卷一组后台线程（键见 [`volume_key`]）：卡住的共享目录只占满自己那一组，别的位置照常
+    pools: Mutex<HashMap<String, Arc<Pool>>>,
     cfg: FsConfig,
-    protected: RwLock<Vec<PathBuf>>,
+    /// 登记过的照片文件夹和照片，规整成路径段（见 [`path_segments`]）：一次打开上万张时登记和检查都不能逐条比
+    protected: RwLock<HashSet<Vec<String>>>,
     /// 程序自己的目录（项目目录、缓存目录），见 [`Fs::own_dir`]
-    owned: RwLock<Vec<PathBuf>>,
+    owned: RwLock<HashSet<Vec<String>>>,
     /// 正在进行的改名、删除：同一个目标上先发出的做完，后来的才发出
     pub(crate) commits: Commits,
     /// 本进程里打开的项目，由 [`crate::Library`] 用。放在这里而不是 `Library` 里：改了项目存放位置要换一个
@@ -97,6 +105,13 @@ pub(crate) struct Inner {
 }
 
 impl Inner {
+    /// 这个路径所在的卷的线程组。
+    fn pool_of(&self, path: Option<&Path>) -> Arc<Pool> {
+        let key = path.map(volume_key).unwrap_or_default();
+        let new = || Arc::new(Pool::new(self.cfg.min_threads, self.cfg.max_threads));
+        self.pools.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_insert_with(new).clone()
+    }
+
     /// 占住要改名、删除的路径（见 [`Commits`]）；调用方已经放弃时返回"已取消"。
     fn commit(&self, op: Op, ctx: &Ctx, paths: &[&Path]) -> Result<Commit<'_>, IoError> {
         self.commits.begin(ctx, paths).ok_or_else(|| {
@@ -116,9 +131,10 @@ impl Inner {
     pub(crate) fn check_not_protected(&self, op: Op, path: &Path) -> Result<(), IoError> {
         let protected = self.protected.read().unwrap_or_else(|e| e.into_inner());
         let owned = self.owned.read().unwrap_or_else(|e| e.into_inner());
-        let exempt =
-            |dir: &Path| owned.iter().any(|own| is_within(path, own) && is_within(own, dir) && !is_within(dir, own));
-        if protected.iter().any(|dir| is_within(path, dir) && !exempt(dir)) {
+        let segments = path_segments(path);
+        // 路径的每一级上级（含自己）：照片文件夹是第 n 级，程序自己的目录是更深的第 m 级时算例外
+        let innermost_own = (1..=segments.len()).rev().find(|&m| owned.contains(&segments[..m])).unwrap_or(0);
+        if (1..=segments.len()).any(|n| protected.contains(&segments[..n]) && innermost_own <= n) {
             log::error!("拒绝写入照片文件夹：{}（{:?}）", PathTag::of(path), op);
             return Err(IoError::new(
                 ErrorKind::PermissionDenied,
@@ -150,14 +166,13 @@ impl Fs {
     }
 
     fn build(backend: Arc<dyn FsBackend>, cfg: FsConfig) -> Self {
-        let pool = Pool::new(cfg.min_threads, cfg.max_threads);
         Self {
             inner: Arc::new(Inner {
                 backend,
-                pool,
+                pools: Mutex::default(),
                 cfg,
-                protected: RwLock::new(Vec::new()),
-                owned: RwLock::new(Vec::new()),
+                protected: RwLock::default(),
+                owned: RwLock::default(),
                 commits: Commits::default(),
                 opened: OpenTable::default(),
             }),
@@ -169,28 +184,23 @@ impl Fs {
     }
 
     /// 登记一个照片文件夹（或单张照片）：之后任何写入落在它里面都会被拒绝。
-    /// 打开文件夹、加入照片时调用；重复登记无害。
+    /// 打开文件夹、加入照片时调用；重复登记无害。路径按 [`path_segments`] 规整，同一位置的不同写法都算。
     pub fn protect_source(&self, src: &SourcePath) {
-        let mut p = self.inner.protected.write().unwrap_or_else(|e| e.into_inner());
-        if !p.iter().any(|x| x == src.as_path()) {
-            p.push(src.as_path().to_path_buf());
-        }
+        self.inner.protected.write().unwrap_or_else(|e| e.into_inner()).insert(path_segments(src.as_path()));
     }
 
     /// 登记程序自己的目录（项目目录、缓存目录）：用户打开的照片文件夹包含它时（"文档"、主目录、盘根），
     /// 它里面照样能写，否则同一进程里所有项目的自动保存都会失败。只在本模块里由 [`crate::Library`]
     /// 和 [`crate::ThumbCache`] 调用，不对外开放，免得被拿来给照片文件夹开口子。规则见 `check_not_protected`。
     pub(crate) fn own_dir(&self, dir: &Path) {
-        let mut o = self.inner.owned.write().unwrap_or_else(|e| e.into_inner());
-        if !o.iter().any(|x| x == dir) {
-            o.push(dir.to_path_buf());
-        }
+        self.inner.owned.write().unwrap_or_else(|e| e.into_inner()).insert(path_segments(dir));
     }
 
     /// 某个路径是否在程序自己的目录（项目目录、缓存目录）里，包括目录本身。
     pub(crate) fn is_owned(&self, path: &Path) -> bool {
         let o = self.inner.owned.read().unwrap_or_else(|e| e.into_inner());
-        o.iter().any(|dir| is_within(path, dir))
+        let s = path_segments(path);
+        (1..=s.len()).any(|n| o.contains(&s[..n]))
     }
 
     /// 某个路径是否落在登记过的照片文件夹里（写入会被拒绝）。
@@ -204,6 +214,7 @@ impl Fs {
         T: Send + 'static,
         F: FnOnce(&Inner, &Ctx) -> Result<T, IoError> + Send + 'static,
     {
+        let pool = self.inner.pool_of(path.as_deref());
         let slot: Arc<Slot<T>> = Slot::new(op, path);
         let expire: Arc<dyn Expire> = slot.clone();
         let weak: Weak<dyn Expire> = Arc::downgrade(&expire);
@@ -214,7 +225,7 @@ impl Fs {
         let ctx = Ctx::new(expire, o.cancel);
         let inner = self.inner.clone();
         let s = slot.clone();
-        self.inner.pool.submit(Box::new(move || {
+        pool.submit(Box::new(move || {
             // 排队期间已经超时或取消了：不再去碰文件
             if ctx.should_stop() {
                 return;

@@ -4,10 +4,12 @@
 //! 解码库遇到坏文件可能崩溃或卡死，所以只在子进程里解析照片和照片里的色彩配置文件；
 //! 子进程的任何输出都当作不可信数据。像素经共享内存传回，主进程直接读映射，不复制。
 //!
-//! 原图只读（铁律 1）：主进程以只读方式打开照片，读进共享内存后立即关闭；子进程不打开任何文件。
+//! 原图只读（铁律 1）：这个包不打开照片。照片由调用方经文件访问层（`shimmer-io`）只读地读进 [`Input`]，
+//! 有超时、能取消、能注入故障；子进程不打开任何文件。解码缓存自己的文件见 `files.rs`。
 
 pub mod cache; // 解码缓存
 mod decoder;
+mod files;
 mod os;
 pub mod proto;
 mod shm;
@@ -19,7 +21,7 @@ use anyhow::{Context, Result, bail};
 use shimmer_core::source::{PixelBytes, RawColor as CoreRawColor, SourceColor, SourceImage, SourceLayout};
 
 pub use cache::DecodeCache;
-pub use decoder::{CancelToken, Config, Decoded, Decoder, Failure, Stats, reason};
+pub use decoder::{CancelToken, Config, Decoded, Decoder, Failure, Input, Stats, reason};
 pub use os::{own_peak_memory, process_alive, quiet_crashes};
 pub use proto::{Format, Layout, Meta, Want};
 pub use shm::{Shm, unique_name};

@@ -11,7 +11,7 @@ use super::{ProjectEvent, RETRY_DELAY, Shared, lock};
 use crate::{ErrorKind, IoError, Op, Opts};
 use shimmer_contract::project::{self as pf, layout};
 use std::{
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -22,10 +22,16 @@ pub(crate) enum Target {
     Photo(String),
 }
 
+/// 要写的内容。项目描述可能有几万张照片，生成文本要几百毫秒以上，所以拿着锁时只复制，放开锁再生成。
+enum Content {
+    Project(Box<pf::ProjectFile>),
+    Text(Result<String, shimmer_contract::CommandError>),
+}
+
 struct Job {
     target: Target,
     rel: String,
-    text: Result<String, shimmer_contract::CommandError>,
+    content: Content,
     since: Instant,
 }
 
@@ -86,7 +92,7 @@ pub(super) fn save_due(sh: &Shared, force: bool) -> Result<usize, IoError> {
             jobs.push(Job {
                 target: Target::Project,
                 rel: layout::PROJECT_FILE.to_owned(),
-                text: pf::save_project(&st.file),
+                content: Content::Project(Box::new(st.file.clone())),
                 since: t,
             });
         }
@@ -96,7 +102,7 @@ pub(super) fn save_due(sh: &Shared, force: bool) -> Result<usize, IoError> {
             if let Some(super::EditsSlot::Loaded(pe)) = st.edits.get(&id) {
                 jobs.push(Job {
                     rel: format!("{}/{}", layout::photo_dir(&id), layout::EDIT_FILE),
-                    text: pe.to_file().and_then(|f| pf::save_photo_edits(&f)),
+                    content: Content::Text(pe.to_file().and_then(|f| pf::save_photo_edits(&f))),
                     target: Target::Photo(id),
                     since,
                 });
@@ -112,7 +118,12 @@ pub(super) fn save_due(sh: &Shared, force: bool) -> Result<usize, IoError> {
     let mut first_err: Option<IoError> = None;
     let mut first_rejected: Option<IoError> = None;
     for job in jobs {
-        let text = match job.text {
+        let started = Instant::now();
+        let text = match job.content {
+            Content::Project(file) => pf::save_project(&file),
+            Content::Text(text) => text,
+        };
+        let text = match text {
             Ok(t) => t,
             Err(e) => {
                 // 契约拒绝写出（例如文件来自更新版本）：不应走到这里，写盘前已经挡住了。
@@ -134,6 +145,10 @@ pub(super) fn save_due(sh: &Shared, force: bool) -> Result<usize, IoError> {
             }
             fs.write_atomic(&p, text.into_bytes(), Opts::default()).wait()
         });
+        if job.target == Target::Project {
+            let ms = started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
+            sh.project_save_ms.store(ms, Ordering::Relaxed);
+        }
         let mut st = lock(&sh.state);
         match r {
             Ok(()) => {

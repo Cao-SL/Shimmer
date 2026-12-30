@@ -110,6 +110,12 @@ impl Engine {
         self.0.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// 现在用的渲染器：`GPU：<名字>（<后端>）` 或 `CPU`；测量结果里要写（ARCH-20261216-02）
+    #[cfg(feature = "bench")]
+    pub fn renderer(&self) -> String {
+        self.lock().renderer.clone()
+    }
+
     /// 网页（重新）加载时调用，清掉上一个页面留下的状态。
     pub fn attach(&self, status: Channel<Status>) {
         let mut s = self.lock();

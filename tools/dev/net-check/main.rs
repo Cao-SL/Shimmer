@@ -24,9 +24,11 @@ fn run() -> anyhow::Result<i32> {
     use std::time::Duration;
 
     const USAGE: &str = "用法：shimmer-net-check --pid <进程号> --seconds <秒> [--interval-ms <不超过 100，默认 25>] \
-                         [--out <结果.json>] [--fail-on-webview2]\n\
-                         有非 WebView2 的连接时退出码为 1；加 --fail-on-webview2 时 WebView2 的连接也算失败。";
+                         [--out <结果.json>] [--fail-on-webview2] [--allow-listen <端口>]\n\
+                         有非 WebView2 的连接时退出码为 1；加 --fail-on-webview2 时 WebView2 的连接也算失败。\n\
+                         --allow-listen：这个端口必须在监听，它和连到它上面的连接不算失败，其余照旧。";
     let (mut pid, mut seconds, mut interval, mut out, mut strict) = (None, None, 25u64, None, false);
+    let mut listen = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut value = || args.next().with_context(|| format!("{a} 后面缺少内容\n{USAGE}"));
@@ -36,6 +38,7 @@ fn run() -> anyhow::Result<i32> {
             "--interval-ms" => interval = value()?.parse()?,
             "--out" => out = Some(value()?),
             "--fail-on-webview2" => strict = true,
+            "--allow-listen" => listen = Some(value()?.parse::<u16>()?),
             _ => bail!("不认识的参数 {a}\n{USAGE}"),
         }
     }
@@ -73,6 +76,14 @@ fn run() -> anyhow::Result<i32> {
     if let Some(out) = out {
         std::fs::write(&out, serde_json::to_vec_pretty(&r)?).context("写结果文件失败")?;
     }
-    let failed = r.non_webview2_count > 0 || (strict && r.webview2_count > 0);
+    let mut failed = r.unexpected(listen) > 0 || (strict && r.webview2_count > 0);
+    if let Some(p) = listen {
+        println!(
+            "允许的监听端口 {p}：{}；其余不该出现的 {} 项",
+            if r.listened(p) { "在监听" } else { "没有在监听" },
+            r.unexpected(listen)
+        );
+        failed |= !r.listened(p);
+    }
     Ok(if failed { 1 } else { 0 })
 }

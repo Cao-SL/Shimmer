@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "渐变图，阴影青、高光橙，平衡 −80（阴影占得多），混合 100",
+  "id": "color_grading/balance_minus80",
+  "render_version": 4,
+  "size": [
+    256,
+    187
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

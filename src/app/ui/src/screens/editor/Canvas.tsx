@@ -4,8 +4,10 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { PreviewFrame } from '../../backend/api.ts'
 import { type ShimmerError, toShimmerError } from '../../contract/errors.ts'
-import type { PhotoItem } from '../../contract/project.ts'
+import type { OpenProgress, PhotoItem } from '../../contract/project.ts'
+import { openFailureReason } from '../../openFailure.ts'
 import { type Frame, type Geometry, type View, type Zoom, clampCenter, computeGeometry, fitScale, nextStep, zoomAt } from '../../model/zoom.ts'
+import { formatBytes } from '../../ui/bytes.ts'
 import { Button, EmptyState, Spinner } from '../../ui/controls.tsx'
 import { useEditor, useServices } from '../../ui/context.tsx'
 import { tokenPx, useElementSize } from '../../ui/hooks.ts'
@@ -49,6 +51,7 @@ export function Canvas({
   const dpr = window.devicePixelRatio || 1
   // 打开之后以解码出来的尺寸为准；打开之前列表里可能还没有尺寸，先按 3:2 摆个位置
   const info = useEditor((s) => s.photo)
+  const progress = useEditor((s) => s.progress)
   const srcW = info?.width ?? photo.width ?? 3000
   const srcH = info?.height ?? photo.height ?? 2000
 
@@ -132,15 +135,20 @@ export function Canvas({
   }
 
   const errorMessage = docError ?? frameError
-  if (photo.status === 'offline' || photo.status === 'unreadable' || status === 'failed' || (frameError && !drawn)) {
-    const offline = photo.status === 'offline' || errorMessage?.code === 'not-found'
+  // 照片标着离线也照样去打开：本机有副本就能接着修。打不开时按外壳给的原因说
+  if (status === 'failed' || (frameError && !drawn)) {
+    const reason = errorMessage?.code === 'photoUnopenable' ? openFailureReason(errorMessage.args?.reason) : null
+    const missing = reason === 'missing' || errorMessage?.code === 'not-found'
+    const offline = reason === 'offline' || reason === 'noResponse'
+    const title = missing ? 'editor.originalMissing' : offline ? 'editor.locationOffline' : reason ? 'editor.unreadable' : errorMessage?.code === 'cancelled' ? 'editor.openCancelled' : 'editor.loadFailed'
+    const body = missing ? t('editor.originalMissingBody') : offline ? t('editor.locationOfflineBody') : errorMessage && errorMessage.code !== 'cancelled' ? errorText(t, errorMessage) : undefined
     return (
       <div className="canvas" ref={host}>
         <EmptyState
           tone="error"
           icon={offline ? <Icon.offline /> : <Icon.imageOff />}
-          title={t(offline ? 'editor.originalMissing' : photo.status === 'unreadable' || errorMessage?.code === 'photoUnopenable' ? 'editor.unreadable' : 'editor.loadFailed')}
-          body={offline ? t('editor.originalMissingBody') : errorMessage ? errorText(t, errorMessage) : undefined}
+          title={t(title)}
+          body={body}
           actions={
             status === 'failed' || frameError ? (
               <Button
@@ -192,7 +200,7 @@ export function Canvas({
         <canvas ref={before} className="stage-layer stage-before" hidden={compare !== 'split'} style={{ clipPath: `inset(0 ${(1 - split) * 100}% 0 0)` }} />
         {!drawn && (
           <div className="stage-loading">
-            <Spinner label={t('editor.loading')} />
+            <Opening progress={status === 'loading' ? progress : null} onCancel={() => editor.cancelOpen()} />
           </div>
         )}
       </div>
@@ -256,4 +264,26 @@ function SplitHandle({ geom, split, onSplit }: { geom: Geometry; split: number; 
 
 function paint(canvas: HTMLCanvasElement | null, frame: PreviewFrame | null) {
   if (canvas && frame) drawFrame(canvas, frame)
+}
+
+/** 正在打开：平时一个转圈；照片在网络位置或移动盘上时写明在连接还是在复制，可以不等了 */
+function Opening({ progress, onCancel }: { progress: OpenProgress | null; onCancel: () => void }) {
+  const { t, locale } = useServices()
+  if (!progress || progress.phase === 'decoding') return <Spinner label={t('editor.loading')} />
+  const { phase } = progress
+  const label = t(phase === 'connecting' ? 'editor.connecting' : 'editor.copying')
+  return (
+    <div className="open-progress" data-phase={phase}>
+      <Spinner label={label} />
+      {phase === 'copying' && (
+        <>
+          <progress className="progress" max={progress.total || 1} value={progress.done} aria-label={label} />
+          <span className="hint num">
+            {formatBytes(progress.done, locale)} / {formatBytes(progress.total, locale)}
+          </span>
+        </>
+      )}
+      <Button onClick={onCancel}>{t('action.cancel')}</Button>
+    </div>
+  )
 }

@@ -59,7 +59,16 @@
 | `libwebp-sys` | 导出（`IO-20261216-03` 引入） | libwebp 1.6.0 的 Rust 绑定（MIT）：导出 WebP。只开 `std`、`parallel`；libwebp 本身见总表 | 不联网 |
 | `libc` | 解码（macOS）；平台层（macOS） | 共享内存、进程管理；导出时不覆盖的改名、查剩余空间 | 不联网 |
 | `cc` | LibRaw 编译（编译时） | 调用 C++ 编译器编 LibRaw | 不联网 |
-| `sha2` | 解码（主进程一侧）、导出（记录里修改步骤的哈希）；解码和内核的测试 | 解码缓存的键、版本指纹和文件头校验；测试里核对样张和"原图只读"的哈希、金样里资产引用的哈希 | 不联网 |
+| `sha2`（测试版另带 0.10 版，配 `opaque-ke`） | 解码（主进程一侧）、导出（记录里修改步骤的哈希）；解码和内核的测试 | 解码缓存的键、版本指纹和文件头校验；测试里核对样张和"原图只读"的哈希、金样里资产引用的哈希 | 不联网 |
+| `opaque-ke` | 远程调试（`shimmer-remote`），**只在测试版**（`ARCH-20261216-02` 引入，下面七行同） | 配对：OPAQUE（RFC 9807），配对码不能离线试。4.0.1，Apache-2.0 或 MIT；NCC Group 2021 年审计。连带上一代的 `curve25519-dalek` 4、`digest` 0.10、`rand` 0.8 等 | 不联网 |
+| `x25519-dalek` | 同上 | 每次连接的临时密钥交换。3.0.0，BSD-3-Clause | 不联网 |
+| `chacha20poly1305` | 同上 | 报文加密和防篡改。0.11.0，Apache-2.0 或 MIT；NCC Group 审计过 | 不联网 |
+| `hkdf` | 同上 | 导出密钥（HKDF-SHA256）。0.13.0，MIT 或 Apache-2.0 | 不联网 |
+| `getrandom` | 同上 | 取系统的安全随机数。0.4，MIT 或 Apache-2.0 | 不联网 |
+| `subtle` | 同上 | 固定时间比较。2.6，BSD-3-Clause | 不联网 |
+| `zeroize` | 同上 | 密钥用完清零。1.9，Apache-2.0 或 MIT | 不联网 |
+| `base64` | 同上；应用外壳（只在测试版） | 报文里的二进制内容 | 不联网 |
+| `shimmer-remote` 自己 | 测试版 | 上面几个库自己都不联网；由本项目的 `server.rs` 在用户打开“允许远程调试”后监听一个局域网端口，不主动连出 | 见左 |
 | `react`、`react-dom` | 界面 | 界面框架 | 不联网 |
 | `@tauri-apps/api` | 界面 | 调用外壳的命令、接收预览通道 | 不联网 |
 | `lucide-react` | 界面 | 图标（以 React 组件形式内联绘制，不加载图标字体或外部文件）；`UI-20261216-02` 引入。ISC 许可；其中部分图标源自 Feather（MIT），两份版权声明随包保留在其 LICENSE 中 | 不联网 |
@@ -71,11 +80,12 @@
 
 <!-- deps-inventory:begin 由 tools/dev/deps-inventory.mjs 生成，不要手改 -->
 
-### Rust 依赖（307 个，含编译工具和测试用的包）
+### Rust 依赖（347 个，含编译工具和测试用的包；其中 38 个标了"测试版"的不在发布版里）
 
 | 包 | 版本 | 许可证 | 平台 |
 |---|---|---|---|
 | adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | Windows、macOS |
+| aead | 0.6.1 | MIT OR Apache-2.0 | Windows、macOS（测试版） |
 | aho-corasick | 1.1.5 | Unlicense OR MIT | Windows、macOS |
 | alloc-no-stdlib | 3.0.0 | BSD-3-Clause | Windows、macOS |
 | alloc-stdlib | 0.3.0 | BSD-3-Clause | Windows、macOS |
@@ -83,11 +93,13 @@
 | anyhow | 1.0.105 | MIT OR Apache-2.0 | Windows、macOS |
 | arrayvec | 0.7.9 | MIT OR Apache-2.0 | Windows、macOS |
 | autocfg | 1.5.2 | Apache-2.0 OR MIT | Windows、macOS |
+| base16ct | 0.2.0 | Apache-2.0 OR MIT | Windows、macOS（测试版） |
 | base64 | 0.21.7 | MIT OR Apache-2.0 | macOS |
 | base64 | 0.23.1 | MIT OR Apache-2.0 | Windows、macOS |
 | bit-set | 0.11.1 | Apache-2.0 OR MIT | Windows、macOS |
 | bit-vec | 0.10.2 | Apache-2.0 OR MIT | Windows、macOS |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 | Windows、macOS |
+| block-buffer | 0.10.4 | MIT OR Apache-2.0 | Windows、macOS（测试版） |
 | block-buffer | 0.12.2 | MIT OR Apache-2.0 | Windows、macOS |
 | block2 | 0.6.2 | MIT | macOS |
 | brotli | 9.1.5 | BSD-3-Clause AND MIT | Windows、macOS |
@@ -104,28 +116,43 @@
 | cfb | 0.14.0 | MIT | Windows、macOS |
 | cfg-if | 1.0.5 | MIT OR Apache-2.0 | Windows、macOS |
 | cfg_aliases | 0.2.2 | MIT | Windows、macOS |
+| chacha20 | 0.10.2 | MIT OR Apache-2.0 | Windows、macOS（测试版） |
+| chacha20poly1305 | 0.11.0 | Apache-2.0 OR MIT | Windows、macOS（测试版） |
+| cipher | 0.5.3 | MIT OR Apache-2.0 | Windows、macOS（测试版） |
+| cmov | 0.5.4 | Apache-2.0 OR MIT | Windows、macOS |
 | codespan-reporting | 0.13.1 | Apache-2.0 | Windows、macOS |
 | concurrent-queue | 2.5.0 | Apache-2.0 OR MIT | Windows、macOS |
 | const-oid | 0.10.3 | Apache-2.0 OR MIT | Windows、macOS |
+| const-oid | 0.9.6 | Apache-2.0 OR MIT | Windows、macOS（测试版） |
 | cookie | 0.18.4 | MIT OR Apache-2.0 | Windows、macOS |
 | core-foundation | 0.10.1 | MIT OR Apache-2.0 | macOS |
 | core-foundation-sys | 0.8.7 | MIT OR Apache-2.0 | macOS |
 | core-graphics | 0.25.0 | MIT OR Apache-2.0 | macOS |
 | core-graphics-types | 0.2.0 | MIT OR Apache-2.0 | macOS |
+| cpufeatures | 0.2.17 | MIT OR Apache-2.0 | Windows、macOS（测试版） |
 | cpufeatures | 0.3.2 | MIT OR Apache-2.0 | Windows、macOS |
 | crc32fast | 1.5.6 | MIT OR Apache-2.0 | Windows、macOS |
 | crossbeam-channel | 0.5.17 | MIT OR Apache-2.0 | Windows、macOS |
 | crossbeam-utils | 0.8.23 | MIT OR Apache-2.0 | Windows、macOS |
+| crypto-bigint | 0.5.5 | Apache-2.0 OR MIT | Windows、macOS（测试版） |
+| crypto-common | 0.1.7 | MIT OR Apache-2.0 | Windows、macOS（测试版） |
 | crypto-common | 0.2.2 | MIT OR Apache-2.0 | Windows、macOS |
 | cssparser | 0.38.0 | MPL-2.0 | Windows、macOS |
 | cssparser-macros | 0.7.1 | MPL-2.0 | Windows、macOS |
 | ctor | 1.0.14 | Apache-2.0 OR MIT | Windows、macOS |
+| ctutils | 0.4.9 | Apache-2.0 OR MIT | Windows、macOS |
+| curve25519-dalek | 4.1.3 | BSD-3-Clause | Windows、macOS（测试版） |
+| curve25519-dalek | 5.1.0 | BSD-3-Clause | Windows、macOS（测试版） |
+| curve25519-dalek-derive | 0.1.1 | MIT/Apache-2.0 | Windows（测试版） |
 | darling | 0.24.1 | MIT | Windows、macOS |
 | darling_core | 0.24.1 | MIT | Windows、macOS |
 | darling_macro | 0.24.1 | MIT | Windows、macOS |
+| der | 0.7.10 | Apache-2.0 OR MIT | Windows、macOS（测试版） |
 | deranged | 0.5.9 | MIT OR Apache-2.0 | Windows、macOS |
+| derive-where | 1.7.0 | MIT OR Apache-2.0 | Windows、macOS（测试版） |
 | derive_more | 2.1.1 | MIT | Windows、macOS |
 | derive_more-impl | 2.1.1 | MIT | Windows、macOS |
+| digest | 0.10.7 | MIT OR Apache-2.0 | Windows、macOS（测试版） |
 | digest | 0.11.3 | MIT OR Apache-2.0 | Windows、macOS |
 | dirs | 7.0.0 | MIT OR Apache-2.0 | Windows、macOS |
 | dirs-sys | 0.5.0 | MIT OR Apache-2.0 | Windows、macOS |
@@ -138,12 +165,14 @@
 | dtoa-short | 0.3.5 | MPL-2.0 | Windows、macOS |
 | dunce | 1.0.5 | CC0-1.0 OR MIT-0 OR Apache-2.0 | Windows、macOS |
 | dyn-clone | 1.0.20 | MIT OR Apache-2.0 | Windows、macOS |
+| elliptic-curve | 0.13.8 | Apache-2.0 OR MIT | Windows、macOS（测试版） |
 | embed-resource | 3.0.12 | MIT | Windows、macOS |
 | embed_plist | 1.2.2 | MIT OR Apache-2.0 | macOS |
 | equivalent | 1.0.3 | Apache-2.0 OR MIT | Windows、macOS |
 | erased-serde | 0.4.12 | MIT OR Apache-2.0 | Windows、macOS |
 | fastrand | 2.5.0 | Apache-2.0 OR MIT | Windows、macOS |
 | fdeflate | 0.3.7 | MIT OR Apache-2.0 | Windows、macOS |
+| ff | 0.13.1 | MIT/Apache-2.0 | Windows、macOS（测试版） |
 | find-msvc-tools | 0.1.18 | MIT OR Apache-2.0 | Windows、macOS |
 | flate2 | 1.1.11 | MIT OR Apache-2.0 | Windows、macOS |
 | fnv | 1.0.7 | Apache-2.0 / MIT | Windows、macOS |
@@ -152,15 +181,21 @@
 | foreign-types-macros | 0.2.4 | MIT/Apache-2.0 | Windows、macOS |
 | foreign-types-shared | 0.3.1 | MIT/Apache-2.0 | Windows、macOS |
 | form_urlencoded | 1.2.3 | MIT OR Apache-2.0 | Windows、macOS |
+| generic-array | 0.14.7 | MIT | Windows、macOS（测试版） |
 | getrandom | 0.3.4 | MIT OR Apache-2.0 | Windows、macOS |
 | getrandom | 0.4.4 | MIT OR Apache-2.0 | Windows、macOS |
 | glob | 0.3.4 | MIT OR Apache-2.0 | Windows、macOS |
 | gpu-allocator | 0.28.0 | MIT OR Apache-2.0 | Windows、macOS |
+| group | 0.13.0 | MIT/Apache-2.0 | Windows、macOS（测试版） |
 | half | 2.7.1 | MIT OR Apache-2.0 | Windows、macOS |
 | hashbrown | 0.12.3 | MIT OR Apache-2.0 | Windows、macOS |
 | hashbrown | 0.16.1 | MIT OR Apache-2.0 | Windows、macOS |
 | hashbrown | 0.17.2 | MIT OR Apache-2.0 | Windows、macOS |
 | heck | 0.5.0 | MIT OR Apache-2.0 | Windows、macOS |
+| hkdf | 0.12.4 | MIT OR Apache-2.0 | Windows、macOS（测试版） |
+| hkdf | 0.13.0 | MIT OR Apache-2.0 | Windows、macOS（测试版） |
+| hmac | 0.12.1 | MIT OR Apache-2.0 | Windows、macOS（测试版） |
+| hmac | 0.13.0 | MIT OR Apache-2.0 | Windows、macOS（测试版） |
 | html5ever | 0.40.1 | MIT OR Apache-2.0 | Windows、macOS |
 | http | 1.6.0 | MIT OR Apache-2.0 | Windows、macOS |
 | hybrid-array | 0.4.16 | MIT OR Apache-2.0 | Windows、macOS |
@@ -178,6 +213,7 @@
 | indexmap | 1.9.3 | Apache-2.0 OR MIT | Windows、macOS |
 | indexmap | 2.15.0 | Apache-2.0 OR MIT | Windows、macOS |
 | infer | 0.22.0 | MIT | Windows、macOS |
+| inout | 0.2.6 | MIT OR Apache-2.0 | Windows、macOS（测试版） |
 | itoa | 1.0.19 | MIT OR Apache-2.0 | Windows、macOS |
 | jobserver | 0.1.36 | MIT OR Apache-2.0 | Windows、macOS |
 | json-patch | 5.0.0 | MIT/Apache-2.0 | Windows、macOS |
@@ -220,6 +256,7 @@
 | objc2-uniform-type-identifiers | 0.3.2 | Zlib OR Apache-2.0 OR MIT | macOS |
 | objc2-web-kit | 0.3.2 | Zlib OR Apache-2.0 OR MIT | macOS |
 | once_cell | 1.21.4 | MIT OR Apache-2.0 | Windows、macOS |
+| opaque-ke | 4.0.1 | Apache-2.0 OR MIT | Windows、macOS（测试版） |
 | option-ext | 0.2.0 | MPL-2.0 | Windows、macOS |
 | ordered-float | 5.5.1 | MIT | Windows、macOS |
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 | Windows、macOS |
@@ -236,6 +273,7 @@
 | plist | 1.10.5 | MIT | Windows、macOS |
 | png | 0.18.1 | MIT OR Apache-2.0 | Windows、macOS |
 | pollster | 0.4.0 | Apache-2.0/MIT | Windows、macOS |
+| poly1305 | 0.9.1 | Apache-2.0 OR MIT | Windows、macOS（测试版） |
 | potential_utf | 0.1.6 | Unicode-3.0 | Windows、macOS |
 | powerfmt | 0.2.1 | MIT OR Apache-2.0 | Windows、macOS |
 | precomputed-hash | 0.1.1 | MIT | Windows、macOS |
@@ -245,6 +283,9 @@
 | quick-error | 2.0.1 | MIT/Apache-2.0 | Windows、macOS |
 | quick-xml | 0.42.0 | MIT | Windows、macOS |
 | quote | 1.0.47 | MIT OR Apache-2.0 | Windows、macOS |
+| rand | 0.8.8 | MIT OR Apache-2.0 | Windows、macOS（测试版） |
+| rand_core | 0.10.1 | MIT OR Apache-2.0 | Windows、macOS（测试版） |
+| rand_core | 0.6.4 | MIT OR Apache-2.0 | Windows、macOS（测试版） |
 | range-alloc | 0.1.5 | MIT OR Apache-2.0 | Windows |
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib | Windows、macOS |
 | raw-window-metal | 1.1.0 | MIT OR Apache-2.0 | macOS |
@@ -264,6 +305,7 @@
 | schemars_derive | 0.8.22 | MIT | Windows、macOS |
 | schemars_derive | 1.2.3 | MIT | Windows、macOS |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 | Windows、macOS |
+| sec1 | 0.7.3 | Apache-2.0 OR MIT | Windows、macOS（测试版） |
 | selectors | 0.41.0 | MPL-2.0 | Windows、macOS |
 | semver | 1.0.28 | MIT OR Apache-2.0 | Windows、macOS |
 | serde | 1.0.230 | MIT OR Apache-2.0 | Windows、macOS |
@@ -280,6 +322,7 @@
 | serialize-to-javascript | 0.1.2 | MIT OR Apache-2.0 | Windows、macOS |
 | serialize-to-javascript-impl | 0.1.2 | MIT OR Apache-2.0 | Windows、macOS |
 | servo_arc | 0.5.0 | MIT OR Apache-2.0 | Windows、macOS |
+| sha2 | 0.10.9 | MIT OR Apache-2.0 | Windows、macOS（测试版） |
 | sha2 | 0.11.3 | MIT OR Apache-2.0 | Windows、macOS |
 | shlex | 2.0.1 | MIT OR Apache-2.0 | Windows、macOS |
 | simd-adler32 | 0.3.10 | MIT | Windows、macOS |
@@ -292,6 +335,7 @@
 | string_cache | 0.11.0 | MIT OR Apache-2.0 | Windows、macOS |
 | string_cache_codegen | 0.11.2 | MIT OR Apache-2.0 | Windows、macOS |
 | strsim | 0.11.1 | MIT | Windows、macOS |
+| subtle | 2.6.1 | BSD-3-Clause | Windows、macOS（测试版） |
 | swift-rs | 1.0.9 | MIT OR Apache-2.0 | macOS |
 | syn | 2.0.119 | MIT OR Apache-2.0 | Windows、macOS |
 | syn | 3.0.10 | MIT OR Apache-2.0 | Windows、macOS |
@@ -327,12 +371,14 @@
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | Windows、macOS |
 | unicode-segmentation | 1.14.0 | MIT OR Apache-2.0 | Windows |
 | unicode-width | 0.2.3 | MIT OR Apache-2.0 | Windows、macOS |
+| universal-hash | 0.6.1 | MIT OR Apache-2.0 | Windows、macOS（测试版） |
 | url | 2.5.9 | MIT OR Apache-2.0 | Windows、macOS |
 | urlpattern | 0.6.0 | MIT | Windows、macOS |
 | utf8_iter | 1.1.0 | Apache-2.0 OR MIT | Windows、macOS |
 | utf_types | 1.0.0 | Apache-2.0 OR MIT | Windows、macOS |
 | uuid | 1.29.3 | Apache-2.0 OR MIT | Windows、macOS |
 | version_check | 0.9.5 | MIT/Apache-2.0 | Windows、macOS |
+| voprf | 0.5.0 | MIT | Windows、macOS（测试版） |
 | vswhom | 0.1.0 | MIT | Windows |
 | vswhom-sys | 0.1.3 | MIT | Windows |
 | walkdir | 2.5.1 | Unlicense/MIT | Windows、macOS |
@@ -369,12 +415,15 @@
 | winreg | 0.56.0 | MIT | Windows |
 | writeable | 0.6.4 | Unicode-3.0 | Windows、macOS |
 | wry | 0.58.2 | Apache-2.0 OR MIT | Windows、macOS |
+| x25519-dalek | 3.0.0 | BSD-3-Clause | Windows、macOS（测试版） |
 | yoke | 0.8.4 | Unicode-3.0 | Windows、macOS |
 | yoke-derive | 0.8.4 | Unicode-3.0 | Windows、macOS |
 | zerocopy | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | Windows、macOS |
 | zerocopy-derive | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT | Windows、macOS |
 | zerofrom | 0.1.8 | Unicode-3.0 | Windows、macOS |
 | zerofrom-derive | 0.1.8 | Unicode-3.0 | Windows、macOS |
+| zeroize | 1.9.2 | Apache-2.0 OR MIT | Windows、macOS（测试版） |
+| zeroize_derive | 1.5.0 | Apache-2.0 OR MIT | Windows、macOS（测试版） |
 | zerotrie | 0.2.5 | Unicode-3.0 | Windows、macOS |
 | zerovec | 0.11.9 | Unicode-3.0 | Windows、macOS |
 | zerovec-derive | 0.11.7 | Unicode-3.0 | Windows、macOS |

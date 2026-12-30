@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "色卡，黑白之后再染色（分离色调）加颗粒",
+  "id": "tools/toned_black_white",
+  "render_version": 4,
+  "size": [
+    256,
+    161
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

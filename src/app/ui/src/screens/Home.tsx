@@ -5,6 +5,7 @@ import type { RecentItem } from '../model/app.ts'
 import { Button, EmptyState, IconButton } from '../ui/controls.tsx'
 import { useApp, useServices } from '../ui/context.tsx'
 import { Icon } from '../ui/icons.tsx'
+import { StorageIcon } from '../ui/Locations.tsx'
 import { Thumb } from '../ui/Thumb.tsx'
 
 const COVER_EDGE = 320
@@ -138,7 +139,7 @@ function Location({ summary }: { summary: ProjectSummary }) {
   const label = summary.kind === 'loose' ? t('home.looseLocation') : summary.locationLabel
   return (
     <>
-      {summary.storage === 'shared' ? <Icon.shared /> : <Icon.local />}
+      <StorageIcon storage={summary.storage} />
       <span className="ellipsis" title={label} data-user="" data-user-attr="">
         {label}
       </span>

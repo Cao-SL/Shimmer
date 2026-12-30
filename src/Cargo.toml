@@ -15,10 +15,14 @@ members = [
     "crates/shimmer-decode",
     # IO-20261216-03 新增：导出
     "crates/shimmer-export",
+    # ARCH-20261216-02 新增：远程调试通道的协议、服务端和客户端库；设备自测；都只进测试版
+    "crates/shimmer-remote",
+    "crates/shimmer-selftest",
     "app/src-tauri",
     # 跨包的集成测试和开发工具不在 src 下，用 package.workspace 指回这里
     "../tests",
     "../tools/dev/net-check",
+    "../tools/dev/remote-cli", # ARCH-20261216-02
 ]
 
 [workspace.package]
@@ -73,6 +77,21 @@ schemars = { version = "1", default-features = false, features = ["derive", "std
 # IO-20261216-03 新增：导出。WebP 编码用 libwebp（BSD-3-Clause，附专利授权）；绑定包（MIT）自带 C 源码，用 cc 编译
 shimmer-export = { path = "crates/shimmer-export" }
 libwebp-sys = { version = "0.14.5", default-features = false, features = ["std", "parallel"] }
+# ARCH-20261216-02 新增：远程调试通道，只在测试版（remote-debug 开关）里用。合并时整块保留
+# 密码学全部用现成的库，核查结论见该计划第 10 节和 docs/02-设计/ARCH-远程调试通道.md：
+# 配对用 OPAQUE（opaque-ke，NCC Group 审计过）；连接用 X25519、HKDF-SHA256、ChaCha20-Poly1305
+shimmer-remote = { path = "crates/shimmer-remote" }
+shimmer-selftest = { path = "crates/shimmer-selftest" }
+opaque-ke = { version = "4.0.1", default-features = false, features = ["ristretto255", "std"] }
+# opaque-ke 还在用上一代摘要接口，配它的那份 SHA-512 单独引
+sha2-for-opaque = { package = "sha2", version = "0.10", default-features = false }
+x25519-dalek = { version = "3", default-features = false, features = ["getrandom", "zeroize", "precomputed-tables"] }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
+hkdf = "0.13"
+getrandom = "0.4"
+subtle = "2.6"
+zeroize = "1.9"
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

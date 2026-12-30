@@ -1,0 +1,15 @@
+{
+  "depth": 16,
+  "description": "渐变图，只染中间调（洋红）并提亮",
+  "id": "color_grading/midtones_magenta",
+  "render_version": 4,
+  "size": [
+    256,
+    187
+  ],
+  "tolerance": {
+    "max_abs_8bit": 2.0,
+    "mean_de": 0.2,
+    "min_ssim": 0.995
+  }
+}

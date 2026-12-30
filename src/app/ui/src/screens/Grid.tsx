@@ -6,7 +6,8 @@
 // 键盘：方向键、Home/End、PageUp/PageDown 移动，回车打开，0～5 打星，P/X/U 旗标，Esc 先取消多选、再回上一层（讨论稿 UI-01 5.7）。
 import { type CSSProperties, type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from 'react'
 import type { FolderItem, PhotoItem, PhotoFlag } from '../contract/project.ts'
-import { filterSort, gridLayout, moveIndex, sortFolders, visibleRows } from '../model/grid.ts'
+import type { MessageKey } from '../i18n.ts'
+import { filterSort, mergePairs, gridLayout, moveIndex, sortFolders, visibleRows } from '../model/grid.ts'
 import { type FlagFilter, type SortKey, THUMB_SIZES } from '../model/settings.ts'
 import { shortcutById, shortcutText } from '../shortcuts.ts'
 import { Banner, Button, EmptyState, FlagToggle, FlagView, IconButton, Select, Spinner, Stars, cx } from '../ui/controls.tsx'
@@ -15,19 +16,23 @@ import { tokenPx, useElementSize, useShortcuts } from '../ui/hooks.ts'
 import { Icon } from '../ui/icons.tsx'
 import { errorText } from '../ui/notices.tsx'
 import { ExportButton } from './Export.tsx'
+import { LocationBanner } from '../ui/Locations.tsx'
 import { Thumb } from '../ui/Thumb.tsx'
 
 type GridItem = FolderItem | PhotoItem
+const NONE: ReadonlySet<string> = new Set()
 
 export function GridScreen({ projectId }: { projectId: string }) {
   const { app, exports, t, mac, locale } = useServices()
   const project = useApp((s) => (s.project?.summary.id === projectId && !s.project.closed ? s.project : null))
   const opening = useApp((s) => s.opening)
   const prefs = useApp((s) => s.settings.grid)
-  const photos = useMemo(() => (project ? filterSort(project.photos, prefs) : []), [project?.photos, prefs])
+  // 同时拍出的 RAW 和 JPEG 只占一格；张数、筛选、导出都按格子算
+  const merged = useMemo(() => mergePairs(project?.photos ?? [], project?.jpeg ?? NONE), [project?.photos, project?.jpeg])
+  const photos = useMemo(() => filterSort(merged.photos, prefs), [merged, prefs])
   const folders = useMemo(() => sortFolders(project?.folders ?? []), [project?.folders])
   const items = useMemo<GridItem[]>(() => [...folders, ...photos], [folders, photos])
-  const total = project?.photos.length ?? 0
+  const total = merged.photos.length
   const parent = project?.parent ?? null
 
   // 筛掉的不导出：只算现在看得见的
@@ -107,6 +112,9 @@ export function GridScreen({ projectId }: { projectId: string }) {
         <IconButton label={t('grid.showOther')} pressed={prefs.showOther} onClick={() => app.updateGrid({ showOther: !prefs.showOther })}>
           <Icon.video />
         </IconButton>
+        <IconButton label={t('grid.refresh')} disabled={project.scan === 'scanning'} onClick={() => app.rescan()}>
+          <Icon.refresh />
+        </IconButton>
         <span className="sep" />
         <input
           type="range"
@@ -127,7 +135,8 @@ export function GridScreen({ projectId }: { projectId: string }) {
           {t(project.readOnly === 'locked' ? 'grid.readOnlyLocked' : 'grid.readOnlyNewer')}
         </Banner>
       )}
-      {project.scan === 'failed' && total + folders.length > 0 && project.scanError && (
+      <LocationBanner project={project.summary} state={project.location} readOnly={!!project.readOnly} />
+      {project.scan === 'failed' && project.location === 'online' && total + folders.length > 0 && project.scanError && (
         <Banner
           tone="error"
           actions={
@@ -188,7 +197,7 @@ export function GridScreen({ projectId }: { projectId: string }) {
           />
         </div>
       ) : (
-        <PhotoGrid projectId={projectId} items={items} selected={project.selected} multi={project.multi} readOnly={!!project.readOnly} onOpen={open} />
+        <PhotoGrid projectId={projectId} items={items} hidden={merged.hidden} selected={project.selected} multi={project.multi} readOnly={!!project.readOnly} onOpen={open} />
       )}
     </section>
   )
@@ -200,6 +209,7 @@ const cellId = (id: string) => `cell-${encodeURIComponent(id)}`
 function PhotoGrid({
   projectId,
   items,
+  hidden,
   selected,
   multi,
   readOnly,
@@ -207,6 +217,7 @@ function PhotoGrid({
 }: {
   projectId: string
   items: readonly GridItem[]
+  hidden: ReadonlyMap<string, PhotoItem>
   selected: string | null
   multi: readonly string[]
   readOnly: boolean
@@ -331,7 +342,7 @@ function PhotoGrid({
             return p.kind === 'folder' ? (
               <FolderCell key={p.id} folder={p} {...common} />
             ) : (
-              <Cell key={p.id} projectId={projectId} photo={p} edge={edge} readOnly={readOnly} {...common} />
+              <Cell key={p.id} projectId={projectId} photo={p} twin={hidden.get(p.id)} edge={edge} readOnly={readOnly} {...common} />
             )
           }),
         )}
@@ -370,9 +381,18 @@ function FolderCell({ folder, selected, current, style, onSelect, onOpen }: { fo
   )
 }
 
+/** 角标上照片用不了的原因；没列出来的用笼统的说法 */
+const REASON_TEXT: Readonly<Record<string, MessageKey>> = {
+  offline: 'photo.disconnected',
+  timeout: 'photo.disconnected',
+  permission: 'photo.noPermission',
+  busy: 'photo.busy',
+}
+
 function Cell({
   projectId,
   photo,
+  twin,
   edge,
   selected,
   current,
@@ -383,6 +403,8 @@ function Cell({
 }: {
   projectId: string
   photo: PhotoItem
+  /** 和它配对、没有显示的那一张 */
+  twin: PhotoItem | undefined
   edge: number
   selected: boolean
   current: boolean
@@ -395,12 +417,14 @@ function Cell({
   const isPhoto = photo.kind === 'photo'
   const status =
     photo.status === 'offline'
-      ? { icon: <Icon.offline />, text: t('photo.offline') }
+      ? { icon: <Icon.offline />, text: t(REASON_TEXT[photo.statusReason ?? ''] ?? 'photo.offline') }
       : photo.status === 'unreadable'
-        ? { icon: <Icon.error />, text: t('photo.unreadable') }
+        ? { icon: <Icon.error />, text: t(REASON_TEXT[photo.statusReason ?? ''] ?? 'photo.unreadable') }
         : photo.status === 'replaced'
           ? { icon: <Icon.warning />, text: t('photo.replaced') }
           : null
+  // 没有显示的那张改过也要看得出来
+  const edited = photo.edited ? t('photo.edited') : twin?.edited ? t('photo.twinEdited', { format: twin.format }) : null
   const kindLabel = photo.kind === 'video' ? t('photo.video') : photo.kind === 'other' ? t('photo.unsupported') : null
   return (
     <div
@@ -421,7 +445,21 @@ function Cell({
       <div className="thumb">
         <Thumb projectId={projectId} photo={photo} edge={edge} />
         <span className="badges">
-          <span className="badge">{photo.format}</span>
+          {twin ? (
+            <button
+              type="button"
+              tabIndex={-1}
+              className="badge badge-pair"
+              title={t('photo.switchTo', { format: twin.format })}
+              aria-label={t('photo.switchTo', { format: twin.format })}
+              onClick={() => app.showHalf(twin.id)}
+            >
+              {photo.format}
+              <span className="badge-twin">+ {twin.format}</span>
+            </button>
+          ) : (
+            <span className="badge">{photo.format}</span>
+          )}
           {kindLabel && <span className="badge">{kindLabel}</span>}
           {status && (
             <span className="badge badge-status" title={status.text}>
@@ -430,8 +468,8 @@ function Cell({
             </span>
           )}
         </span>
-        {photo.edited && (
-          <span className="badge badge-edited" title={t('photo.edited')} aria-label={t('photo.edited')} role="img">
+        {edited && (
+          <span className="badge badge-edited" title={edited} aria-label={edited} role="img">
             <Icon.adjust />
           </span>
         )}

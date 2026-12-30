@@ -35,7 +35,7 @@ const IMPLEMENTED = (() => {
 })()
 
 const kernelRegistry = () => {
-  const r = contract('operation-registry.v1.0.json')
+  const r = contract('operation-registry.v1.1.json')
   for (const op of r.operations) op.implemented = IMPLEMENTED.includes(op.type)
   return r
 }
@@ -46,7 +46,7 @@ const slider = (groups, op, param) => groups.flatMap((g) => g.sliders).find((s) 
 const key = (k, mods = {}) => ({ key: k, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...mods })
 
 test('曝光滑块的名称、范围、默认值取自登记表', () => {
-  const spec = exposureSpec(contract('operation-registry.v1.0.json'))
+  const spec = exposureSpec(contract('operation-registry.v1.1.json'))
   assert.ok(spec)
   assert.equal(localized(spec.label, 'zh-CN'), '曝光')
   assert.equal(localized(spec.label, 'en'), 'Exposure')
@@ -69,13 +69,18 @@ test('从文档取曝光：设置过的取文档里的值，没有设置或关�
   assert.equal(exposureOf(off, 0), 0)
 })
 
-test('按登记表生成滑块：内核已有算法的十个数字参数，按处理顺序', () => {
+// CORE-20261225-02 起内核多了六种工具；最早的三种仍是这十个滑块
+const FIRST = ['adjust.whiteBalance', 'adjust.tone', 'adjust.color']
+
+test('按登记表生成滑块：内核已有算法的操作里的数字参数，按处理顺序', () => {
   const groups = sliderGroups(kernelRegistry())
   assert.deepEqual(
     groups.map((g) => g.op),
-    ['adjust.whiteBalance', 'adjust.tone', 'adjust.color'],
+    // 曲线没有数字参数，不出滑块
+    IMPLEMENTED.filter((t) => t !== 'adjust.curve'),
   )
-  const names = groups.flatMap((g) => g.sliders.map((s) => localized(s.label, 'zh-CN')))
+  const first = groups.filter((g) => FIRST.includes(g.op))
+  const names = first.flatMap((g) => g.sliders.map((s) => localized(s.label, 'zh-CN')))
   assert.deepEqual(names.slice().sort(), ['对比度', '曝光', '自然饱和度', '色温', '色调', '阴影', '饱和度', '高光', '黑色色阶', '白色色阶'].sort())
   assert.equal(names.length, 10)
   for (const s of groups.flatMap((g) => g.sliders)) {
@@ -104,7 +109,8 @@ test('已成像的图：滑块值取自基础调整图层，修改写成 setOper
   const doc = contract('edit-document/portrait.json')
   const values = valuesOf(doc, groups, null)
   assert.equal(values['adjust.tone.exposure'], 0.35)
-  assert.equal(Object.keys(values).length, 10)
+  assert.equal(Object.keys(values).filter((k) => FIRST.some((t) => k.startsWith(`${t}.`))).length, 10)
+  assert.equal(Object.keys(values).length, groups.flatMap((g) => g.sliders).length)
   const minimal = valuesOf(contract('edit-document/minimal.json'), groups, null)
   for (const s of groups.flatMap((g) => g.sliders)) assert.equal(minimal[sliderKey(s)], s.value.default)
   const contrast = slider(groups, 'adjust.tone', 'contrast')
